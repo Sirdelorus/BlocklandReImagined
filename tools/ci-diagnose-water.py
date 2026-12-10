@@ -1,36 +1,42 @@
 #!/usr/bin/env python3
-"""Issue #470 diagnostic: what happens to the slow water test on a Windows
-runner, alone?
+"""Issue #470 diagnostic: what happens on a Windows runner to the slow water
+test, and can the rest of bri-client/lib fit the gate's per-binary cap?
 
-The shard-0 failures show `bri-client/lib` starting `app::render::
-repeated_water_tests::repeated_native_water_obeys...`, an unnamed thread
-overflowing its stack, and then nothing: the process stays alive until the
-gate's kill, because a stack overflow on a std-spawned thread is unhandled
-and would end the process at once. This script runs the water test by
-itself, in the CI's own environment (DX12/WARP, DXC, one test thread),
-three times:
+Round 1 (done): the shard-0 failures show `bri-client/lib` starting
+`app::render::repeated_water_tests::repeated_native_water_obeys...`, an
+unnamed thread overflowing its stack, and then nothing -- the process stays
+alive until the gate's kill. Running the water test alone under
+control/default/8-MiB-stack variants reproduced the hang twice, identically:
+the overflow lands ~17 s in, during the heavy DXC compiles of #463's shaders
+(12-25 s each on WARP), the exception is swallowed (no WER, no debugger),
+and the frame loop dies silently. RUST_MIN_STACK does not help, so the
+overflowing thread is a native one, not a std-spawned Rust thread.
 
-  control  a lighting test shard 0 passed, proving the harness works;
-  default  the water test with the CI's defaults (does it reproduce?);
-  bigstack the water test with RUST_MIN_STACK=8 MiB (stack-depth
-           discriminator: passes => a finite deep stack, fails => an
-           unbounded recursion or a native thread's own stack).
+Round 2 (this revision) asks the two questions that decide the fix:
+  fxcwater          the water test on FXC instead of DXC (a different
+                    compiler, same WARP): is DXC's native thread the one
+                    overflowing?
+  lib-without-water every other shard-0 test, minus the water test, with
+                    the gate's own --skip list: does the rest of the
+                    library fit 60 minutes on WARP, and which tests are
+                    slowest?
 
 While each run goes, it probes the process (alive, CPU, thread count,
 working set) and looks for Windows Error Reporting / JIT-debugger helper
-processes, so a hang is told from slow work and a swallowed exception from
-a debugger wait. Everything the instrumented build prints carries a DIAG
-marker and an elapsed-seconds stamp.
+processes. Everything the instrumented build prints carries a DIAG marker
+and an elapsed-seconds stamp.
 
 Diagnostic only; remove with the rest of the #470 investigation.
 """
 
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
 import time
+import tomllib
 
 WATER_TEST = (
     "app::render::repeated_water_tests::"
@@ -231,6 +237,124 @@ def run_variant(name, executable, test, extra_env, timeout_s):
     return verdict
 
 
+RESULT_LINE = re.compile(r"^test (\S+) \.\.\. (ok|FAILED|ignored)\s*$")
+
+
+def run_lib_without_water(executable, timeout_s):
+    """Round 2, question 2: can the rest of bri-client/lib fit the gate's
+    60-minute per-binary cap without the water test?
+
+    Runs the binary the way CI shard 0 does -- the same environment, the
+    same --skip list from gate-known-failures.toml, sequential threads --
+    with only the water test skipped. Piped libtest prints one line per
+    test when it COMPLETES, so with --test-threads=1 the gaps between
+    completion stamps are the per-test durations, and a heartbeat every
+    minute shows progress (and how long the current test has been
+    running) while the library grinds through WARP.
+    """
+    toml_path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                             "gate-known-failures.toml")
+    with open(toml_path, "rb") as handle:
+        data = tomllib.load(handle)
+    skip_args = []
+    for entry in data.get("skip", []) + data.get("nightly", []):
+        skip_args += ["--skip", entry["test"]]
+    skip_args += ["--skip", WATER_TEST]
+    say(f"=== lib-without-water: every shard-0 test but the water test "
+        f"({timeout_s}s cap, {len(skip_args) // 2} skips) ===")
+
+    env = dict(os.environ)
+    env.update({
+        "WGPU_BACKEND": "dx12",
+        "WGPU_DX12_COMPILER": "dxc",
+        "RUST_TEST_THREADS": "1",
+        "RUST_BACKTRACE": "1",
+        "CARGO_TERM_COLOR": "never",
+    })
+
+    started = time.time()
+    process = subprocess.Popen(
+        [executable, "--test-threads=1", *skip_args],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        errors="replace",
+        env=env,
+        bufsize=1,
+    )
+
+    counts = {"ok": 0, "FAILED": 0, "ignored": 0}
+    timings = []  # (duration seconds, test name), in run order
+    state = {"last": "<startup>", "last_at": started}
+    stray = []  # non-libtest lines (failure reports), capped for the log
+
+    def pump():
+        for line in process.stdout:
+            text = line.rstrip()
+            match = RESULT_LINE.match(text)
+            if not match:
+                stray.append(text)
+                if len(stray) > 200:
+                    del stray[:-200]
+                continue
+            now = time.time()
+            name, outcome = match.group(1), match.group(2)
+            timings.append((now - state["last_at"], name))
+            state["last"], state["last_at"] = name, now
+            counts[outcome] += 1
+
+    reader = threading.Thread(target=pump, daemon=True)
+    reader.start()
+
+    verdict = None
+    while True:
+        code = process.poll()
+        elapsed = time.time() - started
+        if code is not None:
+            verdict = f"exited with code {code}"
+            break
+        if elapsed >= timeout_s:
+            verdict = f"TIMEOUT after {timeout_s}s"
+            break
+        time.sleep(60)
+        done = sum(counts.values())
+        say(f"[{time.time() - started:7.1f}s] progress: {done} tests done "
+            f"({counts['ok']} ok, {counts['FAILED']} failed, "
+            f"{counts['ignored']} ignored); last finished {state['last']} "
+            f"{time.time() - state['last_at']:.0f}s ago | "
+            f"probe: {process_probe(process.pid)}")
+
+    if verdict and verdict.startswith("TIMEOUT"):
+        say(f"final probe: {process_probe(process.pid)}")
+        child_dump(process.pid)
+        kill = subprocess.run(
+            ["taskkill", "/T", "/F", "/PID", str(process.pid)],
+            capture_output=True, text=True, errors="replace",
+        )
+        say(f"taskkill: rc={kill.returncode} {kill.stdout.strip()} {kill.stderr.strip()}")
+
+    try:
+        process.wait(timeout=30)
+    except subprocess.TimeoutExpired:
+        say("the process outlived taskkill; giving up on it")
+    reader.join(timeout=10)
+
+    total = sum(seconds for seconds, _ in timings)
+    say(f"=== lib-without-water: {verdict} (rc={process.returncode}) "
+        f"after {time.time() - started:.0f}s ===")
+    say(f"tests: {counts['ok']} ok, {counts['FAILED']} failed, "
+        f"{counts['ignored']} ignored; {len(timings)} timed, "
+        f"{total:.0f}s of test time")
+    say("slowest tests:")
+    for seconds, name in sorted(timings, reverse=True)[:10]:
+        say(f"  {seconds:7.1f}s  {name}")
+    if counts["FAILED"]:
+        say("last output lines (failure reports):")
+        for text in stray[-60:]:
+            say(f"  {text}")
+    return verdict
+
+
 def main():
     if os.name != "nt":
         say("this diagnostic only means something on Windows; doing nothing")
@@ -240,9 +364,20 @@ def main():
     registry_state()
     executable = build()
     run_variant("control", executable, CONTROL_TEST, {}, 300)
-    run_variant("default", executable, WATER_TEST, {}, 25 * 60)
-    run_variant("bigstack", executable, WATER_TEST,
-                {"RUST_MIN_STACK": str(8 * 1024 * 1024)}, 25 * 60)
+    # Round 2 of #470: the first round (default + 8-MiB stack) reproduced the
+    # hang twice, identically: an unnamed NATIVE thread overflows ~17 s in,
+    # during the heavy DXC compiles (#463's shaders take 12-25 s each on
+    # WARP), the exception is swallowed, and the frame loop dies. Two
+    # questions left: is DXC the overflowing compiler (run the water test on
+    # FXC instead -- a different, older compiler, same WARP), and can the
+    # rest of bri-client/lib fit the gate's 60-minute cap without the water
+    # test? The cap is the gate's own 3600 s: finishing under it is the
+    # answer "yes, it fits"; hitting it is the answer "no" (with progress
+    # data showing how far it got). Round 2 changes no Rust code, so the
+    # build is fully cached and the job fits its 180-minute limit with room.
+    run_variant("fxcwater", executable, WATER_TEST,
+                {"WGPU_DX12_COMPILER": "fxc"}, 10 * 60)
+    run_lib_without_water(executable, 60 * 60)
     say("=== diagnostic complete ===")
     return 0
 
