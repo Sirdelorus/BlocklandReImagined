@@ -3161,6 +3161,121 @@ mod tests {
         }
         Ok(())
     }
+
+    /// A guard for the correction path that issue #425 (movement delay that
+    /// develops over long sessions) suspects. Its cause is still undiagnosed
+    /// (see docs/progress/2026-10-31-v043-movement-reset-trace.md) and this
+    /// does not reproduce the symptom; it locks the boundedness invariants a
+    /// drift bug would break: with a host whose acks keep up with the input
+    /// rate and whose poses report a small persistent mismatch (2e-3 units,
+    /// just above the sub-millimeter NOISE guard), the presentation
+    /// correction over 60 simulated seconds reaches a small equilibrium
+    /// instead of climbing toward SNAP_DISTANCE, the pending backlog stays
+    /// inside the ack window (the INPUT_HISTORY cap is a backstop for a
+    /// host that stops acking, not ordinary play), and a new body resets
+    /// the correction.
+    #[test]
+    fn repeated_small_corrections_stay_bounded_and_a_new_body_resets_them() -> Result<()> {
+        use rapier3d::prelude::{ColliderBuilder, Vector};
+        // Floor with its top at y=0, like the mounted tests above. Without
+        // it gravity pulls the prediction away from every pose and the
+        // correction grows for reasons unrelated to acks.
+        let ground =
+            ColliderBuilder::cuboid(200., 0.5, 200.).translation(Vector::new(0., -0.5, 0.));
+        let mut motion = Motion {
+            sent_sequence: 0,
+            ..Default::default()
+        };
+        motion.install(CollisionMirror::new(
+            Default::default(),
+            vec![ground],
+            vec![],
+        ));
+
+        // The first pose establishes the body: standing still on the floor.
+        let standing = |x: f32| {
+            let mut player = state(x, 0.0);
+            player.velocity = [0.0, 0.0, 0.0];
+            player
+        };
+        motion.observe_local(
+            &bri_net::protocol::Pose {
+                tick: 200,
+                acknowledged_input: 0,
+                spawn_tick: 1,
+                passage_frame: Default::default(),
+                passage_vehicle: None,
+                player: standing(0.0),
+            },
+            &Default::default(),
+        )?;
+
+        // 60 s at 120 Hz. A pose every 3 ticks (40 Hz) acks everything the
+        // host consumed minus a two-tick window, and reports a position
+        // 2e-3 units behind the prediction — the size the mirror's float
+        // noise reaches when host and replica disagree slightly.
+        let mut max_correction = 0.0_f32;
+        let mut max_pending = 0_usize;
+        for frame in 0..7200 {
+            motion.advance(TICK, MoveInput::default(), 1)?;
+            if frame % 3 == 0 {
+                let pose_index = frame / 3;
+                let sequence = motion.predictor.as_ref().unwrap().sequence();
+                motion.observe_local(
+                    &bri_net::protocol::Pose {
+                        tick: 201 + pose_index,
+                        acknowledged_input: sequence.saturating_sub(2),
+                        spawn_tick: 1,
+                        passage_frame: Default::default(),
+                        passage_vehicle: None,
+                        player: standing(-2e-3 * (pose_index + 1) as f32),
+                    },
+                    &Default::default(),
+                )?;
+            }
+            max_correction = max_correction.max(motion.correction.length());
+            if let Some(predictor) = &motion.predictor {
+                max_pending = max_pending.max(predictor.pending_len());
+            }
+        }
+
+        // Every pose adds about 2e-3 units of correction and the 14/s decay
+        // bleeds it between poses, so the equilibrium is a few thousandths
+        // of a unit. Growth toward SNAP_DISTANCE (4.0) would mean the
+        // corrections compound instead of decaying.
+        assert!(
+            max_correction < 0.05,
+            "presentation correction reached {max_correction} units over 60 simulated seconds"
+        );
+        // Acks that keep up with the input rate keep the backlog inside the
+        // window; only a host that stops acking reaches the INPUT_HISTORY
+        // cap.
+        assert!(
+            max_pending <= 8,
+            "pending backlog grew to {max_pending} while the host acked every input"
+        );
+
+        // A new body (respawn) resets the correction, so a long-session
+        // offset never carries into the next life.
+        motion.observe_local(
+            &bri_net::protocol::Pose {
+                tick: 3000,
+                acknowledged_input: motion.predictor.as_ref().unwrap().sequence(),
+                spawn_tick: 2,
+                passage_frame: Default::default(),
+                passage_vehicle: None,
+                player: standing(10.0),
+            },
+            &Default::default(),
+        )?;
+        assert_eq!(
+            motion.correction,
+            Vec3::ZERO,
+            "presentation correction not reset on new body"
+        );
+
+        Ok(())
+    }
 }
 
 #[cfg(test)]
