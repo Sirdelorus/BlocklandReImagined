@@ -301,24 +301,40 @@ impl Bvh {
 
 /// Runs `f` over `0..count` on every core, handing out small batches so
 /// costly regions (near geometry) do not leave threads idle.
+#[track_caller]
 pub(crate) fn parallel<T: Send>(count: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
     use std::sync::atomic::{AtomicUsize, Ordering};
     const BATCH: usize = 256;
     let next = AtomicUsize::new(0);
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    // DIAGNOSTIC (#470): these scoped workers are unnamed, so a stack
+    // overflow on one prints as `thread '<unknown>'`; trace their whole
+    // lifetime to tell which call and which worker died. Remove with the
+    // rest of the #470 diagnostics.
+    let site = std::panic::Location::caller();
+    eprintln!("DIAG parallel: enter {site} count={count} threads={threads}");
+    // The worker closures are `move`, which would capture `f` (and `next`)
+    // by value; re-borrow them here so each closure only captures the Copy
+    // reference (`f` is Sync, so the reference is Send).
+    let f = &f;
+    let next = &next;
     let mut parts: Vec<(usize, Vec<T>)> = std::thread::scope(|scope| {
         let workers: Vec<_> = (0..threads)
-            .map(|_| {
-                scope.spawn(|| {
+            .enumerate()
+            .map(|(worker, _)| {
+                scope.spawn(move || {
+                    eprintln!("DIAG parallel: worker {worker} start ({site})");
                     let mut done = Vec::new();
                     loop {
                         let start = next.fetch_add(BATCH, Ordering::Relaxed);
                         if start >= count {
-                            break done;
+                            break;
                         }
                         let end = (start + BATCH).min(count);
-                        done.push((start, (start..end).map(&f).collect::<Vec<_>>()));
+                        done.push((start, (start..end).map(f).collect::<Vec<_>>()));
                     }
+                    eprintln!("DIAG parallel: worker {worker} done ({site})");
+                    done
                 })
             })
             .collect();

@@ -17,6 +17,10 @@ on:
         description: Check an automated release record commit
         type: boolean
         default: false
+      diagnose_water:
+        description: Run only the #470 water-test diagnostic on Windows
+        type: boolean
+        default: false
   schedule:
     - cron: '0 7 * * *'
 
@@ -45,7 +49,7 @@ env:
 
 jobs:
   linux-wheel:
-    if: ${{ !inputs.release_record }}
+    if: ${{ !inputs.release_record && !inputs.diagnose_water }}
     runs-on: ubuntu-22.04
     timeout-minutes: 45
     steps:
@@ -62,6 +66,7 @@ jobs:
         run: cargo test --locked -p bri-client --test x11_wheel
 
   check:
+    if: ${{ !inputs.release_record && !inputs.diagnose_water }}
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -101,7 +106,7 @@ jobs:
   # The test targets are built (and linked, 140 MB each) by the test shards;
   # clippy above type-checks them all, so no job builds every target twice.
   binaries:
-    if: ${{ !inputs.release_record }}
+    if: ${{ !inputs.release_record && !inputs.diagnose_water }}
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -133,7 +138,7 @@ jobs:
   # 590 to 647 s before it). Stopgap; the slow water test gets its own
   # root-cause pass after.
   test:
-    if: github.event_name != 'pull_request' && !inputs.release_record
+    if: github.event_name != 'pull_request' && !inputs.release_record && !inputs.diagnose_water
     runs-on: windows-latest
     timeout-minutes: 120
     strategy:
@@ -152,6 +157,30 @@ jobs:
         run: ./tools/setup_ci_gpu.ps1
       - name: Test (${{ env.TEST_TIER }} tier, shard ${{ matrix.shard }} of 4)
         run: python tools/gate.py --ci-test --tier ${{ env.TEST_TIER }} --shard ${{ matrix.shard }}/4 --binary-timeout 60
+        env:
+          WGPU_BACKEND: dx12
+          WGPU_DX12_COMPILER: dxc
+          RUST_TEST_THREADS: 1
+
+  # Issue #470 diagnostic, dispatched by hand on the investigation branch:
+  # the slow water test alone, with phase markers, process probes, and an
+  # 8-MiB-stack variant, to tell a stack-depth problem from a swallowed
+  # native overflow. Never runs on push, pull_request, or schedule.
+  diagnose-water:
+    if: ${{ inputs.diagnose_water }}
+    runs-on: windows-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@1.93
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - uses: mozilla-actions/sccache-action@v0.0.9
+      - name: Provision software graphics for offscreen tests
+        run: ./tools/setup_ci_gpu.ps1
+      - name: Diagnose the water test (#470)
+        run: python tools/ci-diagnose-water.py
         env:
           WGPU_BACKEND: dx12
           WGPU_DX12_COMPILER: dxc

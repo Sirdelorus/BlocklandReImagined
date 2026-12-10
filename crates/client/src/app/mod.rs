@@ -1907,6 +1907,9 @@ impl PlatformApp for App {
             "scene pipelines",
             move || {
                 let _opens_the_gate = scene_done;
+                // DIAGNOSTIC (#470): bracket the compile so a hang or crash
+                // inside pipeline building names itself. Remove with the rest.
+                eprintln!("DIAG pipelines: compiling scene renderer (specialization={use_specialization})");
                 let mut renderer = SceneRenderer::with_settings(
                     &scene_device,
                     format,
@@ -1914,7 +1917,9 @@ impl PlatformApp for App {
                     shadows,
                     use_specialization,
                 );
+                eprintln!("DIAG pipelines: scene renderer compiled, lighting pipelines next");
                 renderer.prepare_lighting_pipelines(soft_shading, occlusion);
+                eprintln!("DIAG pipelines: lighting pipelines compiled, done");
                 // From here a game never waits on a compile: what a scene needs later builds on workers.
                 renderer.set_background_pipelines(true);
                 renderer

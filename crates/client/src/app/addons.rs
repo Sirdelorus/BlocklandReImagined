@@ -386,8 +386,11 @@ impl App {
         let bank = self.audio.sound_bank();
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
+            // DIAGNOSTIC (#470): unnamed worker; trace its lifetime. Remove with the rest.
+            eprintln!("DIAG packages: prepared-packages load starting");
             let result =
                 PreparedPackages::load(&root, &set, &state, bank).map_err(|e| format!("{e:#}"));
+            eprintln!("DIAG packages: prepared-packages load finished");
             let _ = tx.send(result);
         });
         self.addons.reload = Some(ReloadJob {

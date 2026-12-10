@@ -552,13 +552,19 @@ impl LightVolumeState {
         None
     }
     fn bake_compatibility(work: CompatibilityWork) {
+        // DIAGNOSTIC (#470): stage markers on the compatibility bake, so a
+        // hang or overflow inside it names the stage. Remove with the rest.
+        eprintln!("DIAG bake: enter (volume stage)");
         if work.cancelled() {
+            eprintln!("DIAG bake: cancelled before volume");
             return;
         }
         let Some(baker) = bri_render::light_volume::Baker::new(work.source.as_ref()) else {
+            eprintln!("DIAG bake: no surface geometry, done");
             return;
         };
         if work.cancelled() {
+            eprintln!("DIAG bake: cancelled after volume geometry");
             return;
         }
         let hex = |key: [u8; 32]| key.iter().map(|b| format!("{b:02x}")).collect::<String>();
@@ -568,10 +574,16 @@ impl LightVolumeState {
             .ok()
             .and_then(|bytes| bri_render::light_volume::LightVolume::from_bytes(&bytes));
         let (volume, bytes) = match stored {
-            Some(volume) => (volume, None),
+            Some(volume) => {
+                eprintln!("DIAG bake: volume from cache, done");
+                (volume, None)
+            }
             None => {
+                eprintln!("DIAG bake: volume baking now");
                 let volume = baker.bake(Self::MIN_CELL, Self::MAX_CELLS);
+                eprintln!("DIAG bake: volume baked");
                 if work.cancelled() {
+                    eprintln!("DIAG bake: cancelled after volume bake");
                     return;
                 }
                 let bytes = volume.to_bytes();
@@ -580,18 +592,22 @@ impl LightVolumeState {
         };
         // An abandoned map cannot begin map-light fitting after this stage.
         if !work.send(Baked::Volume(volume)) {
+            eprintln!("DIAG bake: volume send refused (map abandoned)");
             return;
         }
         if let Some(bytes) = bytes {
             store_bake(&work.cache, &file, bytes);
         }
         if work.cancelled() {
+            eprintln!("DIAG bake: cancelled before map lighting");
             return;
         }
         let Some(map) = bri_render::map_lighting::Bake::new(work.source.as_ref()) else {
+            eprintln!("DIAG bake: no map-light geometry, done");
             return;
         };
         if work.cancelled() {
+            eprintln!("DIAG bake: cancelled after map geometry");
             return;
         }
         let key = map.key();
@@ -600,15 +616,21 @@ impl LightVolumeState {
             .ok()
             .and_then(|bytes| bri_render::map_lighting::MapLighting::from_bytes(&bytes, key));
         let (lighting, bytes) = match stored {
-            Some(lighting) => (lighting, None),
+            Some(lighting) => {
+                eprintln!("DIAG bake: map lighting from cache, done");
+                (lighting, None)
+            }
             None => {
+                eprintln!("DIAG bake: map lighting fitting now");
                 let lighting = map.bake_compatibility(
                     Self::MIN_CELL,
                     Self::MAX_CELLS,
                     Self::VIS_CELL,
                     Self::VIS_CELLS,
                 );
+                eprintln!("DIAG bake: map lighting fitted");
                 if work.cancelled() {
+                    eprintln!("DIAG bake: cancelled after map lighting");
                     return;
                 }
                 let bytes = lighting.to_bytes(key);
@@ -616,11 +638,13 @@ impl LightVolumeState {
             }
         };
         if !work.send(Baked::Map(Box::new(lighting))) {
+            eprintln!("DIAG bake: map send refused (map abandoned)");
             return;
         }
         if let Some(bytes) = bytes {
             store_bake(&work.cache, &file, bytes);
         }
+        eprintln!("DIAG bake: complete");
     }
     /// The map's light bulbs and tubes, whose breaking puts their lights out.
     pub(super) fn set_light_shapes(&mut self, breakables: &[bri_sim::map::Breakable]) {

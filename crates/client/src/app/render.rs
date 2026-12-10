@@ -2674,6 +2674,12 @@ mod repeated_water_tests {
     impl Frames {
         fn new() -> Result<Self> {
             let gpu = bri_ui::gpu::Headless::new()?;
+            // DIAGNOSTIC (#470): confirm which backend the test draws on.
+            let info = &gpu.adapter_info;
+            eprintln!(
+                "DIAG gpu: backend={:?} name={} vendor={:#x} device={:#x} driver={}",
+                info.backend, info.name, info.vendor, info.device, info.driver
+            );
             let ui = bri_ui::gpu::UiRenderer::new(&gpu.device, &gpu.queue);
             let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("repeated water App fixture"),
@@ -2983,7 +2989,14 @@ mod repeated_water_tests {
             environment::Image,
             environment_pack::{FILE, Pack, SCHEMA, Water as PlaneWater},
         };
+        // DIAGNOSTIC (#470): phase markers through the whole test, so a hang
+        // or overflow names the phase it died in. Remove with the rest.
+        eprintln!(
+            "DIAG water: start on thread {:?}",
+            std::thread::current().name()
+        );
         let fixture = ContentRoot::synthetic()?;
+        eprintln!("DIAG water: fixture written");
         let env_dir = bri_net::testing::role_dir(&fixture.root, "environments")?;
         let bytes = crate::testing::png(2, 2, |_, _| [20, 140, 210, 255])?;
         let picture = Image {
@@ -3025,6 +3038,7 @@ mod repeated_water_tests {
         )?;
         let state = fixture.state()?;
         let mut app = App::load(&fixture.root, state.path(), (160, 120))?;
+        eprintln!("DIAG water: app loaded");
         install_water(&app, &fixture.map.0, true)?;
         install_water(&app, &fixture.open_map.0, false)?;
         app.graphics.samples = 1;
@@ -3032,6 +3046,7 @@ mod repeated_water_tests {
         app.graphics.lighting = 0;
         let mut frames = Frames::new()?;
         frames.open(&mut app)?;
+        eprintln!("DIAG water: frames open, hosting requested");
         app.ui.core.request(UiAction::HostGame {
             map: fixture.map.0.clone(),
             mode: ServerMode::SinglePlayer,
@@ -3042,10 +3057,12 @@ mod repeated_water_tests {
             admin_password: String::new(),
             super_admin_password: String::new(),
         });
+        eprintln!("DIAG water: waiting for native flat water");
         frames.until(&mut app, "native flat water", |a| {
             matches!(a.ui.core.conn, ConnectionState::InGame { .. })
                 && a.gpu.gpu_water.iter().any(|w| w.copy_count() > 0)
         })?;
+        eprintln!("DIAG water: native flat water up");
         assert!(
             bri_sim::map::NativeMap::load(
                 app.content.paths.maps.root(&fixture.map.0)?,
@@ -3055,9 +3072,11 @@ mod repeated_water_tests {
             .is_some()
         );
         app.ui.core.request(UiAction::OpenAdmin);
+        eprintln!("DIAG water: waiting for scenery admin");
         frames.until(&mut app, "scenery admin", |a| {
             !a.ui.core.admin.busy() && a.ui.stack().contains(&ScreenId::Admin)
         })?;
+        eprintln!("DIAG water: scenery admin open");
         let set_water = |frames: &mut Frames,
                          app: &mut App,
                          choice: Option<&str>,
@@ -3073,11 +3092,13 @@ mod repeated_water_tests {
                     settings: Box::new(settings),
                 })
                 .context("environment request unavailable")?;
+            eprintln!("DIAG water: set_water({choice:?}) waiting for acceptance");
             frames.until(app, "accepted water scenery", |a| {
                 !a.ui.core.admin.busy()
                     && a.network_view()
                         .is_some_and(|v| v.environment.water.as_deref() == choice)
             })?;
+            eprintln!("DIAG water: set_water({choice:?}) accepted");
             assert_eq!(
                 app.gpu.gpu_water.iter().any(|w| w.copy_count() > 0),
                 native,
@@ -3086,6 +3107,7 @@ mod repeated_water_tests {
             assert_eq!(app.scene.scenery.native_water_visible(), native);
             Ok(())
         };
+        eprintln!("DIAG water: flat-map scenery cycles begin");
         for choice in [
             Some("fixture-water"),
             Some(NO_WATER),
@@ -3110,6 +3132,7 @@ mod repeated_water_tests {
                 assert!(app.gpu.gpu_water.iter().all(|w| w.copy_count() == 0));
             }
         }
+        eprintln!("DIAG water: flat-map scenery cycles done");
         // Restore from an explicit hide, so source geometry must be readmitted.
         set_water(&mut frames, &mut app, Some(NO_WATER), false)?;
         set_water(&mut frames, &mut app, None, true)?;
@@ -3117,6 +3140,7 @@ mod repeated_water_tests {
             .core
             .admin_request(AdminAction::RequestMaps)
             .context("map list unavailable")?;
+        eprintln!("DIAG water: waiting for scenery map list");
         frames.until(&mut app, "scenery map list", |a| {
             !a.ui.core.admin.busy()
                 && a.ui
@@ -3126,16 +3150,19 @@ mod repeated_water_tests {
                     .iter()
                     .any(|m| m.id == fixture.open_map.0)
         })?;
+        eprintln!("DIAG water: scenery map list up");
         app.ui
             .core
             .admin_request(AdminAction::ChangeMap {
                 map: fixture.open_map.0.clone(),
             })
             .context("nonflat map unavailable")?;
+        eprintln!("DIAG water: waiting for nonflat native water");
         frames.until(&mut app, "nonflat native water", |a| {
             a.scene.scene_map.as_deref() == Some(fixture.open_map.0.as_str())
                 && a.gpu.gpu_water.iter().any(|w| w.copy_count() > 0)
         })?;
+        eprintln!("DIAG water: nonflat native water up");
         assert!(
             bri_sim::map::NativeMap::load(
                 app.content.paths.maps.root(&fixture.open_map.0)?,
@@ -3144,6 +3171,7 @@ mod repeated_water_tests {
             .plate
             .is_none()
         );
+        eprintln!("DIAG water: nonflat scenery cycles begin");
         for choice in [
             Some("fixture-water"),
             Some(NO_WATER),
@@ -3152,8 +3180,11 @@ mod repeated_water_tests {
         ] {
             set_water(&mut frames, &mut app, choice, true)?;
         }
+        eprintln!("DIAG water: nonflat scenery cycles done");
         app.disconnect();
+        eprintln!("DIAG water: disconnected");
         assert!(app.gpu.gpu_water.is_empty() && app.scene.cpu_water.is_empty());
+        eprintln!("DIAG water: done");
         Ok(())
     }
 }
