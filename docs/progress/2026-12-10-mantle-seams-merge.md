@@ -75,12 +75,19 @@ mitigation.
   --all-targets` — no errors, no warnings.
 - `cargo test -p bri-motor -p bri-net -p bri-package-runtime -p bri-sim` —
   every suite `ok`, 0 failed (a handful ignored, the same as on main).
+- The seams had no tests anywhere (PR #286 shipped none and was never run
+  in a game), so `crates/sim/tests/climb_seams.rs` now drives the whole
+  seam on a session with a ledge: `ledge_at` returns the wall's top edge
+  with its normal towards the player, and none when the view turns away;
+  `fits` sees room above the ledge and the solid under it; `start_climb`
+  carries the body up so it stands on the ledge; `on_climb_end` is heard
+  exactly once. All three pass (`cargo test -p bri-sim --test climb_seams`).
 
 ## What is next
 
-1. Playtest the seams before wiring anything onto them: a rules pack that
-   probes `ledge_at`, checks `fits`, runs `start_climb` and hears
-   `on_climb_end` on a test map.
+1. Playtest the seams in a game before wiring anything onto them: the
+   session test above proves the seams; a game proves the feel — the
+   rubber-band question above first.
 2. Design the Fluidity port on the seams: hang state (engine seam or
    rule-driven), look-driven climb by chained mantles, wall jump, descent,
    step-up, fall mitigation; RTB prefs become Add-On settings; the
