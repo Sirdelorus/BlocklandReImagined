@@ -82,6 +82,16 @@ fn cmd_hang_cam(p) {
     });
     set("probe", "hanging");
 }
+fn cmd_hang_phantom(p) {
+    // An edge with no wall beneath it: out over the open floor, far from
+    // the ledge — the lie a grab can tell, which the hang's wall check
+    // must catch.
+    start_hang(p, #{ x: 20.0, y: 0.5, z: 10.0, nx: 0.0, nz: -1.0 }, #{
+        back_off: 0.4, land_in: 0.6, speed: 3.0, clear: 0.3,
+        seconds: 5.0, end: "stand"
+    });
+    set("probe", "hanging");
+}
 "#;
 
 fn catalog() -> Arc<Catalog> {
@@ -115,7 +125,8 @@ fn catalog() -> Arc<Catalog> {
                 { "name": "fitsat", "args": ["float", "float", "float"] },
                 { "name": "hang", "args": [] },
                 { "name": "hang_short", "args": [] },
-                { "name": "hang_cam", "args": [] }
+                { "name": "hang_cam", "args": [] },
+                { "name": "hang_phantom", "args": [] }
             ],
             "state": { "global": {
                 "log": { "default": [], "visible": "everyone" },
@@ -507,6 +518,23 @@ fn a_hangs_seconds_running_out_lets_go() {
     let feet = g.feet();
     assert!(feet.y < 0.5, "hang lasted past its seconds: {feet:?}");
     assert_eq!(g.log(), vec![g.p.to_string()], "{:?}", g.log());
+}
+
+/// A hang with no wall under its hands does not hold: an edge out over
+/// the open floor is no ledge to hang from, and the body lets go at
+/// once — `on_climb_end` heard within a few ticks, long before the
+/// seconds could run out. W is held so the ground underfoot is not what
+/// ends it: the wall check is.
+#[test]
+fn a_hang_with_no_wall_under_it_lets_go() {
+    let mut g = Game::new();
+    g.steps(30);
+    g.input.forward = 1.0;
+    g.cmd("hang_phantom", vec![]);
+    g.steps(12);
+    assert_eq!(g.log(), vec![g.p.to_string()], "{:?}", g.log());
+    let feet = g.feet();
+    assert!(feet.y < 0.5, "the body never let go: {feet:?}");
 }
 
 /// The pin keeps its stand-off off the wall face: a `back_off` tighter

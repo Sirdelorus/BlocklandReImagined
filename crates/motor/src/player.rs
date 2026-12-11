@@ -421,8 +421,10 @@ impl Mantle {
 /// do its `seconds` running out, the body coming to the ground without
 /// climbing, and the pin ending up inside geometry; once its feet are
 /// `clear` above the edge it is set down on the ledge `land_in` back
-/// from it and takes `end`, as a [`Mantle`] does. Lengths in world
-/// units.
+/// from it and takes `end`, as a [`Mantle`] does. So does the wall face
+/// ending under its hands: a grab that found no real wall to hold, the
+/// world taking the wall mid-climb, or the body running below the
+/// ledge's foot lets go where the body is. Lengths in world units.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Hang {
     /// The ledge: the wall's top edge where the hang is aimed.
@@ -2894,9 +2896,10 @@ impl Player {
         // the wall, and the move keys run it as a ladder's keys run its
         // rungs — W and S up and down the wall, A and D along the edge,
         // stopped at the ledge's ends. A jump pressed after the grab, its
-        // seconds running out, or the ground underfoot without climbing
-        // lets go; once the feet clear the edge the body is set down on
-        // the ledge, as a mantle is.
+        // seconds running out, the ground underfoot without climbing, or
+        // the wall face ending under its hands lets go; once the feet
+        // clear the edge the body is set down on the ledge, as a mantle
+        // is.
         if let Some(mut hang) = self.state.posture.hang.take() {
             let normal = Vec3::new(hang.normal[0], 0.0, hang.normal[1]);
             // The body's right as it faces the wall: along the edge.
@@ -2951,7 +2954,26 @@ impl Player {
                     hang.along += input.right * hang.speed * dt;
                 }
             }
-            if stuck {
+            // A hang with no wall under its hands is no hang: the grab
+            // may have found an edge with nothing real beneath it, the
+            // world may have taken the wall mid-climb, or the body may
+            // have run below the ledge's foot. The probe is the edge
+            // probe's own, at the body's: from the pin toward the wall
+            // face, at the body's torso or, up near the top, just under
+            // the edge. Past the top the mantle takes over, and the
+            // wall is not asked for.
+            let wall_gone = !stuck && feet.y < hang.point[1] + hang.clear && {
+                let ray_y = (feet.y + 0.5).min(hang.point[1] - 0.15);
+                let at = Vec3::from(hang.point) + normal * back_off + edge * hang.along;
+                let ray = Ray::new(
+                    Vector::new(at.x, ray_y, at.z),
+                    Vector::from_array((-normal).to_array()),
+                );
+                query
+                    .cast_ray_and_get_normal(&ray, back_off + 0.5, true)
+                    .is_none()
+            };
+            if stuck || wall_gone {
                 // The body lets go where it is. A hang's own ticks hold
                 // its velocity at nothing, so a lets-go there drops clean;
                 // a pin stuck at the grab's first tick still carries the

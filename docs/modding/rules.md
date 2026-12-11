@@ -1633,9 +1633,12 @@ press near the edge surges the climb over the top, as v20's FluidHup
 top-out did. A jump pressed after the grab lets go (the jump that threw
 the body at the ledge does not, nor does one still held from it): the
 body hops off with the jump's rise, pushed off the wall. Its arms also
-give out after `seconds` (up to 10), so does the ground underfoot without
-climbing, and so does the pin ending up inside geometry. Once its feet
-are `clear` above the edge it is set down on the ledge `land_in` back
+give out after `seconds` (up to 10), so does the ground underfoot
+without climbing, so does the pin ending up inside geometry, and so
+does the wall face ending under its hands: a grab that found no real
+wall, the world taking the wall mid-climb, or the body running below
+the ledge's foot all let go where the body is. Once its feet are
+`clear` above the edge it is set down on the ledge `land_in` back
 from it and takes `end`, as a climb does, and the same `on_climb_end` is
 heard. `camera` (1 to 20 units, 0 or absent for none) hands the player
 the hang's climb camera — an orbit around their own body at that fixed
