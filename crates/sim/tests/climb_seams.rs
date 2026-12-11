@@ -60,7 +60,8 @@ fn hang(p, seconds) {
     }
     start_hang(p, l, #{
         back_off: 0.4, land_in: 0.6, speed: 3.0, clear: 0.3,
-        seconds: seconds, end: "stand"
+        seconds: seconds, end: "stand",
+        step_rise: 0.5, step_time: 0.2, step_rest: 0.1, step_time_down: 0.4
     });
     set("probe", "hanging");
 }
@@ -78,7 +79,8 @@ fn cmd_hang_cam(p) {
     }
     start_hang(p, l, #{
         back_off: 0.4, land_in: 0.6, speed: 3.0, clear: 0.3,
-        seconds: 5.0, end: "stand", camera: 5.0
+        seconds: 5.0, end: "stand", camera: 5.0,
+        step_rise: 0.5, step_time: 0.2, step_rest: 0.1, step_time_down: 0.4
     });
     set("probe", "hanging");
 }
@@ -88,7 +90,8 @@ fn cmd_hang_phantom(p) {
     // must catch.
     start_hang(p, #{ x: 20.0, y: 0.5, z: 10.0, nx: 0.0, nz: -1.0 }, #{
         back_off: 0.4, land_in: 0.6, speed: 3.0, clear: 0.3,
-        seconds: 5.0, end: "stand"
+        seconds: 5.0, end: "stand",
+        step_rise: 0.5, step_time: 0.2, step_rest: 0.1, step_time_down: 0.4
     });
     set("probe", "hanging");
 }
@@ -443,6 +446,63 @@ fn start_hang_holds_and_w_runs_it_over_the_top() {
     g.input.forward = 0.0;
     let feet = g.feet();
     assert!(feet.y > 1.2, "never got over: {feet:?}");
+    assert!(feet.z < -0.2, "did not land on the ledge: {feet:?}");
+    assert_eq!(g.log(), vec![g.p.to_string()], "{:?}", g.log());
+}
+
+/// v21's climb is a step, not a slide (FluidUp): one press of W runs one
+/// step's rise — however briefly the key is held, the step completes —
+/// and a press inside the step runs nothing, the delay before it can
+/// climb again, as v21's isFluidClimb froze the whole hang.
+#[test]
+fn a_hangs_w_runs_the_wall_in_steps_not_a_slide() {
+    let mut g = Game::new();
+    g.look(0.0, -0.505);
+    g.steps(60);
+    g.toward_the_wall();
+    g.jump();
+    g.cmd("hang", vec![]);
+    assert_eq!(g.probe(), "hanging", "{:?}", g.probe());
+    let start = g.feet().y;
+    // One press of W. The motor hears the wall in 32 ms torque ticks —
+    // every fourth tick at 120 a second — so a press spans several ticks
+    // to be heard at all. However briefly the key is then held, the step
+    // runs to completion: its rise (0.5) over the run (0.2), quantised
+    // to whole torque ticks — seven of them, each a step's rate of
+    // 0.5/0.2 for 0.032, or 0.08 — and surging (HANG_HUP_RUSH) over the
+    // last of them once within the edge's reach. One step, then: more
+    // than its rise, less than a wholly surged step's.
+    g.input.forward = 1.0;
+    g.steps(5);
+    g.input.forward = 0.0;
+    // A press inside the step — its run or its rest — runs nothing: the
+    // delay before it can climb again. It lands while the first step
+    // still holds, well inside the step's ten torque ticks.
+    g.steps(1);
+    g.input.forward = 1.0;
+    g.steps(4);
+    g.input.forward = 0.0;
+    // The step finishes on its own; wait it out — its run, its rest and
+    // the breath, ten torque ticks of them, some forty of the seconds'
+    // 120 ticks.
+    g.steps(35);
+    let one = g.feet().y;
+    assert!(
+        (start + 0.5..start + 0.95).contains(&one),
+        "one step ran {} from {start}",
+        one - start
+    );
+    // Past the step, the next press runs the next step. From where the
+    // first left it the edge is within a step's reach, so this one
+    // surges over the top and the body is set down on the ledge, as a
+    // mantle sets one down.
+    g.steps(5);
+    g.input.forward = 1.0;
+    g.steps(5);
+    g.input.forward = 0.0;
+    g.steps(40);
+    let feet = g.feet();
+    assert!(feet.y > 1.5, "never got over: {feet:?}");
     assert!(feet.z < -0.2, "did not land on the ledge: {feet:?}");
     assert_eq!(g.log(), vec![g.p.to_string()], "{:?}", g.log());
 }

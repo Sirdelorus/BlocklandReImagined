@@ -414,10 +414,13 @@ impl Mantle {
 /// the ledge's top edge, pinned `back_off` off the wall face (never
 /// closer than the body's own half-width plus [`HANG_PIN_CLEAR`], so
 /// the pinned box does not grind the wall), gravity does not pull it,
-/// and the move keys run it up and down the wall and along the edge at
-/// `speed` — as a ladder's keys run its rungs, on any ledge `ledge_at`
-/// finds, stopped at the ledge's ends. A jump pressed after the grab
-/// lets go (the jump that threw the body at the ledge does not), and so
+/// and the move keys run it — W and S step it up and down the wall as
+/// v21's FluidUp and FluidDown stepped it, one press running one
+/// step's `step_rise` over the step's time and then holding still for
+/// `step_rest`, A and D sliding it along the edge at up to `speed` on
+/// any ledge `ledge_at` finds, stopped at the ledge's ends. A jump
+/// pressed after the grab lets go (the jump that threw the body at the
+/// ledge does not), and so
 /// do its `seconds` running out, the body coming to the ground without
 /// climbing, and the pin ending up inside geometry; once its feet are
 /// `clear` above the edge it is set down on the ledge `land_in` back
@@ -435,9 +438,22 @@ pub struct Hang {
     pub back_off: f32,
     pub land_in: f32,
     pub clear: f32,
-    /// Fastest the body runs up and down the wall and along the edge,
-    /// units a second, on each axis.
+    /// Fastest the body slides along the edge, units a second, and the
+    /// bound a step's run and the slide sum to on a diagonal.
     pub speed: f32,
+    /// One step's rise up or down the wall, units: v21's FluidUp
+    /// predicted the next hold 1.2 above the body and FluidDown 1.2
+    /// below it, and each press ran the body there in one step.
+    pub step_rise: f32,
+    /// How long an up step's run takes, seconds: the step's burst
+    /// covers `step_rise` in it.
+    pub step_time: f32,
+    /// The breath between steps, seconds: v21's isFluidClimb froze
+    /// the whole hang for a step's time before the next could run.
+    pub step_rest: f32,
+    /// How long a down step's run takes, seconds: v21's FluidDown ran
+    /// 2 against FluidUp's 6.5, so the descent steps slower.
+    pub step_time_down: f32,
     pub seconds: f32,
     /// What the body takes when it goes over the ledge.
     pub end: MantleEnd,
@@ -447,6 +463,12 @@ pub struct Hang {
     /// A jump has been released since the grab: one pressed from here on
     /// lets go, where the jump still held from the throw does not.
     pub let_go: bool,
+    /// Seconds left in the step now running, 0 for none: past the rest
+    /// the body is mid-step, within it the body holds still.
+    pub step_left: f32,
+    /// The direction the step now running moves, +1 up the wall, -1
+    /// down, 0 for none.
+    pub step_dir: f32,
 }
 /// Longest a hang may last, seconds.
 pub const MAX_HANG_SECONDS: f32 = 10.0;
@@ -457,11 +479,11 @@ pub const HANG_OFF_KICK: f32 = 4.0;
 /// half-width: pinned closer than the body is wide, the box would
 /// grind the wall it hangs from (the jitter a tight `back_off` gave).
 pub const HANG_PIN_CLEAR: f32 = 0.05;
-/// How far below the edge a hang's forward press still counts as the
-/// top-out: v20's FluidHup fired within about a unit of the ledge.
+/// How far below the edge an up step still surges as the top-out: v20's
+/// FluidHup fired within about a unit of the ledge.
 pub const HANG_HUP_REACH: f32 = 0.75;
-/// The surge a forward press near the edge multiplies the hang's climb
-/// speed by: v20's FluidHup top-out ran 10.5 against its 6.5 base.
+/// The surge an up step near the edge multiplies its run by: v20's
+/// FluidHup top-out ran 10.5 against its 6.5 base.
 pub const HANG_HUP_RUSH: f32 = 1.6;
 impl Hang {
     pub fn valid(&self) -> bool {
@@ -475,6 +497,20 @@ impl Hang {
                 .all(|v| v.is_finite() && (0.0..=100.0).contains(v))
             && self.speed.is_finite()
             && (0.0..=MAX_SPEED).contains(&self.speed)
+            && self.step_rise.is_finite()
+            && (0.0..=10.0).contains(&self.step_rise)
+            && self.step_time.is_finite()
+            && self.step_time > 0.0
+            && self.step_time <= 2.0
+            && self.step_rest.is_finite()
+            && (0.0..=2.0).contains(&self.step_rest)
+            && self.step_time_down.is_finite()
+            && self.step_time_down > 0.0
+            && self.step_time_down <= 2.0
+            && self.step_left.is_finite()
+            && (0.0..=4.0).contains(&self.step_left)
+            && self.step_dir.is_finite()
+            && (-1.0..=1.0).contains(&self.step_dir)
             && self.seconds.is_finite()
             && (0.0..=MAX_HANG_SECONDS).contains(&self.seconds)
             && self.along.is_finite()
@@ -2893,10 +2929,11 @@ impl Player {
             }
         }
         // A rule's ledge hang: the body holds the ledge's edge, pinned off
-        // the wall, and the move keys run it as a ladder's keys run its
-        // rungs — W and S up and down the wall, A and D along the edge,
-        // stopped at the ledge's ends. A jump pressed after the grab, its
-        // seconds running out, the ground underfoot without climbing, or
+        // the wall, and the move keys run it — W steps it up and down the
+        // wall as v21's FluidUp stepped, one press one step's rise and
+        // then a breath, A and D slide it along the edge, stopped at the
+        // ledge's ends. A jump pressed after the grab, its seconds
+        // running out, the ground underfoot without climbing, or
         // the wall face ending under its hands lets go; once the feet
         // clear the edge the body is set down on the ledge, as a mantle
         // is.
@@ -2931,7 +2968,6 @@ impl Player {
                 .query_pipeline_with_filter(filter.predicate(&solid))
                 .intersect_shape(pose, shape.as_ref())
                 .any(|(_, c)| penetrates_above_floor(c, &pose, shape.as_ref(), feet, floor_cos));
-            let climb = Vec3::Y * (input.forward * hang.speed);
             let mut across = Vec3::ZERO;
             if !stuck && input.right.abs() > 1e-3 {
                 // The ledge's ends stop a shuffle along it: a ray toward
@@ -3002,13 +3038,42 @@ impl Player {
                 // Its arms give out, or it has come to the ground without
                 // climbing: the body lets go where it is.
             } else {
-                // The wall's and the edge's axes sum to at most the
+                // v21's climb is a step, not a slide (FluidUp and
+                // FluidDown): a press sets the body running up or down
+                // the wall — its step's rise over the step's time — and
+                // holds it still for the rest before the next press runs
+                // another. The original froze its whole hang for the
+                // step's time (isFluidClimb gated the hang loop), so a
+                // held key steps on and on at that cadence.
+                if hang.step_left <= 0.0 && input.forward.abs() > 1e-3 {
+                    hang.step_left = if input.forward > 0.0 {
+                        hang.step_time + hang.step_rest
+                    } else {
+                        hang.step_time_down + hang.step_rest
+                    };
+                    hang.step_dir = input.forward.signum();
+                }
+                let mut climb = Vec3::ZERO;
+                let mut running = false;
+                if hang.step_left > 0.0 {
+                    running = hang.step_left > hang.step_rest;
+                    hang.step_left = (hang.step_left - dt).max(0.0);
+                    if running {
+                        let time = if hang.step_dir > 0.0 {
+                            hang.step_time
+                        } else {
+                            hang.step_time_down
+                        };
+                        climb = Vec3::Y * hang.step_dir * (hang.step_rise / time);
+                    }
+                }
+                // The edge's slide and a step's run sum to at most the
                 // hang's speed, so a diagonal is no faster.
                 let mut run = (climb + across).clamp_length_max(hang.speed);
-                // Near the top, a forward press surges over the edge,
-                // as v20's FluidHup top-out did: the climb out of the
-                // hang is the quick part of it.
-                if input.forward > 0.0 && hang.point[1] - feet.y <= HANG_HUP_REACH {
+                // Near the top an up step surges over the edge, as v21's
+                // FluidHup top-out ran 10.5 against its 6.5 base: the
+                // climb out of the hang is the quick part of it.
+                if running && hang.step_dir > 0.0 && hang.point[1] - feet.y <= HANG_HUP_REACH {
                     run.y *= HANG_HUP_RUSH;
                 }
                 climb_velocity = Some(run);

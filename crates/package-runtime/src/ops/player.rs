@@ -735,6 +735,14 @@ pub struct StartHang {
     pub land_in: f32,
     pub clear: f32,
     pub speed: f32,
+    /// One step's rise up or down the wall, units.
+    pub step_rise: f32,
+    /// How long an up step's run takes, seconds.
+    pub step_time: f32,
+    /// The breath between steps, seconds.
+    pub step_rest: f32,
+    /// How long a down step's run takes, seconds.
+    pub step_time_down: f32,
     pub seconds: f32,
     pub end: String,
     /// How far out the climb camera orbits the body, units (0: none).
@@ -752,6 +760,10 @@ impl ScriptOp for StartHang {
             speed,
             clear,
             seconds,
+            step_rise,
+            step_time,
+            step_rest,
+            step_time_down,
             end,
             camera,
             ..
@@ -759,9 +771,12 @@ impl ScriptOp for StartHang {
         finite(point)
             && normal.iter().all(|v| v.is_finite())
             && (normal[0].hypot(normal[1]) - 1.0).abs() < 1e-3
-            && [back_off, land_in, speed, clear, seconds]
+            && [back_off, land_in, speed, clear, seconds, step_rise, step_rest]
                 .iter()
                 .all(|v| v.is_finite() && **v >= 0.0)
+            && [step_time, step_time_down]
+                .iter()
+                .all(|v| v.is_finite() && **v > 0.0)
             && camera.is_finite() && (0.0..=255.0).contains(camera)
             && ["stand", "crouch", "prone", "keep"].contains(&end.as_str())
     }

@@ -650,6 +650,10 @@ impl Perform for ops::StartHang {
             speed,
             clear,
             seconds,
+            step_rise,
+            step_time,
+            step_rest,
+            step_time_down,
             end,
             camera,
         } = self;
@@ -685,10 +689,16 @@ impl Perform for ops::StartHang {
                 land_in,
                 clear,
                 speed,
+                step_rise,
+                step_time,
+                step_rest,
+                step_time_down,
                 seconds,
                 end,
                 along: 0.0,
                 let_go: false,
+                step_left: 0.0,
+                step_dir: 0.0,
             })),
             "This body cannot hang on that ledge now"
         );

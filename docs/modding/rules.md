@@ -1621,17 +1621,23 @@ crouched or prone, after a hard fall), how high a body may grab, and what
 animation plays. `on_climb_end(player)` (with `"on_climb_end": true` in the
 behaviour) is told, at the start of the next tick, that the climb is over.
 
-`start_hang(p, ledge, #{ back_off, land_in, speed, clear, seconds, end[, camera] })`
+`start_hang(p, ledge, #{ back_off, land_in, speed, clear, seconds, step_rise, step_time, step_rest, step_time_down, end[, camera] })`
 takes the same map and holds player `p` to the ledge's edge instead of
 carrying them straight up: the body is pinned `back_off` out from the wall
 face — never closer than the body's own half-width plus a clear, or the
 pinned box would grind the wall — gravity lets go, and the move keys run
-it as a ladder's keys run its rungs — forward and back up and down the
-wall, left and right along the edge at up to `speed` a second, stopped at
-the ledge's ends — facing the wall whatever the look does. A forward
-press near the edge surges the climb over the top, as v20's FluidHup
-top-out did. A jump pressed after the grab lets go (the jump that threw
-the body at the ledge does not, nor does one still held from it): the
+it, facing the wall whatever the look does. Forward and back step it up
+and down the wall, as v21's FluidUp and FluidDown stepped it: one press
+runs one step, `step_rise` units over `step_time` seconds of running
+(`step_time_down` a step going down, which v21 ran slower than the
+climb), then `step_rest` of stillness before the next press runs
+another — a held key steps on and on at that cadence, and a press
+inside the stillness runs nothing until the step is done. Left and
+right slide it along the edge at up to `speed` a second, stopped at the
+ledge's ends. An up step near the edge surges the climb over the top,
+as v20's FluidHup top-out did. A jump pressed after the grab lets go
+(the jump that threw the body at the ledge does not, nor does one
+still held from it): the
 body hops off with the jump's rise, pushed off the wall. Its arms also
 give out after `seconds` (up to 10), so does the ground underfoot
 without climbing, so does the pin ending up inside geometry, and so
