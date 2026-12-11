@@ -712,6 +712,7 @@ impl RemotePose {
                             climbing: p.climbing,
                             held_crouch: false,
                             drive: None,
+                            mantle: None,
                         }
                     },
                 ),

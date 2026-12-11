@@ -856,6 +856,9 @@ struct Peer {
     /// The tick each move key (forward, back, left, right) was last pressed,
     /// for `on_double_tap`.
     taps: [Option<u64>; 4],
+    /// A rule's `start_climb` is under way: `on_climb_end` is told when the
+    /// motor ends it.
+    climbing_ledge: bool,
     input_budget: f32,
     last_sequence: u64,
     /// Highest valid input classified by admission, including rate-limited
@@ -1033,6 +1036,7 @@ impl Peer {
             processed_move: 0,
             seated_pace: SeatedPace::default(),
             seat_since: None,
+            climbing_ledge: false,
             clan: Clan::default(),
             taps: [None; 4],
             input_budget: INPUT_BURST,
