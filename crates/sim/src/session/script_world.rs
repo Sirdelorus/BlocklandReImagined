@@ -163,7 +163,12 @@ impl World for ScriptWorld<'_> {
                 probe.up + probe.drop,
                 Some(player),
             )?;
-            (stood(&down) && down.normal[1] > 0.5).then_some(down.position[1])
+            // A ray that starts inside a solid meets its own origin, and
+            // the origin is no face: its height would hand back a ledge
+            // that tracks the player instead of the wall's top. Refuse it,
+            // as the retrace above does.
+            (stood(&down) && down.distance >= 1e-3 && down.normal[1] > 0.5)
+                .then_some(down.position[1])
         };
         let (a, here, b) = (top(-probe.edge_half)?, top(0.0)?, top(probe.edge_half)?);
         let slope = (b - a).abs() / (2.0 * probe.edge_half);
