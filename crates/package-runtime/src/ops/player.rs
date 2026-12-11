@@ -714,9 +714,10 @@ impl ScriptOp for StartClimb {
 
 /// Hold a player to a ledge's edge (`start_hang`): the body is pinned
 /// `back_off` off the wall face below the edge `point` and gravity lets
-/// go; the move keys run it as a ladder's keys run its rungs — W and S up
-/// and down the wall, A and D along the edge, stopped at the ledge's
-/// ends — at `speed`. A jump pressed after the grab, `seconds` running
+/// go; the move keys run it — W and S step it up and down the wall, A and
+/// D slide it along the edge at `slide`, stopped at the ledge's ends, a
+/// step's run and the slide summing to no more than `speed`. A jump
+/// pressed after the grab, `seconds` running
 /// out, the ground underfoot without climbing, or the pin ending up
 /// inside geometry lets go; once the feet are `clear` above the edge the
 /// body is set down on the ledge `land_in` back from it and takes `end`,
@@ -734,7 +735,10 @@ pub struct StartHang {
     pub back_off: f32,
     pub land_in: f32,
     pub clear: f32,
+    /// The bound a step's run and the edge's slide sum to on a diagonal.
     pub speed: f32,
+    /// Fastest the body slides sideways along the edge, units a second.
+    pub slide: f32,
     /// One step's rise up or down the wall, units.
     pub step_rise: f32,
     /// How long an up step's run takes, seconds.
@@ -758,6 +762,7 @@ impl ScriptOp for StartHang {
             back_off,
             land_in,
             speed,
+            slide,
             clear,
             seconds,
             step_rise,
@@ -771,9 +776,18 @@ impl ScriptOp for StartHang {
         finite(point)
             && normal.iter().all(|v| v.is_finite())
             && (normal[0].hypot(normal[1]) - 1.0).abs() < 1e-3
-            && [back_off, land_in, speed, clear, seconds, step_rise, step_rest]
-                .iter()
-                .all(|v| v.is_finite() && **v >= 0.0)
+            && [
+                back_off,
+                land_in,
+                speed,
+                slide,
+                clear,
+                seconds,
+                step_rise,
+                step_rest,
+            ]
+            .iter()
+            .all(|v| v.is_finite() && **v >= 0.0)
             && [step_time, step_time_down]
                 .iter()
                 .all(|v| v.is_finite() && **v > 0.0)

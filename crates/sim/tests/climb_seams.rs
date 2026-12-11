@@ -59,7 +59,7 @@ fn hang(p, seconds) {
         return;
     }
     start_hang(p, l, #{
-        back_off: 0.4, land_in: 0.6, speed: 3.0, clear: 0.3,
+        back_off: 0.4, land_in: 0.6, speed: 3.0, slide: 1.5, clear: 0.3,
         seconds: seconds, end: "stand",
         step_rise: 0.5, step_time: 0.2, step_rest: 0.1, step_time_down: 0.4
     });
@@ -78,7 +78,7 @@ fn cmd_hang_cam(p) {
         return;
     }
     start_hang(p, l, #{
-        back_off: 0.4, land_in: 0.6, speed: 3.0, clear: 0.3,
+        back_off: 0.4, land_in: 0.6, speed: 3.0, slide: 1.5, clear: 0.3,
         seconds: 5.0, end: "stand", camera: 5.0,
         step_rise: 0.5, step_time: 0.2, step_rest: 0.1, step_time_down: 0.4
     });
@@ -89,7 +89,7 @@ fn cmd_hang_phantom(p) {
     // the ledge — the lie a grab can tell, which the hang's wall check
     // must catch.
     start_hang(p, #{ x: 20.0, y: 0.5, z: 10.0, nx: 0.0, nz: -1.0 }, #{
-        back_off: 0.4, land_in: 0.6, speed: 3.0, clear: 0.3,
+        back_off: 0.4, land_in: 0.6, speed: 3.0, slide: 1.5, clear: 0.3,
         seconds: 5.0, end: "stand",
         step_rise: 0.5, step_time: 0.2, step_rest: 0.1, step_time_down: 0.4
     });
@@ -518,17 +518,24 @@ fn the_ledge_s_ends_stop_a_shuffle_along_the_edge() {
     g.jump();
     g.cmd("hang", vec![]);
     assert_eq!(g.probe(), "hanging", "{:?}", g.probe());
-    // D along the edge: the ledge ends two studs out, and the body is
-    // stopped short of the end.
+    // D along the edge at the slide's 1.5 — half the hang's bound of 3,
+    // v21 capping its side velocity below its climb speed — two seconds
+    // of it run the body to the ledge's end two studs out, stopped
+    // short of it.
     g.input.right = 1.0;
-    g.steps(120);
+    g.steps(240);
     let feet = g.feet();
     assert!(feet.x > 0.8, "never shuffled along: {feet:?}");
     assert!(feet.x < 1.8, "went past the ledge's end: {feet:?}");
-    // A brings it back along the edge.
+    // A brings it back along the edge, at the slide's rate.
     g.input.right = -1.0;
     g.steps(60);
-    assert!(g.feet().x < feet.x, "A did not bring it back: {feet:?}");
+    let back = g.feet();
+    assert!(back.x < feet.x, "A did not bring it back: {back:?}");
+    assert!(
+        (feet.x - back.x) > 0.3,
+        "A crawled back instead of sliding: {feet:?} {back:?}"
+    );
 }
 
 /// A jump pressed after the grab lets go: the body drops where it hangs,

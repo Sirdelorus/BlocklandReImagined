@@ -417,8 +417,8 @@ impl Mantle {
 /// and the move keys run it — W and S step it up and down the wall as
 /// v21's FluidUp and FluidDown stepped it, one press running one
 /// step's `step_rise` over the step's time and then holding still for
-/// `step_rest`, A and D sliding it along the edge at up to `speed` on
-/// any ledge `ledge_at` finds, stopped at the ledge's ends. A jump
+/// `step_rest`, A and D sliding it along the edge at up to its `slide`
+/// on any ledge `ledge_at` finds, stopped at the ledge's ends. A jump
 /// pressed after the grab lets go (the jump that threw the body at the
 /// ledge does not), and so
 /// do its `seconds` running out, the body coming to the ground without
@@ -438,9 +438,14 @@ pub struct Hang {
     pub back_off: f32,
     pub land_in: f32,
     pub clear: f32,
-    /// Fastest the body slides along the edge, units a second, and the
-    /// bound a step's run and the slide sum to on a diagonal.
+    /// The bound a step's run and the edge's slide sum to on a
+    /// diagonal, units a second, so a diagonal is no faster than the
+    /// hang's speed.
     pub speed: f32,
+    /// Fastest the body slides sideways along the edge, units a
+    /// second: v21's horizontal branch capped its side velocity at 5
+    /// against FluidUp's 6.5 base.
+    pub slide: f32,
     /// One step's rise up or down the wall, units: v21's FluidUp
     /// predicted the next hold 1.2 above the body and FluidDown 1.2
     /// below it, and each press ran the body there in one step.
@@ -495,8 +500,9 @@ impl Hang {
             && [self.back_off, self.land_in, self.clear]
                 .iter()
                 .all(|v| v.is_finite() && (0.0..=100.0).contains(v))
-            && self.speed.is_finite()
-            && (0.0..=MAX_SPEED).contains(&self.speed)
+            && [self.speed, self.slide]
+                .iter()
+                .all(|v| v.is_finite() && (0.0..=MAX_SPEED).contains(v))
             && self.step_rise.is_finite()
             && (0.0..=10.0).contains(&self.step_rise)
             && self.step_time.is_finite()
@@ -2986,8 +2992,8 @@ impl Player {
                     .cast_ray_and_get_normal(&ray, back_off + 0.5, true)
                     .is_some()
                 {
-                    across = edge * (input.right * hang.speed);
-                    hang.along += input.right * hang.speed * dt;
+                    across = edge * (input.right * hang.slide);
+                    hang.along += input.right * hang.slide * dt;
                 }
             }
             // A hang with no wall under its hands is no hang: the grab

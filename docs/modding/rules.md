@@ -1621,7 +1621,7 @@ crouched or prone, after a hard fall), how high a body may grab, and what
 animation plays. `on_climb_end(player)` (with `"on_climb_end": true` in the
 behaviour) is told, at the start of the next tick, that the climb is over.
 
-`start_hang(p, ledge, #{ back_off, land_in, speed, clear, seconds, step_rise, step_time, step_rest, step_time_down, end[, camera] })`
+`start_hang(p, ledge, #{ back_off, land_in, speed, slide, clear, seconds, step_rise, step_time, step_rest, step_time_down, end[, camera] })`
 takes the same map and holds player `p` to the ledge's edge instead of
 carrying them straight up: the body is pinned `back_off` out from the wall
 face — never closer than the body's own half-width plus a clear, or the
@@ -1633,8 +1633,11 @@ runs one step, `step_rise` units over `step_time` seconds of running
 climb), then `step_rest` of stillness before the next press runs
 another — a held key steps on and on at that cadence, and a press
 inside the stillness runs nothing until the step is done. Left and
-right slide it along the edge at up to `speed` a second, stopped at the
-ledge's ends. An up step near the edge surges the climb over the top,
+right slide it along the edge at up to `slide` a second, stopped at the
+ledge's ends — v21's horizontal branch capped its side velocity at 5
+against FluidUp's 6.5 base, so the slide runs slower than the climb —
+and a step's run and the slide sum to no more than `speed` on a
+diagonal. An up step near the edge surges the climb over the top,
 as v20's FluidHup top-out did. A jump pressed after the grab lets go
 (the jump that threw the body at the ledge does not, nor does one
 still held from it): the

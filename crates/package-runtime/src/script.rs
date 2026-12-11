@@ -4278,12 +4278,12 @@ fn register_presentation(engine: &mut Engine) {
             }))
         },
     );
-    // start_hang(p, ledge, #{ back_off, land_in, speed, clear, seconds,
-    // step_rise, step_time, step_rest, step_time_down, end[, camera] }):
-    // hold a player to a ledge's edge for the move keys to run — W and S
-    // stepping it up and down the wall, A and D sliding it along the
-    // edge; `camera` (0 for none) hands them the climb camera orbiting
-    // their own body.
+    // start_hang(p, ledge, #{ back_off, land_in, speed, slide, clear,
+    // seconds, step_rise, step_time, step_rest, step_time_down, end[,
+    // camera] }): hold a player to a ledge's edge for the move keys to
+    // run — W and S stepping it up and down the wall, A and D sliding it
+    // along the edge at `slide`; `camera` (0 for none) hands them the
+    // climb camera orbiting their own body.
     engine.register_fn(
         "start_hang",
         |player: Dynamic, ledge: Map, options: Map| {
@@ -4293,7 +4293,7 @@ fn register_presentation(engine: &mut Engine) {
                     None => fail(format!("start_hang needs `{key}`")),
                 }
             };
-            let mut values = [0.0_f32; 9];
+            let mut values = [0.0_f32; 10];
             let mut camera = 0.0_f32;
             let mut end = None;
             for (key, value) in &options {
@@ -4307,6 +4307,7 @@ fn register_presentation(engine: &mut Engine) {
                     "step_time" => values[6] = float(value)?,
                     "step_rest" => values[7] = float(value)?,
                     "step_time_down" => values[8] = float(value)?,
+                    "slide" => values[9] = float(value)?,
                     "camera" => camera = float(value)?,
                     "end" => {
                         end = Some(
@@ -4318,7 +4319,7 @@ fn register_presentation(engine: &mut Engine) {
                     }
                     other => {
                         return fail(format!(
-                            "start_hang has no option `{other}` (back_off, land_in, speed, clear, seconds, step_rise, step_time, step_rest, step_time_down, end, camera)"
+                            "start_hang has no option `{other}` (back_off, land_in, speed, slide, clear, seconds, step_rise, step_time, step_rest, step_time_down, end, camera)"
                         ));
                     }
                 }
@@ -4327,6 +4328,7 @@ fn register_presentation(engine: &mut Engine) {
                 "back_off",
                 "land_in",
                 "speed",
+                "slide",
                 "clear",
                 "seconds",
                 "step_rise",
@@ -4351,6 +4353,7 @@ fn register_presentation(engine: &mut Engine) {
                 step_time: values[6],
                 step_rest: values[7],
                 step_time_down: values[8],
+                slide: values[9],
                 end: end.ok_or("start_hang needs `end`")?,
                 camera,
             }))

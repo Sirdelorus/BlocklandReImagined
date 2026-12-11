@@ -1,0 +1,3 @@
+# Hang slide
+
+`Posture::hang` (a rule's `start_hang`) gains `slide`, the cap A and D run the body along the edge at, where the slide ran at the hang's `speed` — the bound a step's run and the slide sum to on a diagonal. v21's horizontal branch capped its side velocity at 5 against FluidUp's 6.5 base: the slide runs slower than the climb. `speed` still bounds the diagonal's sum, and `Hang::valid` bounds both.
