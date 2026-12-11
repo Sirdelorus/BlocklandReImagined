@@ -122,15 +122,15 @@ impl App {
         // player's empty-hand trigger, for the Add-On
         // (`Observer::onTrigger` in its mode); a frozen one's keys went
         // to the rules above. A locked view keeps its body free, so its
-        // click fires as an on-foot one.
-        if let Some(observer) = self
-            .controls
-            .observer()
-            .filter(|o| !matches!(o.mode, crate::controls::ObserverMode::Locked(..)))
-            && let UiAction::Game(GameAction::Held {
-                control: HeldControl::Fire,
-                down,
-            }) = action
+        // click fires as an on-foot one — and so does a hang's climb
+        // camera's, whose body is the player's own all the while.
+        if let Some(observer) = self.controls.observer().filter(|o| {
+            !matches!(o.mode, crate::controls::ObserverMode::Locked(..))
+                && !matches!(o.from, bri_sim::session::ControlObject::Climb { .. })
+        }) && let UiAction::Game(GameAction::Held {
+            control: HeldControl::Fire,
+            down,
+        }) = action
         {
             let addon_orbit = self.network_view().is_some_and(|v| {
                 v.vitals.get(&v.owner).is_some_and(|v| {

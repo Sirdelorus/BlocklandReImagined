@@ -411,15 +411,18 @@ impl Mantle {
     }
 }
 /// [`Posture::hang`]: a rule's ledge hang (`start_hang`): the body holds
-/// the ledge's top edge, pinned `back_off` off the wall face, gravity does
-/// not pull it, and the move keys run it up and down the wall and along
-/// the edge at `speed` — as a ladder's keys run its rungs, on any ledge
-/// `ledge_at` finds, stopped at the ledge's ends. A jump pressed after
-/// the grab lets go (the jump that threw the body at the ledge does not),
-/// and so do its `seconds` running out and the body coming to the ground
-/// without climbing; once its feet are `clear` above the edge it is set
-/// down on the ledge `land_in` back from it and takes `end`, as a
-/// [`Mantle`] does. Lengths in world units.
+/// the ledge's top edge, pinned `back_off` off the wall face (never
+/// closer than the body's own half-width plus [`HANG_PIN_CLEAR`], so
+/// the pinned box does not grind the wall), gravity does not pull it,
+/// and the move keys run it up and down the wall and along the edge at
+/// `speed` — as a ladder's keys run its rungs, on any ledge `ledge_at`
+/// finds, stopped at the ledge's ends. A jump pressed after the grab
+/// lets go (the jump that threw the body at the ledge does not), and so
+/// do its `seconds` running out, the body coming to the ground without
+/// climbing, and the pin ending up inside geometry; once its feet are
+/// `clear` above the edge it is set down on the ledge `land_in` back
+/// from it and takes `end`, as a [`Mantle`] does. Lengths in world
+/// units.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Hang {
     /// The ledge: the wall's top edge where the hang is aimed.
@@ -448,6 +451,16 @@ pub const MAX_HANG_SECONDS: f32 = 10.0;
 /// The push off the wall a jump release gives, units a second, so the
 /// body does not come down on the ledge's edge it hung from.
 pub const HANG_OFF_KICK: f32 = 4.0;
+/// The clear a hang's pin keeps off the wall face beyond the body's
+/// half-width: pinned closer than the body is wide, the box would
+/// grind the wall it hangs from (the jitter a tight `back_off` gave).
+pub const HANG_PIN_CLEAR: f32 = 0.05;
+/// How far below the edge a hang's forward press still counts as the
+/// top-out: v20's FluidHup fired within about a unit of the ledge.
+pub const HANG_HUP_REACH: f32 = 0.75;
+/// The surge a forward press near the edge multiplies the hang's climb
+/// speed by: v20's FluidHup top-out ran 10.5 against its 6.5 base.
+pub const HANG_HUP_RUSH: f32 = 1.6;
 impl Hang {
     pub fn valid(&self) -> bool {
         self.point
@@ -2892,37 +2905,61 @@ impl Player {
             // let-go until it has been released once.
             hang.let_go = hang.let_go || !input.jump;
             hang.seconds -= dt;
-            // Pinned off the wall face, however far it has shuffled along
-            // the edge, and facing the wall whatever its look does.
-            let pinned = Vec3::from(hang.point) + normal * hang.back_off + edge * hang.along;
+            // Pinned off the wall face — never closer than the body's own
+            // half-width plus a clear, or the pinned box would grind the
+            // wall it hangs from — however far it has shuffled along the
+            // edge, and facing the wall whatever its look does.
+            let back_off = hang.back_off.max(t.width * 0.5 + HANG_PIN_CLEAR);
+            let pinned = Vec3::from(hang.point) + normal * back_off + edge * hang.along;
             feet.x = pinned.x;
             feet.z = pinned.z;
             self.state.feet = feet.to_array();
             self.state.yaw = f32::atan2(-hang.normal[0], hang.normal[1]);
+            // A pin inside geometry — a brick within a brick, a pillar at
+            // the ledge's end the shuffle ran into — is no hang: the body
+            // lets go where it is. The probe is an unstick's: the body's
+            // own box against the solid world, its own body and the other
+            // players aside, and floors not counted against it.
+            let pose = t.pose(feet, self.state.crouched);
+            let shape = t.shape(self.state.crouched);
+            let floor_cos = t.slope_degrees.to_radians().cos();
+            let solid = |_: ColliderHandle, c: &Collider| c.user_data >> 64 != 1;
+            let stuck = physics
+                .query_pipeline_with_filter(filter.predicate(&solid))
+                .intersect_shape(pose, shape.as_ref())
+                .any(|(_, c)| penetrates_above_floor(c, &pose, shape.as_ref(), feet, floor_cos));
             let climb = Vec3::Y * (input.forward * hang.speed);
             let mut across = Vec3::ZERO;
-            if input.right.abs() > 1e-3 {
+            if !stuck && input.right.abs() > 1e-3 {
                 // The ledge's ends stop a shuffle along it: a ray toward
                 // the wall from a hand's width past the body, at just
                 // under the edge, finds no wall face beyond the end.
                 let side = input.right.signum();
                 let from = Vec3::from(hang.point)
                     + edge * (hang.along + side * (t.width * 0.5 + 0.15))
-                    + normal * hang.back_off
+                    + normal * back_off
                     - Vec3::Y * 0.15;
                 let ray = Ray::new(
                     Vector::from_array(from.to_array()),
                     Vector::from_array((-normal).to_array()),
                 );
                 if query
-                    .cast_ray_and_get_normal(&ray, hang.back_off + 0.5, true)
+                    .cast_ray_and_get_normal(&ray, back_off + 0.5, true)
                     .is_some()
                 {
                     across = edge * (input.right * hang.speed);
                     hang.along += input.right * hang.speed * dt;
                 }
             }
-            if feet.y >= hang.point[1] + hang.clear {
+            if stuck {
+                // The body lets go where it is. A hang's own ticks hold
+                // its velocity at nothing, so a lets-go there drops clean;
+                // a pin stuck at the grab's first tick still carries the
+                // throw's velocity, and the grip gives out — the body
+                // drops rather than keeps a velocity the pin was holding
+                // it against the geometry with.
+                self.state.velocity = [0.0; 3];
+            } else if feet.y >= hang.point[1] + hang.clear {
                 // Over the top: set down on the ledge where the body
                 // hangs, as a mantle sets one down.
                 let land = Vec3::from(hang.point) + edge * hang.along - normal * hang.land_in;
@@ -2943,7 +2980,14 @@ impl Player {
             } else {
                 // The wall's and the edge's axes sum to at most the
                 // hang's speed, so a diagonal is no faster.
-                climb_velocity = Some((climb + across).clamp_length_max(hang.speed));
+                let mut run = (climb + across).clamp_length_max(hang.speed);
+                // Near the top, a forward press surges over the edge,
+                // as v20's FluidHup top-out did: the climb out of the
+                // hang is the quick part of it.
+                if input.forward > 0.0 && hang.point[1] - feet.y <= HANG_HUP_REACH {
+                    run.y *= HANG_HUP_RUSH;
+                }
+                climb_velocity = Some(run);
                 self.state.posture.hang = Some(hang);
             }
         }

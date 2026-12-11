@@ -135,6 +135,10 @@ pub struct PlayerView {
     /// Lying prone (`set_prone`); a prone body is also `crouched`.
     #[serde(default)]
     pub prone: bool,
+    /// Holding a ledge's edge in a hang (`start_hang`): gravity is off,
+    /// the move keys run the wall, and `on_climb_end` comes with its end.
+    #[serde(default)]
+    pub hanging: bool,
     /// How much of the body sits in water or other liquid (0 to 1): the
     /// deepest coverage over all liquids this tick, map waters and brick
     /// waters alike; riders report dry.
@@ -997,6 +1001,7 @@ fn player_map(p: &PlayerView) -> Dynamic {
         ("jet_held", p.jet_held.into()),
         ("grounded", p.grounded.into()),
         ("prone", p.prone.into()),
+        ("hanging", p.hanging.into()),
         float_entry("liquid", p.liquid),
         ("mounted", p.mounted.into()),
         (
@@ -4274,7 +4279,9 @@ fn register_presentation(engine: &mut Engine) {
         },
     );
     // start_hang(p, ledge, #{ back_off, land_in, speed, clear, seconds,
-    // end }): hold a player to a ledge's edge for the move keys to run.
+    // end[, camera] }): hold a player to a ledge's edge for the move keys
+    // to run; `camera` (0 for none) hands them the climb camera orbiting
+    // their own body.
     engine.register_fn(
         "start_hang",
         |player: Dynamic, ledge: Map, options: Map| {
@@ -4285,6 +4292,7 @@ fn register_presentation(engine: &mut Engine) {
                 }
             };
             let mut values = [0.0_f32; 5];
+            let mut camera = 0.0_f32;
             let mut end = None;
             for (key, value) in &options {
                 match key.as_str() {
@@ -4293,6 +4301,7 @@ fn register_presentation(engine: &mut Engine) {
                     "speed" => values[2] = float(value)?,
                     "clear" => values[3] = float(value)?,
                     "seconds" => values[4] = float(value)?,
+                    "camera" => camera = float(value)?,
                     "end" => {
                         end = Some(
                             value
@@ -4303,7 +4312,7 @@ fn register_presentation(engine: &mut Engine) {
                     }
                     other => {
                         return fail(format!(
-                            "start_hang has no option `{other}` (back_off, land_in, speed, clear, seconds, end)"
+                            "start_hang has no option `{other}` (back_off, land_in, speed, clear, seconds, end, camera)"
                         ));
                     }
                 }
@@ -4323,6 +4332,7 @@ fn register_presentation(engine: &mut Engine) {
                 clear: values[3],
                 seconds: values[4],
                 end: end.ok_or("start_hang needs `end`")?,
+                camera,
             }))
         },
     );

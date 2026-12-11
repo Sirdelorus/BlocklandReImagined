@@ -651,9 +651,26 @@ impl Perform for ops::StartHang {
             clear,
             seconds,
             end,
+            camera,
         } = self;
         let peer = session.peers.get_mut(&player).context("No such player")?;
         ensure!(peer.combat.alive, "Only living players hang");
+        // The hang's climb camera (v20 Player_Fluidity's orbit around the
+        // body on the grab), read before the hang is set so a bad distance
+        // cannot leave one behind: granted from the body only — whoever
+        // has the camera now keeps it — and taken back when the climb ends.
+        let units = if camera > 0.0 {
+            let units = camera.round() as u8;
+            ensure!(
+                ops::ORBIT_DISTANCE.contains(&units),
+                "A hang camera sits {} to {} units out",
+                ops::ORBIT_DISTANCE.start(),
+                ops::ORBIT_DISTANCE.end()
+            );
+            Some(units)
+        } else {
+            None
+        };
         let end = match end.as_str() {
             "stand" => bri_motor::player::MantleEnd::Stand,
             "crouch" => bri_motor::player::MantleEnd::Crouch,
@@ -676,6 +693,9 @@ impl Perform for ops::StartHang {
             "This body cannot hang on that ledge now"
         );
         peer.climbing_ledge = true;
+        if let Some(units) = units.filter(|_| peer.control == ControlObject::Player) {
+            peer.control = ControlObject::Climb { distance: units };
+        }
         Ok(())
     }
 }

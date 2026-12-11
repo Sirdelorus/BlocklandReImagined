@@ -1,0 +1,1 @@
+`ControlObject::Climb { distance }` in `Vitals::control`: a hang's climb camera (`start_hang`'s `camera`, v20 Player_Fluidity's `setOrbitMode` on the grab) orbits the player's own body at a fixed `distance` units with no zoom, while the body keeps its move keys and runs the hang. Only the climb ending — or the body dying — takes it back.

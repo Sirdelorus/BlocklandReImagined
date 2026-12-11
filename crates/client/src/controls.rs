@@ -1006,6 +1006,10 @@ impl Controls {
             ControlObject::Spy(target) => ObserverMode::Orbit(target),
             ControlObject::Orbit { target, .. } => ObserverMode::Orbit(target),
             ControlObject::Corpse => ObserverMode::Orbit(owner),
+            // A hang's climb camera: the same orbit around the body, at
+            // its own fixed distance — but the body keeps its move keys
+            // (`movement`), running the hang while the camera circles it.
+            ControlObject::Climb { .. } => ObserverMode::Orbit(owner),
             ControlObject::Entity(entity) => ObserverMode::Drive(entity),
             ControlObject::Path => match self.observer {
                 Some(Observer {
@@ -1031,6 +1035,12 @@ impl Controls {
             ControlObject::Orbit {
                 min, max, distance, ..
             } => (f32::from(distance), (f32::from(min), f32::from(max))),
+            // The hang's camera sits at its one distance, with no wheel
+            // zoom (v20's `setOrbitMode(..., %dist, %dist, ...)`).
+            ControlObject::Climb { distance } => {
+                let out = f32::from(distance);
+                (out, (out, out))
+            }
             _ => (
                 CORPSE_ORBIT_DISTANCE,
                 (CORPSE_ORBIT_DISTANCE, CORPSE_ORBIT_DISTANCE),
@@ -1232,11 +1242,13 @@ impl Controls {
     /// the body stands still with the aim it was left with.
     pub fn movement(&self) -> MoveInput {
         // A rule's locked view holds only the eye: as V21's `setCameraBrick`
-        // kept control of the player, its body sends on-foot input.
-        let observer = self
-            .observer
-            .as_ref()
-            .filter(|o| !matches!(o.mode, ObserverMode::Locked(..)));
+        // kept control of the player, its body sends on-foot input. So does
+        // a hang's climb camera: it orbits the body (v20 Player_Fluidity's
+        // `setOrbitMode` on the grab) while the move keys run the hang.
+        let observer = self.observer.as_ref().filter(|o| {
+            !matches!(o.mode, ObserverMode::Locked(..))
+                && !matches!(o.from, ControlObject::Climb { .. })
+        });
         let (yaw, pitch) = match observer {
             // A driven entity takes the held controls, steered by the camera.
             Some(Observer {

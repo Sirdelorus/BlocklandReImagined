@@ -1438,6 +1438,7 @@ impl Session {
             jet_held: p.input.jet,
             grounded: state.grounded,
             prone: state.posture.prone,
+            hanging: state.posture.hang.is_some(),
             liquid: p.liquid,
             mounted: self.seated(owner),
             mount: self.riding_seat(owner).map(|(mount, _)| mount),

@@ -187,7 +187,7 @@ unit direction their body looks), `tlx`, `tly`, `tlz`
 free-look head turn; holding freelook swings it up to ~172 deg off
 `lx`/`ly`/`lz`, and it springs back when released), `vx`, `vy`, `vz`, `item` (the id of the item
 in their hand, or `""`), `minigame` (its id, or `()` outside one),
-`health`, `max_health`, `archetype`, `crouched`, `grounded` (standing on something, not falling or jumping), `jet_held` (the jet button is held, whatever the body or tool makes of it: an aim-down-sights gun's aim), `mounted` (seated on a
+`health`, `max_health`, `archetype`, `crouched`, `grounded` (standing on something, not falling or jumping), `hanging` (holding a ledge's edge in a `start_hang` hang), `jet_held` (the jet button is held, whatever the body or tool makes of it: an aim-down-sights gun's aim), `mounted` (seated on a
 vehicle or riding a player), `mount` (the player/bot carrying this actor,
 or `()`; vehicle seats stay in `riding`/`seat`), `model` (current body model),
 `bot_kind` (the bot brain's authored kind, `""` for humans), `scale`, `cx`, `cy`, `cz` (the middle of the
@@ -1621,18 +1621,26 @@ crouched or prone, after a hard fall), how high a body may grab, and what
 animation plays. `on_climb_end(player)` (with `"on_climb_end": true` in the
 behaviour) is told, at the start of the next tick, that the climb is over.
 
-`start_hang(p, ledge, #{ back_off, land_in, speed, clear, seconds, end })`
+`start_hang(p, ledge, #{ back_off, land_in, speed, clear, seconds, end[, camera] })`
 takes the same map and holds player `p` to the ledge's edge instead of
 carrying them straight up: the body is pinned `back_off` out from the wall
-face, gravity lets go, and the move keys run it as a ladder's keys run its
-rungs — forward and back up and down the wall, left and right along the
-edge at up to `speed` a second, stopped at the ledge's ends — facing the
-wall whatever the look does. A jump pressed after the grab lets go (the
-jump that threw the body at the ledge does not, nor does one still held
-from it): the body hops off with the jump's rise, pushed off the wall. Its
-arms also give out after `seconds` (up to 10), and so does the ground
-underfoot without climbing. Once its feet are `clear` above the edge it is
-set down on the ledge `land_in` back from it and takes `end`, as a climb
-does, and the same `on_climb_end` is heard. The rules decide the rest:
-what starts it, when it is refused, and what animation plays.
+face — never closer than the body's own half-width plus a clear, or the
+pinned box would grind the wall — gravity lets go, and the move keys run
+it as a ladder's keys run its rungs — forward and back up and down the
+wall, left and right along the edge at up to `speed` a second, stopped at
+the ledge's ends — facing the wall whatever the look does. A forward
+press near the edge surges the climb over the top, as v20's FluidHup
+top-out did. A jump pressed after the grab lets go (the jump that threw
+the body at the ledge does not, nor does one still held from it): the
+body hops off with the jump's rise, pushed off the wall. Its arms also
+give out after `seconds` (up to 10), so does the ground underfoot without
+climbing, and so does the pin ending up inside geometry. Once its feet
+are `clear` above the edge it is set down on the ledge `land_in` back
+from it and takes `end`, as a climb does, and the same `on_climb_end` is
+heard. `camera` (1 to 20 units, 0 or absent for none) hands the player
+the hang's climb camera — an orbit around their own body at that fixed
+distance with no zoom, as v20 Player_Fluidity's `setOrbitMode` on the
+grab — while the body keeps its move keys; the climb ending, or the
+body dying, takes it back. The rules decide the rest: what starts it,
+when it is refused, and what animation plays.
 

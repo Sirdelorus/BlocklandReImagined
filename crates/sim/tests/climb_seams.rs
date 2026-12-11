@@ -8,7 +8,7 @@ use bri_package::packages::{PackageEntry, PackageSet, Side};
 use bri_package_runtime::Catalog;
 use bri_sim::{
     definitions::Definitions,
-    session::{Command, PackageArg, PackageCommand, Session},
+    session::{Command, ControlObject, PackageArg, PackageCommand, Session},
     simulation::Simulation,
 };
 use bri_world::{OwnerId, World};
@@ -70,6 +70,18 @@ fn cmd_hang(p) {
 fn cmd_hang_short(p) {
     hang(p, 1.0);
 }
+fn cmd_hang_cam(p) {
+    let l = ledge_at(p, #{ reach: 4.0, wall_reach: 3.5, drop: 0.6, up: 1.5, edge_half: 0.6 });
+    if l == () {
+        set("probe", "nolege");
+        return;
+    }
+    start_hang(p, l, #{
+        back_off: 0.4, land_in: 0.6, speed: 3.0, clear: 0.3,
+        seconds: 5.0, end: "stand", camera: 5.0
+    });
+    set("probe", "hanging");
+}
 "#;
 
 fn catalog() -> Arc<Catalog> {
@@ -102,7 +114,8 @@ fn catalog() -> Arc<Catalog> {
                 { "name": "climb", "args": [] },
                 { "name": "fitsat", "args": ["float", "float", "float"] },
                 { "name": "hang", "args": [] },
-                { "name": "hang_short", "args": [] }
+                { "name": "hang_short", "args": [] },
+                { "name": "hang_cam", "args": [] }
             ],
             "state": { "global": {
                 "log": { "default": [], "visible": "everyone" },
@@ -145,7 +158,22 @@ impl Game {
     fn brick_ledge() -> Self {
         Self::ledge(8.0, true)
     }
+    /// A low block at the wall's foot, standing where a hang's pin lands:
+    /// the body pinned `back_off` off the wall face ends up inside it, and
+    /// the engine's own obstruction probe lets go. It stays below the
+    /// walking and jumping corridor (the body never comes closer than half
+    /// a unit to the wall before the pin), under the eye's view onto the
+    /// ledge's top, and clear of the probes that find the face — so only
+    /// the pinned box meets it.
+    fn pillar_at_the_pin() -> Self {
+        let pillar =
+            ColliderBuilder::cuboid(0.3, 0.425, 0.225).translation(Vector::new(0.0, 0.425, 0.275));
+        Self::ledge_with(8.0, false, vec![pillar])
+    }
     fn ledge(half_x: f32, brick: bool) -> Self {
+        Self::ledge_with(half_x, brick, vec![])
+    }
+    fn ledge_with(half_x: f32, brick: bool, extra: Vec<ColliderBuilder>) -> Self {
         let mut definitions = Definitions::default();
         if brick {
             let mesh = bri_content::brick::Brick {
@@ -210,6 +238,7 @@ impl Game {
                     .translation(Vector::new(0.0, 0.75, -8.0)),
             );
         }
+        colliders.extend(extra);
         let mut s = Session::new(Simulation::new(world, definitions, colliders).unwrap());
         s.install_packages(catalog(), None).unwrap();
         s.set_spawn_points(vec![Vec3::new(0.0, 0.05, 2.5)]).unwrap();
@@ -477,5 +506,118 @@ fn a_hangs_seconds_running_out_lets_go() {
     g.steps(240);
     let feet = g.feet();
     assert!(feet.y < 0.5, "hang lasted past its seconds: {feet:?}");
+    assert_eq!(g.log(), vec![g.p.to_string()], "{:?}", g.log());
+}
+
+/// The pin keeps its stand-off off the wall face: a `back_off` tighter
+/// than the body's own half-width plus a clear is widened to it, so the
+/// pinned box never grinds the wall it hangs from — the jitter a tight
+/// `back_off` gave in playtest.
+#[test]
+fn a_tight_back_off_is_widened_off_the_wall() {
+    let mut g = Game::new();
+    g.look(0.0, -0.505);
+    g.steps(60);
+    g.toward_the_wall();
+    g.jump();
+    // The rules ask for a back_off of 0.4; the body is 1.25 wide, so the
+    // pin is widened to its half-width plus the clear (0.625 + 0.05).
+    g.cmd("hang", vec![]);
+    assert_eq!(g.probe(), "hanging", "{:?}", g.probe());
+    let feet = g.feet();
+    // The wall face is at z = 0 and the normal points out towards the
+    // player (+z): the pin stands 0.675 off it, not the 0.4 asked for.
+    assert!(
+        (0.6..0.75).contains(&feet.z),
+        "the pin did not keep its stand-off: {feet:?}"
+    );
+}
+
+/// A pin that lands inside geometry is no hang: the body lets go where it
+/// is, well before its seconds run out. The rules' own `fits` check at the
+/// pin refuses the grab before it starts; this is the engine's backstop.
+#[test]
+fn a_pin_inside_geometry_lets_go() {
+    let mut g = Game::pillar_at_the_pin();
+    g.look(0.0, -0.505);
+    g.steps(60);
+    g.toward_the_wall();
+    g.jump();
+    g.cmd("hang", vec![]);
+    // The grab starts: the engine sets the hang without checking the pin.
+    assert_eq!(g.probe(), "hanging", "{:?}", g.probe());
+    // The first tick's obstruction probe finds the body's box inside the
+    // block at the wall's foot, and the hang ends at once — `on_climb_end`
+    // is heard within the command's own ticks, never over the top, and far
+    // inside its five seconds.
+    assert_eq!(g.log(), vec![g.p.to_string()], "{:?}", g.log());
+    g.steps(10);
+    let feet = g.feet();
+    assert!(feet.y < 1.0, "mantled instead of letting go: {feet:?}");
+}
+
+/// Near the top, a forward press surges over the edge: the climb out of
+/// the hang is the quick part of it, as v20's FluidHup top-out ran 10.5
+/// against its 6.5 base. Within the reach of the edge the body rises
+/// faster than the hang's base speed.
+#[test]
+fn a_forward_press_near_the_edge_surges_over_the_top() {
+    let mut g = Game::new();
+    g.look(0.0, -0.505);
+    g.steps(60);
+    g.toward_the_wall();
+    g.jump();
+    g.cmd("hang", vec![]);
+    assert_eq!(g.probe(), "hanging", "{:?}", g.probe());
+    g.input.forward = 1.0;
+    // The base rate, well below the top-out reach (the ledge's edge is 1.5
+    // up, the reach half a unit below it).
+    let y0 = g.feet().y;
+    assert!(y0 < 0.75, "grabbed too high to measure: {y0}");
+    g.steps(6);
+    let base = (g.feet().y - y0) / 6.0;
+    // Climb to within the reach of the edge.
+    let mut guard = 0;
+    while g.feet().y < 0.9 && guard < 200 && g.log().is_empty() {
+        g.steps(1);
+        guard += 1;
+    }
+    assert!(
+        g.feet().y >= 0.75,
+        "never reached the reach: {:?}",
+        g.feet()
+    );
+    // The surge rate, a few ticks inside the reach and still hanging.
+    let y1 = g.feet().y;
+    g.steps(4);
+    let surge = (g.feet().y - y1) / 4.0;
+    g.input.forward = 0.0;
+    assert!(
+        surge > base * 1.4,
+        "the top-out did not surge: base {base}, surge {surge}"
+    );
+    assert!(g.log().is_empty(), "ended before measuring: {:?}", g.log());
+}
+
+/// The hang's climb camera: `start_hang`'s `camera` grants a fixed-distance
+/// orbit around the body (v20 Player_Fluidity's `setOrbitMode` on the
+/// grab), and the climb ending hands the body its control back.
+#[test]
+fn the_hangs_camera_orbits_the_body_and_comes_back() {
+    let mut g = Game::new();
+    g.look(0.0, -0.505);
+    g.steps(60);
+    g.toward_the_wall();
+    g.jump();
+    // On foot to start.
+    assert_eq!(g.s.control(g.p), Some(ControlObject::Player));
+    g.cmd("hang_cam", vec![]);
+    assert_eq!(g.probe(), "hanging", "{:?}", g.probe());
+    // The grab grants the climb camera at its fixed distance.
+    assert_eq!(g.s.control(g.p), Some(ControlObject::Climb { distance: 5 }));
+    // A jump lets go, and the body has its control back.
+    g.jump();
+    g.steps(30);
+    assert_eq!(g.s.control(g.p), Some(ControlObject::Player));
     assert_eq!(g.log(), vec![g.p.to_string()], "{:?}", g.log());
 }

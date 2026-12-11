@@ -25,6 +25,12 @@ pub enum ControlObject {
     /// `Corpse` camera after death: orbits the player's own body until
     /// respawn, so the corpse takes no more input.
     Corpse,
+    /// A ledge hang's climb camera (`start_hang`'s `camera`, v20
+    /// Player_Fluidity's `setOrbitMode(%obj, %tra, 0, %dist, %dist,
+    /// true)`): orbits the player's own body at a fixed `distance`
+    /// with no zoom, while the body keeps its move keys and runs the
+    /// hang. Only the climb ending — or the body dying — takes it back.
+    Climb { distance: u8 },
     /// An Add-On's orbit camera around a player's body (`orbit_camera`,
     /// `watch`; v20's `%client.camera.setOrbitMode(%target, %xform, %min,
     /// %max, %cur)` then `setControlObject(%client.camera)`): `distance`
@@ -191,11 +197,15 @@ impl Peer {
             .map_or_else(|| self.player.state().forward(), ActionAim::direction)
     }
     /// The motor input for this tick: controls only while the body is in
-    /// control - a locked view keeps its body (V21's `setCameraBrick`), so it
-    /// counts. Otherwise it idles and keeps its own aim, so neither a corpse
-    /// nor a camera operator turns the blockhead.
+    /// control - a locked view keeps its body (V21's `setCameraBrick`), and
+    /// a hang's climb camera orbits it without taking its move keys, so
+    /// both count. Otherwise it idles and keeps its own aim, so neither a
+    /// corpse nor a camera operator turns the blockhead.
     pub(super) fn body_input(&self, input: MoveInput) -> MoveInput {
-        if self.control == ControlObject::Player || self.control == ControlObject::Locked {
+        if self.control == ControlObject::Player
+            || self.control == ControlObject::Locked
+            || matches!(self.control, ControlObject::Climb { .. })
+        {
             input
         } else {
             let state = self.player.state();
@@ -245,6 +255,8 @@ impl Session {
         let peer = self.peers.get(&owner)?;
         match peer.control {
             ControlObject::Player | ControlObject::Corpse => Some(peer.player.state().feet),
+            // A hang's climb camera circles the body itself.
+            ControlObject::Climb { .. } => Some(peer.player.state().feet),
             // A rule's path and free cameras report their view as the
             // admin camera does.
             ControlObject::Camera | ControlObject::Observer | ControlObject::Path => peer

@@ -717,10 +717,14 @@ impl ScriptOp for StartClimb {
 /// go; the move keys run it as a ladder's keys run its rungs — W and S up
 /// and down the wall, A and D along the edge, stopped at the ledge's
 /// ends — at `speed`. A jump pressed after the grab, `seconds` running
-/// out, or the ground underfoot without climbing lets go; once the feet
-/// are `clear` above the edge the body is set down on the ledge `land_in`
-/// back from it and takes `end`, as `start_climb` does. The rules' own
-/// `fits` check and `on_climb_end` go with it.
+/// out, the ground underfoot without climbing, or the pin ending up
+/// inside geometry lets go; once the feet are `clear` above the edge the
+/// body is set down on the ledge `land_in` back from it and takes `end`,
+/// as `start_climb` does. `camera` (0 for none) hands the player the
+/// hang's climb camera: an orbit around their own body `camera` units
+/// out, the body keeping its move keys (v20 Player_Fluidity's
+/// `setOrbitMode` on the grab); the climb ending takes it back. The
+/// rules' own `fits` check and `on_climb_end` go with it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StartHang {
     pub player: u64,
@@ -733,6 +737,8 @@ pub struct StartHang {
     pub speed: f32,
     pub seconds: f32,
     pub end: String,
+    /// How far out the climb camera orbits the body, units (0: none).
+    pub camera: f32,
 }
 impl ScriptOp for StartHang {
     const CAPABILITY: &str = "player";
@@ -747,6 +753,7 @@ impl ScriptOp for StartHang {
             clear,
             seconds,
             end,
+            camera,
             ..
         } = self;
         finite(point)
@@ -755,6 +762,7 @@ impl ScriptOp for StartHang {
             && [back_off, land_in, speed, clear, seconds]
                 .iter()
                 .all(|v| v.is_finite() && **v >= 0.0)
+            && camera.is_finite() && (0.0..=255.0).contains(camera)
             && ["stand", "crouch", "prone", "keep"].contains(&end.as_str())
     }
 }

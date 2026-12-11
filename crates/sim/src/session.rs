@@ -3064,6 +3064,9 @@ impl Session {
                                 | ControlObject::Point
                                 | ControlObject::Locked
                                 | ControlObject::Orbit { .. }
+                                // The hang's climb camera goes with the
+                                // hang, not with a click.
+                                | ControlObject::Climb { .. }
                         )
                     ),
                     "The game has your camera"

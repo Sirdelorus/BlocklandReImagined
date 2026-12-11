@@ -22,6 +22,16 @@ impl Session {
         for owner in &ended {
             if let Some(peer) = self.peers.get_mut(owner) {
                 peer.climbing_ledge = false;
+                // A hang's climb camera goes with the hang: the body has
+                // it back — or the corpse camera, if it died mid-climb
+                // (death already took the camera for itself).
+                if matches!(peer.control, ControlObject::Climb { .. }) {
+                    peer.control = if peer.combat.alive {
+                        ControlObject::Player
+                    } else {
+                        ControlObject::Corpse
+                    };
+                }
             }
         }
         let Some(host) = self.packages.as_ref() else {

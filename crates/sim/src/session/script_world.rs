@@ -121,6 +121,24 @@ impl World for ScriptWorld<'_> {
                 probe.wall_reach,
                 Some(player),
             )?;
+            // A view from above a short ledge's top lands on it behind its
+            // face, and a trace from within solid geometry meets the wall at
+            // its own origin — no face found. Look again from the eye's own
+            // place at the same height: the player stands clear of the wall
+            // they face, and the line is the same one, so the face under the
+            // top is what it meets.
+            if hit.distance < 1e-3 {
+                let from = Vec3::new(eye.x, hit.position[1], eye.z);
+                hit = self.raycast(
+                    from.to_array(),
+                    flat.to_array(),
+                    probe.wall_reach,
+                    Some(player),
+                )?;
+                if hit.distance < 1e-3 {
+                    return None;
+                }
+            }
         }
         if !wall(&hit) {
             return None;
