@@ -326,6 +326,9 @@ pub struct Posture {
     /// A rule's climb up a ledge (`start_climb`), or none.
     #[serde(default)]
     pub mantle: Option<Mantle>,
+    /// A rule's ledge hang (`start_hang`), or none.
+    #[serde(default)]
+    pub hang: Option<Hang>,
 }
 /// [`Posture::drive`]: accelerates a body lying prone on the ground along
 /// `direction` (a unit vector on the ground plane) until it moves
@@ -405,6 +408,61 @@ impl Mantle {
             && (0.0..=MAX_SPEED).contains(&self.speed)
             && self.seconds.is_finite()
             && (0.0..=MAX_MANTLE_SECONDS).contains(&self.seconds)
+    }
+}
+/// [`Posture::hang`]: a rule's ledge hang (`start_hang`): the body holds
+/// the ledge's top edge, pinned `back_off` off the wall face, gravity does
+/// not pull it, and the move keys run it up and down the wall and along
+/// the edge at `speed` — as a ladder's keys run its rungs, on any ledge
+/// `ledge_at` finds, stopped at the ledge's ends. A jump pressed after
+/// the grab lets go (the jump that threw the body at the ledge does not),
+/// and so do its `seconds` running out and the body coming to the ground
+/// without climbing; once its feet are `clear` above the edge it is set
+/// down on the ledge `land_in` back from it and takes `end`, as a
+/// [`Mantle`] does. Lengths in world units.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Hang {
+    /// The ledge: the wall's top edge where the hang is aimed.
+    pub point: [f32; 3],
+    /// The wall's horizontal normal, a unit vector pointing out of it
+    /// toward the body.
+    pub normal: [f32; 2],
+    pub back_off: f32,
+    pub land_in: f32,
+    pub clear: f32,
+    /// Fastest the body runs up and down the wall and along the edge,
+    /// units a second, on each axis.
+    pub speed: f32,
+    pub seconds: f32,
+    /// What the body takes when it goes over the ledge.
+    pub end: MantleEnd,
+    /// How far along the edge from `point` the body is, toward the body's
+    /// right as it faces the wall, signed.
+    pub along: f32,
+    /// A jump has been released since the grab: one pressed from here on
+    /// lets go, where the jump still held from the throw does not.
+    pub let_go: bool,
+}
+/// Longest a hang may last, seconds.
+pub const MAX_HANG_SECONDS: f32 = 10.0;
+/// The push off the wall a jump release gives, units a second, so the
+/// body does not come down on the ledge's edge it hung from.
+pub const HANG_OFF_KICK: f32 = 4.0;
+impl Hang {
+    pub fn valid(&self) -> bool {
+        self.point
+            .iter()
+            .all(|v| v.is_finite() && v.abs() <= 1_000_000.0)
+            && self.normal.iter().all(|v| v.is_finite())
+            && (self.normal[0].hypot(self.normal[1]) - 1.0).abs() < 1e-3
+            && [self.back_off, self.land_in, self.clear]
+                .iter()
+                .all(|v| v.is_finite() && (0.0..=100.0).contains(v))
+            && self.speed.is_finite()
+            && (0.0..=MAX_SPEED).contains(&self.speed)
+            && self.seconds.is_finite()
+            && (0.0..=MAX_HANG_SECONDS).contains(&self.seconds)
+            && self.along.is_finite()
     }
 }
 /// Longest a tether's rope may be, units: a bound on state a host or
@@ -1972,13 +2030,30 @@ impl Player {
         true
     }
     /// Start a climb up a ledge (`start_climb`), or end one with none. False
-    /// for a mantle out of range or a body that is seated or mounted.
+    /// for a mantle out of range or a body that is seated, mounted or
+    /// already hanging on a ledge.
     pub fn set_mantle(&mut self, mantle: Option<Mantle>) -> bool {
-        if mantle.is_some_and(|m| !m.valid()) || (mantle.is_some() && (self.seated || self.mount)) {
+        if mantle.is_some_and(|m| !m.valid())
+            || (mantle.is_some()
+                && (self.seated || self.mount || self.state.posture.hang.is_some()))
+        {
             return false;
         }
         self.state.posture.mantle = mantle;
         self.mantle_end = None;
+        true
+    }
+    /// Start a ledge hang (`start_hang`), or end one with none. False for
+    /// a hang out of bounds, or a body that is seated, mounted or already
+    /// mantling.
+    pub fn set_hang(&mut self, hang: Option<Hang>) -> bool {
+        if hang.is_some_and(|h| !h.valid())
+            || (hang.is_some()
+                && (self.seated || self.mount || self.state.posture.mantle.is_some()))
+        {
+            return false;
+        }
+        self.state.posture.hang = hang;
         true
     }
     /// Lean toward `to`, -1 (left) to 1 (right), 0 upright, for an
@@ -2551,6 +2626,7 @@ impl Player {
                     held_crouch: posture.held_crouch,
                     drive: posture.drive,
                     mantle: posture.mantle,
+                    hang: posture.hang,
                     ..Posture::default()
                 }
             }
@@ -2799,6 +2875,76 @@ impl Player {
                 let rise = (self.state.velocity[1].max(0.0) + mantle.accel * dt).min(mantle.speed);
                 climb_velocity = Some(Vec3::Y * rise);
                 self.state.posture.mantle = Some(mantle);
+            }
+        }
+        // A rule's ledge hang: the body holds the ledge's edge, pinned off
+        // the wall, and the move keys run it as a ladder's keys run its
+        // rungs — W and S up and down the wall, A and D along the edge,
+        // stopped at the ledge's ends. A jump pressed after the grab, its
+        // seconds running out, or the ground underfoot without climbing
+        // lets go; once the feet clear the edge the body is set down on
+        // the ledge, as a mantle is.
+        if let Some(mut hang) = self.state.posture.hang.take() {
+            let normal = Vec3::new(hang.normal[0], 0.0, hang.normal[1]);
+            // The body's right as it faces the wall: along the edge.
+            let edge = Vec3::new(normal.z, 0.0, -normal.x);
+            // A jump still held from the throw at the ledge is not a
+            // let-go until it has been released once.
+            hang.let_go = hang.let_go || !input.jump;
+            hang.seconds -= dt;
+            // Pinned off the wall face, however far it has shuffled along
+            // the edge, and facing the wall whatever its look does.
+            let pinned = Vec3::from(hang.point) + normal * hang.back_off + edge * hang.along;
+            feet.x = pinned.x;
+            feet.z = pinned.z;
+            self.state.feet = feet.to_array();
+            self.state.yaw = f32::atan2(-hang.normal[0], hang.normal[1]);
+            let climb = Vec3::Y * (input.forward * hang.speed);
+            let mut across = Vec3::ZERO;
+            if input.right.abs() > 1e-3 {
+                // The ledge's ends stop a shuffle along it: a ray toward
+                // the wall from a hand's width past the body, at just
+                // under the edge, finds no wall face beyond the end.
+                let side = input.right.signum();
+                let from = Vec3::from(hang.point)
+                    + edge * (hang.along + side * (t.width * 0.5 + 0.15))
+                    + normal * hang.back_off
+                    - Vec3::Y * 0.15;
+                let ray = Ray::new(
+                    Vector::from_array(from.to_array()),
+                    Vector::from_array((-normal).to_array()),
+                );
+                if query
+                    .cast_ray_and_get_normal(&ray, hang.back_off + 0.5, true)
+                    .is_some()
+                {
+                    across = edge * (input.right * hang.speed);
+                    hang.along += input.right * hang.speed * dt;
+                }
+            }
+            if feet.y >= hang.point[1] + hang.clear {
+                // Over the top: set down on the ledge where the body
+                // hangs, as a mantle sets one down.
+                let land = Vec3::from(hang.point) + edge * hang.along - normal * hang.land_in;
+                feet = Vec3::new(land.x, feet.y.max(hang.point[1]), land.z);
+                self.state.feet = feet.to_array();
+                self.state.velocity = [0.0; 3];
+                self.mantle_end = Some(hang.end);
+            } else if hang.let_go && input.jump {
+                // A hop off the ledge: the jump's rise, pushed off the
+                // wall so the body does not come down on the edge.
+                self.state.velocity[0] += normal.x * HANG_OFF_KICK;
+                self.state.velocity[2] += normal.z * HANG_OFF_KICK;
+                self.state.velocity[1] = t.jump_speed;
+                input.jump = false;
+            } else if hang.seconds <= 0.0 || (self.state.grounded && input.forward <= 0.0) {
+                // Its arms give out, or it has come to the ground without
+                // climbing: the body lets go where it is.
+            } else {
+                // The wall's and the edge's axes sum to at most the
+                // hang's speed, so a diagonal is no faster.
+                climb_velocity = Some((climb + across).clamp_length_max(hang.speed));
+                self.state.posture.hang = Some(hang);
             }
         }
         // Torque's convex working list: every solid polygon this tick can reach,

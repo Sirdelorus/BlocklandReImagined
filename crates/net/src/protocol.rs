@@ -713,6 +713,7 @@ impl RemotePose {
                             held_crouch: false,
                             drive: None,
                             mantle: None,
+                            hang: None,
                         }
                     },
                 ),

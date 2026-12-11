@@ -1,0 +1,1 @@
+`PlayerState::posture` carries `Posture::hang` (a rule's `start_hang`: the ledge's edge, the wall's normal, the set-back, the set-down's inset, the run speed, the clear over the edge, the end posture, the seconds left, the position along the edge and the jump's let-go arming), so prediction and the host hang from a ledge alike.

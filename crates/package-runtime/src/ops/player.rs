@@ -712,6 +712,53 @@ impl ScriptOp for StartClimb {
     }
 }
 
+/// Hold a player to a ledge's edge (`start_hang`): the body is pinned
+/// `back_off` off the wall face below the edge `point` and gravity lets
+/// go; the move keys run it as a ladder's keys run its rungs — W and S up
+/// and down the wall, A and D along the edge, stopped at the ledge's
+/// ends — at `speed`. A jump pressed after the grab, `seconds` running
+/// out, or the ground underfoot without climbing lets go; once the feet
+/// are `clear` above the edge the body is set down on the ledge `land_in`
+/// back from it and takes `end`, as `start_climb` does. The rules' own
+/// `fits` check and `on_climb_end` go with it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StartHang {
+    pub player: u64,
+    pub point: [f32; 3],
+    /// The wall's horizontal normal, toward the player.
+    pub normal: [f32; 2],
+    pub back_off: f32,
+    pub land_in: f32,
+    pub clear: f32,
+    pub speed: f32,
+    pub seconds: f32,
+    pub end: String,
+}
+impl ScriptOp for StartHang {
+    const CAPABILITY: &str = "player";
+    const NAME: &str = "start_hang";
+    fn bounded(&self) -> bool {
+        let StartHang {
+            point,
+            normal,
+            back_off,
+            land_in,
+            speed,
+            clear,
+            seconds,
+            end,
+            ..
+        } = self;
+        finite(point)
+            && normal.iter().all(|v| v.is_finite())
+            && (normal[0].hypot(normal[1]) - 1.0).abs() < 1e-3
+            && [back_off, land_in, speed, clear, seconds]
+                .iter()
+                .all(|v| v.is_finite() && **v >= 0.0)
+            && ["stand", "crouch", "prone", "keep"].contains(&end.as_str())
+    }
+}
+
 /// Add rounds of `ammo` to a player's reserve (an ammo box), up to the
 /// most its magazines carry.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -4273,6 +4273,59 @@ fn register_presentation(engine: &mut Engine) {
             }))
         },
     );
+    // start_hang(p, ledge, #{ back_off, land_in, speed, clear, seconds,
+    // end }): hold a player to a ledge's edge for the move keys to run.
+    engine.register_fn(
+        "start_hang",
+        |player: Dynamic, ledge: Map, options: Map| {
+            let get = |m: &Map, key: &str| -> Fallible<f32> {
+                match m.get(key) {
+                    Some(v) => float(v),
+                    None => fail(format!("start_hang needs `{key}`")),
+                }
+            };
+            let mut values = [0.0_f32; 5];
+            let mut end = None;
+            for (key, value) in &options {
+                match key.as_str() {
+                    "back_off" => values[0] = float(value)?,
+                    "land_in" => values[1] = float(value)?,
+                    "speed" => values[2] = float(value)?,
+                    "clear" => values[3] = float(value)?,
+                    "seconds" => values[4] = float(value)?,
+                    "end" => {
+                        end = Some(
+                            value
+                                .clone()
+                                .into_string()
+                                .map_err(|_| "end is \"stand\", \"crouch\", \"prone\" or \"keep\"")?,
+                        )
+                    }
+                    other => {
+                        return fail(format!(
+                            "start_hang has no option `{other}` (back_off, land_in, speed, clear, seconds, end)"
+                        ));
+                    }
+                }
+            }
+            for key in ["back_off", "land_in", "speed", "clear", "seconds"] {
+                if !options.contains_key(key) {
+                    return fail(format!("start_hang needs `{key}`"));
+                }
+            }
+            push(Op::StartHang(ops::StartHang {
+                player: id(&player)?,
+                point: [get(&ledge, "x")?, get(&ledge, "y")?, get(&ledge, "z")?],
+                normal: [get(&ledge, "nx")?, get(&ledge, "nz")?],
+                back_off: values[0],
+                land_in: values[1],
+                speed: values[2],
+                clear: values[3],
+                seconds: values[4],
+                end: end.ok_or("start_hang needs `end`")?,
+            }))
+        },
+    );
     engine.register_fn("set_lean", |player: Dynamic, lean: Dynamic| {
         push(Op::SetLean(ops::SetLean {
             player: id(&player)?,

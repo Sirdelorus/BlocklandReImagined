@@ -1,18 +1,22 @@
 //! `on_climb_end`: the rules hear that a climb they started with
-//! `start_climb` is over and the body is on the ledge. The motor ends the
-//! climb (the feet clear the ledge, or its seconds run out); the engine
-//! only notices, so a game without the hook never pays for it.
+//! `start_climb` or a hang they started with `start_hang` is over. The
+//! motor ends them (the feet clear the ledge, or the hang lets go); the
+//! engine only notices, so a game without the hook never pays for it.
 use super::game_hooks::declaring;
 use super::*;
 
 impl Session {
-    /// Tell `on_climb_end` hooks which players finished a climb since the
-    /// last tick. A player who left the game is told to nobody.
+    /// Tell `on_climb_end` hooks which players finished a climb or hang
+    /// since the last tick. A player who left the game is told to nobody.
     pub(in crate::session) fn deliver_climb_ends(&mut self) {
         let ended: Vec<OwnerId> = self
             .peers
             .iter()
-            .filter(|(_, p)| p.climbing_ledge && p.player.state().posture.mantle.is_none())
+            .filter(|(_, p)| {
+                p.climbing_ledge
+                    && p.player.state().posture.mantle.is_none()
+                    && p.player.state().posture.hang.is_none()
+            })
             .map(|(&owner, _)| owner)
             .collect();
         for owner in &ended {

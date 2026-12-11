@@ -1,8 +1,9 @@
-//! The three climb seams (docs/modding/rules.md, "Ledges and climbing"):
+//! The climb seams (docs/modding/rules.md, "Ledges and climbing"):
 //! `ledge_at` finds the wall a player faces and the ledge on its top,
-//! `fits` says whether there is room above that ledge, and `start_climb`
-//! carries the body up it. The rules hear `on_climb_end` when the climb is
-//! over and the body stands on the ledge.
+//! `fits` says whether there is room above that ledge, `start_climb`
+//! carries the body up it, and `start_hang` holds it to the ledge's edge
+//! for the move keys to run. The rules hear `on_climb_end` when the climb
+//! or hang is over.
 use bri_package::packages::{PackageEntry, PackageSet, Side};
 use bri_package_runtime::Catalog;
 use bri_sim::{
@@ -51,6 +52,24 @@ fn cmd_climb(p) {
 fn cmd_fitsat(p, x, y, z) {
     set("fitsat", if fits([0.4, 0.9, 0.4], x, y, z) { "yes" } else { "no" });
 }
+fn hang(p, seconds) {
+    let l = ledge_at(p, #{ reach: 4.0, wall_reach: 3.5, drop: 0.6, up: 1.5, edge_half: 0.6 });
+    if l == () {
+        set("probe", "nolege");
+        return;
+    }
+    start_hang(p, l, #{
+        back_off: 0.4, land_in: 0.6, speed: 3.0, clear: 0.3,
+        seconds: seconds, end: "stand"
+    });
+    set("probe", "hanging");
+}
+fn cmd_hang(p) {
+    hang(p, 5.0);
+}
+fn cmd_hang_short(p) {
+    hang(p, 1.0);
+}
 "#;
 
 fn catalog() -> Arc<Catalog> {
@@ -81,7 +100,9 @@ fn catalog() -> Arc<Catalog> {
             "commands": [
                 { "name": "probe", "args": [] },
                 { "name": "climb", "args": [] },
-                { "name": "fitsat", "args": ["float", "float", "float"] }
+                { "name": "fitsat", "args": ["float", "float", "float"] },
+                { "name": "hang", "args": [] },
+                { "name": "hang_short", "args": [] }
             ],
             "state": { "global": {
                 "log": { "default": [], "visible": "everyone" },
@@ -113,14 +134,18 @@ struct Game {
 }
 impl Game {
     fn new() -> Self {
-        Self::start(false)
+        Self::ledge(8.0, false)
+    }
+    /// A ledge two studs either side of the grab: for the edge stops.
+    fn narrow() -> Self {
+        Self::ledge(2.0, false)
     }
     /// The ledge as one brick wall instead of raw map collision: in a
     /// Blockland world most walls are bricks, and the seam must see them.
     fn brick_ledge() -> Self {
-        Self::start(true)
+        Self::ledge(8.0, true)
     }
-    fn start(brick: bool) -> Self {
+    fn ledge(half_x: f32, brick: bool) -> Self {
         let mut definitions = Definitions::default();
         if brick {
             let mesh = bri_content::brick::Brick {
@@ -181,7 +206,8 @@ impl Game {
             // The ledge as map collision: its top at y = 1.5, its wall face
             // at z = 0, rising to the north (-z) of the player.
             colliders.push(
-                ColliderBuilder::cuboid(8.0, 0.75, 8.0).translation(Vector::new(0.0, 0.75, -8.0)),
+                ColliderBuilder::cuboid(half_x, 0.75, 8.0)
+                    .translation(Vector::new(0.0, 0.75, -8.0)),
             );
         }
         let mut s = Session::new(Simulation::new(world, definitions, colliders).unwrap());
@@ -209,6 +235,18 @@ impl Game {
         self.input.yaw = yaw;
         self.input.pitch = pitch;
         self.steps(2);
+    }
+    /// One tick of the jump key.
+    fn jump(&mut self) {
+        self.input.jump = true;
+        self.steps(1);
+        self.input.jump = false;
+    }
+    /// Walk toward the wall for a moment, as one who grabs it does.
+    fn toward_the_wall(&mut self) {
+        self.input.forward = 1.0;
+        self.steps(30);
+        self.input.forward = 0.0;
     }
     fn cmd(&mut self, name: &str, args: Vec<PackageArg>) {
         self.seq += 1;
@@ -336,5 +374,108 @@ fn brick_walls_count_as_walls() {
     let feet = g.feet();
     assert!(feet.y > 1.7, "stood at {feet:?}");
     assert!(feet.z < -0.2, "landed on the brick at {feet:?}");
+    assert_eq!(g.log(), vec![g.p.to_string()], "{:?}", g.log());
+}
+
+/// The hang: the body takes hold of the ledge's edge in the air, gravity
+/// lets go, and W runs it up the wall — over the top it is set down on
+/// the ledge and `on_climb_end` is heard.
+#[test]
+fn start_hang_holds_and_w_runs_it_over_the_top() {
+    let mut g = Game::new();
+    g.look(0.0, -0.505);
+    g.steps(60);
+    g.toward_the_wall();
+    g.jump();
+    g.cmd("hang", vec![]);
+    assert_eq!(g.probe(), "hanging", "{:?}", g.probe());
+    // W up the wall: the ledge is a unit and a half up, the hang's speed
+    // three a second, the seconds bound is five. Give it twice the room,
+    // but stop the moment the body is over: a mantle leaves it standing
+    // on the ledge, and W would walk it off the far side.
+    g.input.forward = 1.0;
+    for _ in 0..48 {
+        g.steps(10);
+        if !g.log().is_empty() {
+            break;
+        }
+    }
+    g.input.forward = 0.0;
+    let feet = g.feet();
+    assert!(feet.y > 1.2, "never got over: {feet:?}");
+    assert!(feet.z < -0.2, "did not land on the ledge: {feet:?}");
+    assert_eq!(g.log(), vec![g.p.to_string()], "{:?}", g.log());
+}
+
+/// A and D run the body along the edge, and the ledge's ends stop it:
+/// a narrow ledge holds the shuffle, a wide one does not need to.
+#[test]
+fn the_ledge_s_ends_stop_a_shuffle_along_the_edge() {
+    let mut g = Game::narrow();
+    g.look(0.0, -0.505);
+    g.steps(60);
+    g.toward_the_wall();
+    g.jump();
+    g.cmd("hang", vec![]);
+    assert_eq!(g.probe(), "hanging", "{:?}", g.probe());
+    // D along the edge: the ledge ends two studs out, and the body is
+    // stopped short of the end.
+    g.input.right = 1.0;
+    g.steps(120);
+    let feet = g.feet();
+    assert!(feet.x > 0.8, "never shuffled along: {feet:?}");
+    assert!(feet.x < 1.8, "went past the ledge's end: {feet:?}");
+    // A brings it back along the edge.
+    g.input.right = -1.0;
+    g.steps(60);
+    assert!(g.feet().x < feet.x, "A did not bring it back: {feet:?}");
+}
+
+/// A jump pressed after the grab lets go: the body drops where it hangs,
+/// never mantling, and `on_climb_end` is heard. A jump still held from
+/// the throw does not (the grab above is made mid-jump).
+#[test]
+fn a_jump_pressed_after_the_grab_lets_go() {
+    let mut g = Game::new();
+    g.look(0.0, -0.505);
+    g.steps(60);
+    g.toward_the_wall();
+    g.jump();
+    g.cmd("hang", vec![]);
+    assert_eq!(g.probe(), "hanging", "{:?}", g.probe());
+    // It hangs: gravity does not pull it.
+    let hung = g.feet();
+    g.steps(60);
+    let still = g.feet();
+    assert!(
+        (still.y - hung.y).abs() < 0.05,
+        "fell while hanging: {hung:?} {still:?}"
+    );
+    // A jump pressed now lets go.
+    g.jump();
+    g.steps(240);
+    let feet = g.feet();
+    assert!(feet.y < 0.5, "never came down: {feet:?}");
+    assert!(feet.z > 0.0, "mantled instead of letting go: {feet:?}");
+    assert_eq!(g.log(), vec![g.p.to_string()], "{:?}", g.log());
+}
+
+/// A hang whose seconds run out lets go where it is.
+#[test]
+fn a_hangs_seconds_running_out_lets_go() {
+    let mut g = Game::new();
+    g.look(0.0, -0.505);
+    g.steps(60);
+    g.toward_the_wall();
+    g.jump();
+    g.cmd("hang_short", vec![]);
+    assert_eq!(g.probe(), "hanging", "{:?}", g.probe());
+    // Up the wall a little, then let the seconds (one) run out.
+    g.input.forward = 1.0;
+    g.steps(30);
+    g.input.forward = 0.0;
+    g.steps(240);
+    let feet = g.feet();
+    assert!(feet.y < 0.5, "hang lasted past its seconds: {feet:?}");
     assert_eq!(g.log(), vec![g.p.to_string()], "{:?}", g.log());
 }

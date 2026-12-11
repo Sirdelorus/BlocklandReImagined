@@ -171,6 +171,7 @@ macro_rules! for_each_op {
             SetLean = player,
             SetDrive = player,
             StartClimb = player,
+            StartHang = player,
             GiveAmmo = player,
             SetReserve = player,
             SetRounds = player,
