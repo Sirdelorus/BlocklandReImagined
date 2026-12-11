@@ -2957,11 +2957,13 @@ impl Player {
             // A hang with no wall under its hands is no hang: the grab
             // may have found an edge with nothing real beneath it, the
             // world may have taken the wall mid-climb, or the body may
-            // have run below the ledge's foot. The probe is the edge
-            // probe's own, at the body's: from the pin toward the wall
-            // face, at the body's torso or, up near the top, just under
-            // the edge. Past the top the mantle takes over, and the
-            // wall is not asked for.
+            // have run below the ledge's foot. The probe is from the
+            // pin toward the wall face, at the body's torso or, up near
+            // the top, just under the edge. Its reach is generous past
+            // the pin's stand-off: a face the seam accepted may lean (a
+            // slope's wall does), so at the body's height the face can
+            // sit further off than straight out from the edge. Past the
+            // top the mantle takes over, and the wall is not asked for.
             let wall_gone = !stuck && feet.y < hang.point[1] + hang.clear && {
                 let ray_y = (feet.y + 0.5).min(hang.point[1] - 0.15);
                 let at = Vec3::from(hang.point) + normal * back_off + edge * hang.along;
@@ -2970,7 +2972,7 @@ impl Player {
                     Vector::from_array((-normal).to_array()),
                 );
                 query
-                    .cast_ray_and_get_normal(&ray, back_off + 0.5, true)
+                    .cast_ray_and_get_normal(&ray, back_off + 1.25, true)
                     .is_none()
             };
             if stuck || wall_gone {
