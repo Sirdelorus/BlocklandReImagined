@@ -1588,8 +1588,8 @@ own (nothing here knows how high a body reaches or what key starts it).
 
 `ledge_at(p, #{ reach, wall_reach, drop, up, edge_half[, vertical, max_slope, inset] })`
 looks along player `p`'s view from the eye, `reach` units. The hit must be a
-vertical wall of the map (`|ny|` at most `vertical`, default 0.0001; a mover,
-brick or body is not). If the view lands on a ledge's top instead, a second
+vertical wall of the map or of bricks (`|ny|` at most `vertical`, default
+0.0001; a mover or a body is not). If the view lands on a ledge's top instead, a second
 trace starts `drop` below that hit and goes horizontally toward it,
 `wall_reach` units. The wall must lie within `wall_reach` of the eye,
 horizontally. Its top is found by looking down onto it from `up` above the

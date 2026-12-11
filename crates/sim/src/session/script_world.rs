@@ -99,11 +99,12 @@ impl World for ScriptWorld<'_> {
         let state = peer.player.state();
         let eye = peer.player.eye();
         let look = state.forward();
-        let wall = |hit: &RayHit| {
-            matches!(hit.target, RayTarget::Map) && hit.normal[1].abs() <= probe.vertical
-        };
+        // A brick wall counts as the map's: in a Blockland world most walls
+        // are bricks. A mover or a body still does not — it moves.
+        let stood = |hit: &RayHit| matches!(hit.target, RayTarget::Map | RayTarget::Brick(_));
+        let wall = |hit: &RayHit| stood(hit) && hit.normal[1].abs() <= probe.vertical;
         let mut hit = self.raycast(eye.to_array(), look.to_array(), probe.reach, Some(player))?;
-        if !matches!(hit.target, RayTarget::Map) {
+        if !stood(&hit) {
             return None;
         }
         // The view met a ledge's top (or a floor): look again toward it from
@@ -144,8 +145,7 @@ impl World for ScriptWorld<'_> {
                 probe.up + probe.drop,
                 Some(player),
             )?;
-            (matches!(down.target, RayTarget::Map) && down.normal[1] > 0.5)
-                .then_some(down.position[1])
+            (stood(&down) && down.normal[1] > 0.5).then_some(down.position[1])
         };
         let (a, here, b) = (top(-probe.edge_half)?, top(0.0)?, top(probe.edge_half)?);
         let slope = (b - a).abs() / (2.0 * probe.edge_half);
