@@ -414,7 +414,10 @@ impl Mantle {
 /// the ledge's top edge, pinned `back_off` off the wall face (never
 /// closer than the body's own half-width plus [`HANG_PIN_CLEAR`], so
 /// the pinned box does not grind the wall), gravity does not pull it,
-/// and the move keys run it — W and S step it up and down the wall as
+/// and the body holds the look it grabbed with as [`Hang::facing`] —
+/// v21's FluidLedgeHang pinned its transform's rotation at the grab, so
+/// a jump taken looking behind hangs facing behind, not turned to the
+/// wall — while the move keys run it: W and S step it up and down the wall as
 /// v21's FluidUp and FluidDown stepped it, one press running one
 /// step's `step_rise` over the step's time and then holding still for
 /// `step_rest`, A and D sliding it along the edge at up to its `slide`
@@ -462,8 +465,18 @@ pub struct Hang {
     pub seconds: f32,
     /// What the body takes when it goes over the ledge.
     pub end: MantleEnd,
-    /// How far along the edge from `point` the body is, toward the body's
-    /// right as it faces the wall, signed.
+    /// The body's yaw at the grab: the look it had when its hands took
+    /// the ledge, held for the whole hang. v21's FluidLedgeHang pinned
+    /// its transform's rotation every tick (`setTransform(%pos SPC
+    /// %rot)`) from the body's forward vector at the grab — the body
+    /// faces the look it grabbed with, a jump taken looking behind hangs
+    /// facing behind, and the wall's normal turns nothing. v21 grid-
+    /// snapped that heading to the nearest cardinal for its body-axis
+    /// slide; this slide runs along the ledge's edge, so the raw look is
+    /// kept.
+    pub facing: f32,
+    /// How far along the edge from `point` the body is, toward D's slide,
+    /// signed.
     pub along: f32,
     /// A jump has been released since the grab: one pressed from here on
     /// lets go, where the jump still held from the throw does not.
@@ -519,6 +532,7 @@ impl Hang {
             && (-1.0..=1.0).contains(&self.step_dir)
             && self.seconds.is_finite()
             && (0.0..=MAX_HANG_SECONDS).contains(&self.seconds)
+            && self.facing.is_finite()
             && self.along.is_finite()
     }
 }
@@ -2356,9 +2370,12 @@ impl Player {
         tick.jump |= input.jump;
         tick.phase += STEP_PARTS;
         // Looking turns the body every step; moving waits for the tick.
+        // A hang holds the grab's look as its `facing`, pinned as v21
+        // pinned its transform's rotation, so the look does not turn it
+        // between the ticks either.
         self.state.pitch = input.pitch;
         self.state.head_yaw = input.head_yaw;
-        if self.tuning.steering == Steering::Strafe {
+        if self.tuning.steering == Steering::Strafe && self.state.posture.hang.is_none() {
             self.state.yaw = input.yaw;
         }
         let events = if tick.phase >= TICK_PARTS {
@@ -2938,14 +2955,17 @@ impl Player {
         // the wall, and the move keys run it — W steps it up and down the
         // wall as v21's FluidUp stepped, one press one step's rise and
         // then a breath, A and D slide it along the edge, stopped at the
-        // ledge's ends. A jump pressed after the grab, its seconds
-        // running out, the ground underfoot without climbing, or
-        // the wall face ending under its hands lets go; once the feet
-        // clear the edge the body is set down on the ledge, as a mantle
-        // is.
+        // ledge's ends. The body holds the look it grabbed with, as v21
+        // pinned its transform's rotation, and the wall's normal turns
+        // nothing. A jump pressed after the grab, its seconds running
+        // out, the ground underfoot without climbing, or the wall face
+        // ending under its hands lets go; once the feet clear the edge
+        // the body is set down on the ledge, as a mantle is.
         if let Some(mut hang) = self.state.posture.hang.take() {
             let normal = Vec3::new(hang.normal[0], 0.0, hang.normal[1]);
-            // The body's right as it faces the wall: along the edge.
+            // The wall face's right — the body's right were it to face
+            // the wall — runs the edge A and D's slide moves along,
+            // whatever look the body holds.
             let edge = Vec3::new(normal.z, 0.0, -normal.x);
             // A jump still held from the throw at the ledge is not a
             // let-go until it has been released once.
@@ -2954,13 +2974,16 @@ impl Player {
             // Pinned off the wall face — never closer than the body's own
             // half-width plus a clear, or the pinned box would grind the
             // wall it hangs from — however far it has shuffled along the
-            // edge, and facing the wall whatever its look does.
+            // edge.
             let back_off = hang.back_off.max(t.width * 0.5 + HANG_PIN_CLEAR);
             let pinned = Vec3::from(hang.point) + normal * back_off + edge * hang.along;
             feet.x = pinned.x;
             feet.z = pinned.z;
             self.state.feet = feet.to_array();
-            self.state.yaw = f32::atan2(-hang.normal[0], hang.normal[1]);
+            // The body holds the grab's look for the hang's whole run, as
+            // v21's setTransform pinned its rotation: a jump taken
+            // looking behind hangs facing behind, not turned to the wall.
+            self.state.yaw = hang.facing;
             // A pin inside geometry — a brick within a brick, a pillar at
             // the ledge's end the shuffle ran into — is no hang: the body
             // lets go where it is. The probe is an unstick's: the body's

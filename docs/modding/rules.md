@@ -1626,14 +1626,17 @@ takes the same map and holds player `p` to the ledge's edge instead of
 carrying them straight up: the body is pinned `back_off` out from the wall
 face — never closer than the body's own half-width plus a clear, or the
 pinned box would grind the wall — gravity lets go, and the move keys run
-it, facing the wall whatever the look does. Forward and back step it up
-and down the wall, as v21's FluidUp and FluidDown stepped it: one press
-runs one step, `step_rise` units over `step_time` seconds of running
-(`step_time_down` a step going down, which v21 ran slower than the
-climb), then `step_rest` of stillness before the next press runs
-another — a held key steps on and on at that cadence, and a press
-inside the stillness runs nothing until the step is done. Left and
-right slide it along the edge at up to `slide` a second, stopped at the
+it. The body holds the look it grabbed with as it faces, as v21's
+FluidLedgeHang pinned its transform's rotation at the grab: a jump taken
+looking behind hangs facing behind, and the wall's normal turns nothing.
+Forward and back step it up and down the wall, as v21's FluidUp and
+FluidDown stepped it: one press runs one step, `step_rise` units over
+`step_time` seconds of running (`step_time_down` a step going down,
+which v21 ran slower than the climb), then `step_rest` of stillness
+before the next press runs another — a held key steps on and on at
+that cadence, and a press inside the stillness runs nothing until the
+step is done. Left and right slide it along the edge at up to `slide`
+a second, stopped at the
 ledge's ends — v21's horizontal branch capped its side velocity at 5
 against FluidUp's 6.5 base, so the slide runs slower than the climb —
 and a step's run and the slide sum to no more than `speed` on a

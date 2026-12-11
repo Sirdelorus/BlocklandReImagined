@@ -682,6 +682,11 @@ impl Perform for ops::StartHang {
             "prone" => bri_motor::player::MantleEnd::Prone,
             _ => bri_motor::player::MantleEnd::Keep,
         };
+        // The grab's look: the body's turn when its hands took the ledge —
+        // v21's FluidLedgeGrab read the body's forward vector at the grab
+        // and pinned the rotation for the hang's run — and the hang holds
+        // it, so a jump taken looking behind hangs facing behind.
+        let facing = peer.player.state().yaw;
         ensure!(
             peer.player.set_hang(Some(bri_motor::player::Hang {
                 point,
@@ -697,6 +702,7 @@ impl Perform for ops::StartHang {
                 step_time_down,
                 seconds,
                 end,
+                facing,
                 along: 0.0,
                 let_go: false,
                 step_left: 0.0,

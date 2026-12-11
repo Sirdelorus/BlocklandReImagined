@@ -95,6 +95,18 @@ fn cmd_hang_phantom(p) {
     });
     set("probe", "hanging");
 }
+fn cmd_hang_away(p) {
+    // A grab taken whatever the look: the ledge map the probe finds on
+    // this world's wall — its face at z = 0, its top at 1.5 — hung from
+    // while the body looks elsewhere. The turn the grab takes is the
+    // body's own look, as v21 pinned it, not the wall's.
+    start_hang(p, #{ x: 0.0, y: 1.5, z: 0.0, nx: 0.0, nz: 1.0 }, #{
+        back_off: 0.4, land_in: 0.6, speed: 3.0, slide: 1.5, clear: 0.3,
+        seconds: 5.0, end: "stand",
+        step_rise: 0.5, step_time: 0.2, step_rest: 0.1, step_time_down: 0.4
+    });
+    set("probe", "hanging");
+}
 "#;
 
 fn catalog() -> Arc<Catalog> {
@@ -129,7 +141,8 @@ fn catalog() -> Arc<Catalog> {
                 { "name": "hang", "args": [] },
                 { "name": "hang_short", "args": [] },
                 { "name": "hang_cam", "args": [] },
-                { "name": "hang_phantom", "args": [] }
+                { "name": "hang_phantom", "args": [] },
+                { "name": "hang_away", "args": [] }
             ],
             "state": { "global": {
                 "log": { "default": [], "visible": "everyone" },
@@ -330,6 +343,14 @@ impl Game {
                 .unwrap()
                 .feet,
         )
+    }
+    fn yaw(&self) -> f32 {
+        self.s
+            .motion_states()
+            .into_iter()
+            .find(|(state, _)| state.owner == self.p)
+            .map(|(state, _)| state.yaw)
+            .unwrap()
     }
 }
 
@@ -536,6 +557,56 @@ fn the_ledge_s_ends_stop_a_shuffle_along_the_edge() {
         (feet.x - back.x) > 0.3,
         "A crawled back instead of sliding: {feet:?} {back:?}"
     );
+}
+
+/// The body turns to the look it grabbed with and holds it: v21 pinned
+/// its transform's rotation at the grab (`setTransform(%pos SPC %rot)`),
+/// so a hang taken looking behind — a backward jump's look at the ledge
+/// it throws itself toward — hangs facing behind, not turned to the
+/// wall, and the look circling the body does not turn it.
+#[test]
+fn the_hang_holds_the_grab_look_as_its_facing() {
+    let mut g = Game::new();
+    // Looking away from the wall the hang takes: the grab's turn is the
+    // body's own look, whatever the ledge map says.
+    let grab = 3.0;
+    g.look(grab, -0.505);
+    g.steps(60);
+    // A jump held across the motor's torque ticks, so the press is heard
+    // and the body is truly in the air when its hands take the ledge —
+    // a grab from the ground lets go at once, as a body that comes to the
+    // ground without climbing does.
+    g.input.jump = true;
+    g.steps(4);
+    g.input.jump = false;
+    g.cmd("hang_away", vec![]);
+    assert_eq!(g.probe(), "hanging", "{:?}", g.probe());
+    assert!(
+        (g.yaw() - grab).abs() < 0.05,
+        "the body turned away from the grab's look: {}",
+        g.yaw()
+    );
+    // The look moves on — the climb camera circles the body — and the
+    // body keeps the turn it grabbed with, still hanging.
+    g.look(0.0, -0.505);
+    g.steps(30);
+    assert!(
+        (g.yaw() - grab).abs() < 0.05,
+        "the body turned with the look: {}",
+        g.yaw()
+    );
+    // And the hang still runs: D slides it along the edge — the wall
+    // face's right, whatever look the body holds — without letting go.
+    let x0 = g.feet().x;
+    g.input.right = 1.0;
+    g.steps(60);
+    g.input.right = 0.0;
+    assert!(
+        g.feet().x > x0 + 0.2,
+        "the slide stopped: {:?}",
+        g.feet()
+    );
+    assert_eq!(g.probe(), "hanging", "{:?}", g.probe());
 }
 
 /// A jump pressed after the grab lets go: the body drops where it hangs,
