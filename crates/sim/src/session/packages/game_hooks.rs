@@ -348,7 +348,7 @@ impl Session {
                 .try_cast::<ImmutableString>()
                 .is_some_and(|s| s == "map")
             {
-                return Some(self.map_spawn());
+                return Some(self.map_spawn(owner));
             }
             if let Ok(brick) = answer.as_int() {
                 match self.brick_spawn_point(brick as u64) {
