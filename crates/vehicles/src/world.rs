@@ -11,6 +11,20 @@ use std::collections::{BTreeMap, BTreeSet};
 mod checkpoint;
 mod tires;
 pub use tires::{TireState, WheelState};
+/// What the ground under a wheel is made of, by the surface kind a map
+/// names (`bri_content::surface`). The host and its prediction mirror
+/// share one implementation, so both weigh a tyre's grip by the same
+/// kind: a wheel ray names the collider and triangle it hit, and the
+/// resolver says what kind that is, when anything does. A kind nothing
+/// names — an actor, a vehicle, anything but the map — is None, and the
+/// vehicle's `surface_grip` row's `*`, or v20's whole circle, stands
+/// for it.
+pub trait SurfaceResolver {
+    /// The surface kind the hit's `triangle` of `collider` names, when
+    /// anything does. `world` is the physics the ray was cast in: the
+    /// resolver reads what the collider is tagged as.
+    fn kind(&self, world: &PhysicsWorld, collider: ColliderHandle, triangle: u32) -> Option<&str>;
+}
 /// Torque vehicles and players fall at 20 m/s^2 whatever the shared world uses.
 pub const VEHICLE_GRAVITY: f32 = 20.;
 /// Below this speed a `throttle_brakes` vehicle's reversed throttle drives
@@ -80,6 +94,9 @@ const WHEELED_SPEED_CAP: f32 = 200.;
 /// 120 Hz ticks in one of v20's 32 ms moves, rounded up: a driver's move
 /// steers without auto-return until this long has passed without a turn.
 const AUTO_RETURN_QUIET: u8 = 4;
+/// A driver's horn beeps at most this often: v21's `$Support::VehicleHonkTime`
+/// of 200 ms in 120 Hz ticks.
+const HORN_COOLDOWN_TICKS: u64 = 24;
 /// A vehicle nobody drives that has moved slower than these for
 /// `SETTLE_TICKS` in a row is put to sleep, whatever Rapier's own check
 /// says. On a stud-covered build a parked jeep can rock between two
@@ -369,6 +386,8 @@ pub enum Intent {
         /// Whoever held the control seat at contact: the runover is theirs.
         driver: Option<OwnerId>,
         target: OccupantId,
+        /// The vehicle's own speed at contact, before `runOverPushScale`.
+        speed: f32,
         damage: f32,
         velocity: [f32; 3],
     },
@@ -417,6 +436,9 @@ struct Instance {
     reversing: bool,
     braking: bool,
     fire_held: bool,
+    /// The tick of the driver's last horn beep, while `horn_sound` is set.
+    last_horn: Option<u64>,
+    horn_held: bool,
     mounted_once: bool,
     water_coverage: f32,
     energy: f32,
@@ -1013,6 +1035,8 @@ impl VehiclesWorld {
                 reversing: false,
                 braking: false,
                 fire_held: false,
+                last_horn: None,
+                horn_held: false,
                 mounted_once: false,
                 water_coverage: 0.,
                 energy: 0.,
@@ -1145,6 +1169,8 @@ impl VehiclesWorld {
                         .clamped(0., 1.),
                     contact: motion.wheel_contact[i],
                     rotation: motion.wheel_rotation[i],
+                    brake_release_from: 0.,
+                    brake_release_ease: 0.,
                     tire: motion.wheel_tire[i],
                 };
             }
@@ -1397,6 +1423,23 @@ impl VehiclesWorld {
             actor.set_motion(velocity, grounded);
         } else {
             world.bodies[v.body].set_linvel(velocity, true);
+        }
+        Ok(())
+    }
+    /// `setAngularVelocity`: spin the vehicle body directly, in radians per
+    /// second about each world axis. Actor mounts have no angular motion;
+    /// they keep their heading and ignore this.
+    pub fn set_angular_velocity(
+        &mut self,
+        world: &mut PhysicsWorld,
+        id: VehicleId,
+        velocity: [f32; 3],
+    ) -> Result<()> {
+        let velocity = Vec3::from_array(velocity);
+        ensure!(velocity.is_finite(), "invalid angular velocity");
+        let v = self.instances.get_mut(&id).context("unknown vehicle")?;
+        if v.actor.is_none() {
+            world.bodies[v.body].set_angvel(velocity, true);
         }
         Ok(())
     }
@@ -1707,6 +1750,7 @@ impl VehiclesWorld {
             owner: driver.map_or(v.spawn.owner, |o| o.owner),
             driver: driver.map(|o| o.owner),
             target,
+            speed,
             // An authored scale of 0 is harmless; only an unset one (out of
             // range) takes Torque's default.
             damage: if speed > minimum {
@@ -1769,18 +1813,23 @@ impl VehiclesWorld {
             waters,
             &(),
             &bri_content::passage::Passages::default(),
+            None,
         )?;
         Ok(())
     }
     /// Step player-type mounts through the host's openings with the same
     /// motor and collision-part identities as walking players. Physical
-    /// vehicles still cross after the shared physics step.
+    /// vehicles still cross after the shared physics step. `resolver`
+    /// names the surface kind under each wheel ray, when the map names
+    /// one ([`SurfaceResolver`]); None leaves every wheel's grip at
+    /// v20's whole circle whatever the ground is made of.
     pub fn pre_step_through(
         &mut self,
         world: &mut PhysicsWorld,
         waters: &[bri_content::water::Water],
         parts: &dyn bri_motor::torque::PartTags,
         passages: &bri_content::passage::Passages,
+        resolver: Option<&dyn SurfaceResolver>,
     ) -> Result<Vec<(VehicleId, glam::Affine3A)>> {
         let mut carried = Vec::new();
         ensure!(
@@ -1960,18 +2009,45 @@ impl VehiclesWorld {
             }
             let (steer, pitch, roll) = if driver {
                 let limit = d.max_steering.max(0.01);
+                // With strafe steering a held key also rolls the body by its
+                // steer angle (v21's SpeedKart `rollForce`), so the kart
+                // leans into a turn; without it, the mouse only yaws and
+                // pitches while the A/D keys roll the body; v20's other
+                // vehicles yaw only.
+                let roll = if d.steering.toward_look {
+                    0.
+                } else if strafe_mode && d.steering.strafe_roll {
+                    v.mouse_steering[0] / limit
+                } else if strafe_mode {
+                    0.
+                } else {
+                    c.strafe
+                };
                 (
                     v.mouse_steering[0] / limit,
                     v.mouse_steering[1] / limit,
-                    if strafe_mode || d.steering.toward_look {
-                        0.
-                    } else {
-                        c.strafe
-                    },
+                    roll,
                 )
             } else {
                 (c.steer, c.pitch, c.roll)
             };
+            // V21's SpeedKart horn: the driver's trigger beeps while riding,
+            // one beep per pull at most every 200 ms.
+            if let Some(horn) = &d.horn_sound {
+                let pulled = c.fire && !v.horn_held;
+                v.horn_held = c.fire;
+                if driver
+                    && pulled
+                    && v.last_horn
+                        .is_none_or(|last| self.tick - last >= HORN_COOLDOWN_TICKS)
+                {
+                    v.last_horn = Some(self.tick);
+                    self.intents.push(Intent::Audio {
+                        vehicle: *id,
+                        id: horn.clone(),
+                    });
+                }
+            }
             let aabb = world.colliders[v.collider].compute_aabb();
             let liquid = bri_content::water::submersion(
                 waters,
@@ -2245,11 +2321,13 @@ impl VehiclesWorld {
                         steering: v.steering,
                         throttle: c.throttle,
                         braking: c.brake || against,
+                        brake_pedal: c.brake,
                         jetting: v.jetting,
                         wake,
                     },
                     FIXED_DT,
                     &through,
+                    resolver,
                 );
             }
             if alive {
@@ -3241,14 +3319,9 @@ mod scale_tests {
     #[test]
     #[ignore = "requires generated v20 content"]
     fn native_wheel_geometry_scales_with_collision_and_mass_stays_authored() {
-        let pack = Pack::load(
-            bri_package::testing::pack_dir(
-                &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content"),
-                "vehicles",
-            )
-            .join("vehicles.json"),
-        )
-        .unwrap();
+        let pack = crate::merge::load_native(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content"),
+        );
         wheel_geometry_scales(pack, "v20.vehicle.jeepvehicle");
     }
     fn wheel_geometry_scales(pack: Pack, definition: &str) {

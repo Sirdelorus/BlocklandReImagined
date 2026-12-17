@@ -92,6 +92,10 @@ pub struct ToolCatalog {
     pub default_print: Option<String>,
     /// Music loops a sound brick may play.
     pub sounds: BTreeSet<String>,
+    /// A loop's display name, by id: what the wrench and scripts show where
+    /// an id would read as code. An id without one falls back to its own id.
+    #[serde(default)]
+    pub sound_names: BTreeMap<String, String>,
     /// Vehicles a vehicle spawn brick may hold.
     pub vehicles: BTreeSet<String>,
     /// Brick definitions that accept a sound / a vehicle.
@@ -151,8 +155,14 @@ impl ToolCatalog {
                 && self.brick_print_aspects.len() <= 100_000
                 && self.brick_names.len() <= 100_000
                 && self.brick_names.values().all(|n| n.len() <= 256)
-                && self.swap_sounds.len() <= 100_000,
+                && self.swap_sounds.len() <= 100_000
+                && self.sound_names.len() <= 100_000
+                && self.sound_names.values().all(|n| n.len() <= 256),
             "Tool catalog exceeds limit"
+        );
+        ensure!(
+            self.sound_names.keys().all(|id| self.sounds.contains(id)),
+            "Sound name has no loop in the catalog"
         );
         for id in self
             .lights

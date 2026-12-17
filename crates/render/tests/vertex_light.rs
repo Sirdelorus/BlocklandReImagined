@@ -51,7 +51,7 @@ fn shown(light: f32, mode: f32, soft: bool, ambient: f32) -> Result<u8> {
         light_cubes: true,
         ..bri_render::shadow::ShadowSettings::BEST
     };
-    let mut renderer = SceneRenderer::with_settings(&device, format, 1, Some(settings));
+    let mut renderer = SceneRenderer::with_settings(&device, format, 1, Some(settings), false);
     if mode == 3.0 {
         renderer.set_dynamic_lights(&device, &queue, &[])?;
     }

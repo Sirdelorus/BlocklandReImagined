@@ -488,6 +488,21 @@ pub(super) fn register(engine: &mut Engine) {
             }
         })
     });
+    // The music loops this server offers to sound bricks: (profile id,
+    // display name) maps in catalog order, for a menu that lists them all.
+    engine.register_fn("music_tracks", || {
+        with_world(|world, _| {
+            Ok(Dynamic::from_array(
+                world
+                    .music_tracks()
+                    .into_iter()
+                    .map(|(profile, name)| {
+                        map([("profile", profile.into()), ("name", name.into())])
+                    })
+                    .collect(),
+            ))
+        })
+    });
     engine.register_fn("set_teams", |game: Dynamic, list: Array| {
         set_teams(game, list, Map::new())
     });
@@ -981,6 +996,14 @@ pub(super) fn register(engine: &mut Engine) {
             None => Ok(Dynamic::UNIT),
         })
     });
+    // The first brick named `name`, as a view; () when none. A whole-world
+    // scan: the maps name their hole bots, and GoTo/LookAt rows point at them.
+    engine.register_fn("brick_by_name", |name: &str| {
+        with_world(|world, i| match world.brick_by_name(name) {
+            Some(b) => view_in(i, Some(Of::Brick(b.id)), || brick_map(&b)),
+            None => Ok(Dynamic::UNIT),
+        })
+    });
     // A value kept on a brick (a v20 brick's dynamic field): this
     // package's own `key`, or another's as `namespace:key`; () when none.
     engine.register_fn("brick_field", |brick: Dynamic, key: &str| {
@@ -1011,6 +1034,17 @@ pub(super) fn register(engine: &mut Engine) {
             color: palette_index(&color)?,
         }))
     });
+    // `setDataBlock`: give a brick another definition (the treasure
+    // chest's opening and closing).
+    engine.register_fn(
+        "set_brick_definition",
+        |brick: Dynamic, definition: &str| {
+            push(Op::SetBrickDefinition(ops::SetBrickDefinition {
+                brick: id(&brick)?,
+                definition: definition.to_owned(),
+            }))
+        },
+    );
     engine.register_fn(
         "set_brick_shown",
         |brick: Dynamic, rendering: bool, colliding: bool, raycasting: bool| {

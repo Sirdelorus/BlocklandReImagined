@@ -1,5 +1,5 @@
 //! Asset-dependent checks against a generated pack. Skipped (passes trivially)
-//! unless `BRI_AUDIO_PACK` points at e.g. `content/audio-pack-002`, because
+//! unless `BRI_AUDIO_PACK` points at e.g. `content/base/audio`, because
 //! original game audio is never committed. Hardware-free: offline output only.
 
 use std::sync::Arc;
@@ -12,18 +12,34 @@ fn pack() -> Option<std::path::PathBuf> {
     std::env::var_os("BRI_AUDIO_PACK").map(Into::into)
 }
 
+/// The content root a pack at `<root>/base/<pack>` resolves Add-On-stored
+/// clips (`manifest.json` `addon_dir`) against.
+fn content_root(pack: &std::path::Path) -> Option<std::path::PathBuf> {
+    pack.parent().and_then(|base| base.parent()).map(Into::into)
+}
+
 #[test]
 fn every_clip_decodes_and_streams_match_preloaded_decode() {
     let Some(dir) = pack() else {
         eprintln!("BRI_AUDIO_PACK not set; skipping");
         return;
     };
-    let bank =
-        SoundBank::load(&dir, &BankOptions::default()).expect("pack loads with hash verification");
+    let root = content_root(&dir);
+    let bank = SoundBank::load(
+        &dir,
+        &BankOptions {
+            content_root: root.clone(),
+            ..Default::default()
+        },
+    )
+    .expect("pack loads with hash verification");
     let m = bank.manifest();
     assert!(m.clips.len() >= 100);
     for c in &m.clips {
-        let bytes = std::fs::read(dir.join(&c.file)).unwrap();
+        let path = c
+            .path_in(&dir, root.as_deref())
+            .expect("Add-On-stored clip without a content root");
+        let bytes = std::fs::read(path).unwrap();
         let ext = if c.format == ClipFormat::Wav {
             "wav"
         } else {
@@ -60,7 +76,16 @@ fn every_clip_decodes_and_streams_match_preloaded_decode() {
 #[test]
 fn every_ready_sound_plays_and_retires_offline() {
     let Some(dir) = pack() else { return };
-    let bank = Arc::new(SoundBank::load(&dir, &BankOptions::default()).unwrap());
+    let bank = Arc::new(
+        SoundBank::load(
+            &dir,
+            &BankOptions {
+                content_root: content_root(&dir),
+                ..Default::default()
+            },
+        )
+        .unwrap(),
+    );
     let mut cfg = RuntimeConfig::default();
     cfg.engine.gain_curve = GainCurve::Linear;
     let mut rt = AudioRuntime::new(bank.clone(), cfg, OutputKind::Offline).unwrap();

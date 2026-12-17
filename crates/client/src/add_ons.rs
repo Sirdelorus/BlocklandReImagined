@@ -5,6 +5,7 @@
 //! the words and grouping here are presentation only.
 use anyhow::{Context, Result};
 use bri_package::classic::{self, Record, State, Step};
+use bri_package::core_addons;
 use bri_package::defaults;
 use bri_package::diag::Severity;
 use bri_package::library::{Library, LibraryEntry};
@@ -40,6 +41,11 @@ const CATEGORIES: &[(&str, &[&str])] = &[
             "hud", "ui", "model", "sound", "sounds", "texture", "avatar", "effects", "music",
         ],
     ),
+    // Grounds, skies and waters are the scenery of a world: they only
+    // provide images, so give them their own heading instead of leaving
+    // them under "Other". gamemode_slayer also provides images, but its
+    // weapons and bricks match an earlier heading first, so it stays put.
+    ("Environment", &["image"]),
 ];
 
 pub fn view(root: &Path) -> AddOnsView {
@@ -178,8 +184,9 @@ pub fn set_enabled(root: &Path, id: &str, enabled: bool) -> Result<AddOnsView> {
     Ok(out)
 }
 
-/// Back to the defaults (v20's "Default"): the base game and the default
-/// Add-Ons (`packages/default-addons.json`) on, every other add-on off.
+/// Back to the defaults (v20's "Default"): the base game, the core
+/// Add-Ons (`packages/core-addons.json`) and the default Add-Ons
+/// (`packages/default-addons.json`) on, every other add-on off.
 pub fn defaults(root: &Path) -> Result<AddOnsView> {
     let mut library = Library::scan(root)?;
     let (mut off, mut on) = (0, 0);
@@ -192,6 +199,7 @@ pub fn defaults(root: &Path) -> Result<AddOnsView> {
             e.enabled
                 && !e.required
                 && !defaults::is_default(e.id())
+                && !core_addons::is_core(e.id())
                 && library.companion_of(e.id()).is_none()
         })
         .map(|e| e.id().to_string())
@@ -209,13 +217,27 @@ pub fn defaults(root: &Path) -> Result<AddOnsView> {
             }
         }
     }
+    // Core Add-Ons are the stock the original game keeps on: v20's
+    // Default turns its stock Add-Ons back on, and its stock maps,
+    // decals, faces and the grounds, skies and waters are not choices
+    // at all. One found off comes back; none of them depends on another
+    // pack, so turning one on drags nothing in.
+    for id in core_addons::list() {
+        if library.get(id).is_some_and(|e| !e.enabled) {
+            let plan = library.plan(id, true);
+            if plan.allowed() {
+                on += 1 + plan.also.len();
+                library.apply(&plan)?;
+            }
+        }
+    }
     let plural = |n: usize| if n == 1 { "" } else { "s" };
     let notice = match (off, on) {
-        (0, 0) => "Only the base game and the default Add-Ons are on.".into(),
+        (0, 0) => "Only the base game, the core Add-Ons and the default Add-Ons are on.".into(),
         (off, 0) => format!("Turned off {off} add-on{}.", plural(off)),
-        (0, on) => format!("Turned on {on} default add-on{}.", plural(on)),
+        (0, on) => format!("Turned on {on} add-on{}.", plural(on)),
         (off, on) => format!(
-            "Turned off {off} add-on{} and turned on {on} default add-on{}.",
+            "Turned off {off} add-on{} and turned on {on} add-on{}.",
             plural(off),
             plural(on)
         ),
@@ -785,6 +807,7 @@ fn row(library: &Library, e: &LibraryEntry) -> AddOnRow {
         category: category.into(),
         enabled: e.enabled,
         locked: false,
+        lock_note: String::new(),
         category_blocked: !toggle.allowed(),
         runs: match e.package.side {
             Side::Server => "Only on the server you host. Players never download it.",
@@ -1141,6 +1164,114 @@ mod tests {
             (ported.category.as_str(), ported.importing, ported.ported),
             ("Installing", true, true)
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Default keeps the core Add-Ons: the stock the original game keeps
+    /// on is never swept off, one found off comes back, and a community
+    /// Add-On is swept like any other.
+    #[test]
+    fn defaults_keep_the_core_add_ons_on() {
+        let root = std::env::temp_dir().join(format!("bri-add-ons-core-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("ui-pack")).unwrap();
+        std::fs::write(
+            root.join("packages.json"),
+            json!({ "schema_version": 1, "packages": [
+                { "id": "v20-ui", "version": "3.0.0", "side": "client", "dir": "ui-pack", "role": "ui_pack" }
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+        // Core stock on and off, and a community Add-On on.
+        for (dir, id, kind) in [
+            ("mods/map_bedroom", "map_bedroom", "map"),
+            ("mods/weapon_gun", "weapon_gun", "weapon"),
+            ("mods/vehicle_horse", "vehicle_horse", "vehicle"),
+            ("mods/speedkart-karts", "speedkart-karts", "vehicle"),
+        ] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+            std::fs::write(
+                root.join(dir).join("package.json"),
+                json!({ "schema_version": 1, "id": id, "version": "1.0.0", "api": 1,
+                    "name": format!("The {id}"), "license": "CC0-1.0", "authors": ["Lab"],
+                    "dependencies": {}, "capabilities": [],
+                    "provides": [{ "kind": kind, "id": format!("{id}:{kind}/a"), "file": "a.json" }] })
+                .to_string(),
+            )
+            .unwrap();
+        }
+        for id in ["map_bedroom", "weapon_gun", "speedkart-karts"] {
+            set_enabled(&root, id, true).unwrap();
+        }
+        let v = defaults(&root).unwrap();
+        let enabled = |id: &str| v.rows.iter().find(|r| r.id == id).map(|r| r.enabled);
+        // The core stock stays on; the core stock turned off comes back;
+        // the community Add-On goes.
+        assert_eq!(enabled("map_bedroom"), Some(true));
+        assert_eq!(enabled("weapon_gun"), Some(true));
+        assert_eq!(enabled("vehicle_horse"), Some(true));
+        assert_eq!(enabled("speedkart-karts"), Some(false));
+        assert_eq!(
+            v.notice,
+            "Turned off 1 add-on and turned on 1 add-on. Changes apply the next time you start a game."
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Grounds, skies and waters provide only images, so they group under
+    /// their own "Environment" heading instead of "Other". A pack that
+    /// also provides weapons (gamemode_slayer's images) matches an earlier
+    /// heading first and stays out of Environment.
+    #[test]
+    fn environment_packs_group_under_environment() {
+        let root = std::env::temp_dir().join(format!("bri-add-ons-env-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("ui-pack")).unwrap();
+        std::fs::write(
+            root.join("packages.json"),
+            json!({ "schema_version": 1, "packages": [
+                { "id": "v20-ui", "version": "3.0.0", "side": "client", "dir": "ui-pack", "role": "ui_pack" }
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+        for (dir, id, kinds) in [
+            (
+                "mods/ground_bedroom",
+                "ground_bedroom",
+                &["image"] as &[&str],
+            ),
+            ("mods/sky_blank", "sky_blank", &["image"]),
+            ("mods/water_default", "water_default", &["image"]),
+            (
+                "mods/gamemode_slayer",
+                "gamemode_slayer",
+                &["weapons", "image"],
+            ),
+        ] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+            std::fs::write(
+                root.join(dir).join("package.json"),
+                json!({ "schema_version": 1, "id": id, "version": "1.0.0", "api": 1,
+                    "name": format!("The {id}"), "license": "CC0-1.0", "authors": ["Lab"],
+                    "dependencies": {}, "capabilities": [],
+                    "provides": kinds.iter().map(|k| json!({ "kind": k, "id": format!("{id}:{k}/a"), "file": "a.json" })).collect::<Vec<_>>() })
+                .to_string(),
+            )
+            .unwrap();
+        }
+        let v = view(&root);
+        let category = |id: &str| {
+            v.rows
+                .iter()
+                .find(|r| r.id == id)
+                .map(|r| r.category.as_str())
+        };
+        assert_eq!(category("ground_bedroom"), Some("Environment"));
+        assert_eq!(category("sky_blank"), Some("Environment"));
+        assert_eq!(category("water_default"), Some("Environment"));
+        assert_eq!(category("gamemode_slayer"), Some("Weapons & Items"));
         let _ = std::fs::remove_dir_all(&root);
     }
 

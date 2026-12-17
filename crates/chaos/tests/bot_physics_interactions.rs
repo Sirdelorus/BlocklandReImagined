@@ -433,21 +433,21 @@ impl AiScene {
                 .join("../../packages/showcase");
             s.set_weapon_pack(
                 bri_weapons::Pack::from_json(
-                    &std::fs::read(root.join("gravity-gun-tool/assets/weapons.json")).unwrap(),
+                    &std::fs::read(root.join("gravity-gun/content/assets/weapons.json")).unwrap(),
                 )
                 .unwrap(),
             )
             .unwrap();
             let packages = [
-                ("gravity-gun", Side::Server),
-                ("gravity-gun-tool", Side::Shared),
+                ("gravity-gun", Side::Shared, "gravity-gun/content"),
+                ("gravity-gun-rules", Side::Server, "gravity-gun/server"),
             ]
             .into_iter()
-            .map(|(id, side)| PackageEntry {
+            .map(|(id, side, dir)| PackageEntry {
                 id: id.into(),
                 version: "1.0.0".into(),
                 side,
-                dir: id.into(),
+                dir: dir.into(),
                 role: None,
             })
             .collect();
@@ -538,7 +538,7 @@ impl AiScene {
         if held {
             scene
                 .session
-                .give_tool(enemy, "gravity-gun-tool:weapon/gravitygun", true)
+                .give_tool(enemy, "gravity-gun:weapon/gravitygun", true)
                 .unwrap();
             let at = ball_position(&scene.session, ball);
             let from = player_position(&scene.session, enemy) + Vec3::Y * 2.1;
@@ -553,7 +553,7 @@ impl AiScene {
                     enemy,
                     2,
                     Command::Package(PackageCommand {
-                        package: "gravity-gun".into(),
+                        package: "gravity-gun-rules".into(),
                         command: "grab".into(),
                         args: vec![],
                     }),

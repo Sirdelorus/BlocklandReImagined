@@ -9,6 +9,7 @@ pub mod environment_choices;
 pub mod environment_planes;
 pub mod environment_probe;
 pub mod environment_scene;
+pub mod far_tiles;
 mod kept_shadows;
 pub mod lens_flare;
 pub mod light_grid;

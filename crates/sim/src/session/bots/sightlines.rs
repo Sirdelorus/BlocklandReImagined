@@ -6,9 +6,9 @@
 //! tick's rays are capped at [`SIGHT_RAYS`]: ordinary queries share
 //! [`ORDINARY_RAYS`], and each bot has [`TARGET_RAYS`] of its own for
 //! checking its current target or attacker, so those always run. An
-//! ordinary answer is cached per (viewer, subject) for [`CACHE_TICKS`]
-//! while both ends stay put; once the ordinary share is spent, a stale
-//! answer (or "unseen") stands in until the next tick.
+//! ordinary miss can be reused briefly at the same range while both ends
+//! stay nearby. A positive observation requires exact endpoints in this
+//! tick. Budget refusal never turns yesterday's position into a sighting.
 //!
 //! Two things the rules can put in the way of that eye (`obscure`,
 //! `daze_bot`): a cloud nothing is seen through while the line to it passes
@@ -99,6 +99,7 @@ struct Cached {
     tick: u64,
     from: Vec3,
     to: Vec3,
+    reach: f32,
     way: Option<Way>,
 }
 /// The tick's ray ledger and the answer cache.
@@ -110,6 +111,8 @@ pub(in crate::session) struct Sightlines {
     /// Each viewer's target rays this tick.
     targeted: BTreeMap<OwnerId, usize>,
     cache: BTreeMap<(OwnerId, Subject), Cached>,
+    /// Both ordinary brick edits (including paint) and moving collision.
+    geometry: (u64, u64),
     /// The last tick each viewer was refused rays because the share was
     /// spent: a bot that sees nothing may be seeing nothing for that.
     refused: BTreeMap<OwnerId, u64>,
@@ -152,26 +155,31 @@ impl Sightlines {
             self.ordinary = 0;
             self.targeted.clear();
             self.cache
-                .retain(|_, c| tick < c.tick.saturating_add(4 * CACHE_TICKS));
+                .retain(|_, c| c.way.is_none() && tick < c.tick.saturating_add(CACHE_TICKS));
+            self.refused
+                .retain(|_, at| tick.saturating_sub(*at) <= bri_world::TICKS_PER_SECOND);
             self.clouds.retain(|c| tick < c.until);
             self.dazed.retain(|_, until| tick < *until);
         }
     }
-    /// A cached answer for these ends: fresh only, or any age.
     fn cached(
         &self,
         key: (OwnerId, Subject),
         from: Vec3,
         to: Vec3,
-        fresh: bool,
+        reach: f32,
     ) -> Option<Option<Way>> {
         self.cache
             .get(&key)
             .filter(|c| {
-                !fresh
-                    || (self.tick < c.tick + CACHE_TICKS
-                        && c.from.distance(from) <= CACHE_SLACK
-                        && c.to.distance(to) <= CACHE_SLACK)
+                c.reach == reach
+                    && if c.way.is_some() {
+                        self.tick == c.tick && c.from == from && c.to == to
+                    } else {
+                        self.tick < c.tick.saturating_add(CACHE_TICKS)
+                            && c.from.distance_squared(from) <= CACHE_SLACK * CACHE_SLACK
+                            && c.to.distance_squared(to) <= CACHE_SLACK * CACHE_SLACK
+                    }
             })
             .map(|c| c.way)
     }
@@ -201,13 +209,21 @@ impl Sightlines {
     fn cast(&self) -> usize {
         self.ordinary + self.targeted.values().sum::<usize>()
     }
-    fn store(&mut self, key: (OwnerId, Subject), from: Vec3, to: Vec3, way: Option<Way>) {
+    fn store(
+        &mut self,
+        key: (OwnerId, Subject),
+        from: Vec3,
+        to: Vec3,
+        reach: f32,
+        way: Option<Way>,
+    ) {
         self.cache.insert(
             key,
             Cached {
                 tick: self.tick,
                 from,
                 to,
+                reach,
                 way,
             },
         );
@@ -258,6 +274,21 @@ impl Session {
         reach: f32,
         urgency: Urgency,
     ) -> Option<Way> {
+        self.sight_query(viewer, subject, from, to, reach, urgency)
+            .ok()
+            .flatten()
+    }
+
+    /// A refused query is different from a completed, occluded one.
+    pub(super) fn sight_query(
+        &self,
+        viewer: OwnerId,
+        subject: Option<Subject>,
+        from: Vec3,
+        to: Vec3,
+        reach: f32,
+        urgency: Urgency,
+    ) -> Result<Option<Way>, ()> {
         let tick = self.simulation.state().tick;
         let mut lines = self
             .bots
@@ -266,26 +297,34 @@ impl Session {
             .unwrap_or_else(|e| e.into_inner());
         lines.begin(tick);
         if lines.blinded(viewer, from, to) {
-            return None;
+            return Ok(None);
+        }
+        let geometry = (
+            self.simulation.state().revision,
+            self.simulation.support_epoch(),
+        );
+        if geometry != lines.geometry {
+            lines.cache.clear();
+            lines.geometry = geometry;
         }
         let key = subject.map(|s| (viewer, s));
         if urgency == Urgency::Ordinary
-            && let Some(answer) = key.and_then(|k| lines.cached(k, from, to, true))
+            && let Some(answer) = key.and_then(|k| lines.cached(k, from, to, reach))
         {
-            return answer;
+            return Ok(answer);
         }
         // The world ray, and the vehicle ray on a straight way.
         if !lines.spend(viewer, urgency, 2) {
-            return key.and_then(|k| lines.cached(k, from, to, false)).flatten();
+            return Err(());
         }
         let way = self
             .simulation
             .eyes_see(from, to, reach)
             .filter(|way| way.carry.is_some() || !self.vehicle_between(viewer, subject, from, to));
         if let Some(k) = key {
-            lines.store(k, from, to, way);
+            lines.store(k, from, to, reach, way);
         }
-        way
+        Ok(way)
     }
     /// Whether `viewer` at `from` sees player `owner` within `reach`: at
     /// the eye, or else at the chest.
@@ -297,14 +336,41 @@ impl Session {
         reach: f32,
         urgency: Urgency,
     ) -> Option<Way> {
-        let peer = self.peers.get(&owner)?;
+        self.scan_player(viewer, owner, from, reach, urgency)
+            .ok()
+            .flatten()
+    }
+
+    pub(super) fn scan_player(
+        &self,
+        viewer: OwnerId,
+        owner: OwnerId,
+        from: Vec3,
+        reach: f32,
+        urgency: Urgency,
+    ) -> Result<Option<Way>, ()> {
+        let Some(peer) = self.peers.get(&owner) else {
+            return Ok(None);
+        };
         let feet = Vec3::from(peer.player.state().feet);
-        eye_or_chest(
-            |subject, to| self.bot_sees(viewer, Some(subject), from, to, reach, urgency),
+        let mut deferred = false;
+        let way = eye_or_chest(
+            |subject, to| match self.sight_query(viewer, Some(subject), from, to, reach, urgency) {
+                Ok(answer) => answer,
+                Err(()) => {
+                    deferred = true;
+                    None
+                }
+            },
             owner,
             feet,
             peer.player.eye(),
-        )
+        );
+        if deferred && way.is_none() {
+            Err(())
+        } else {
+            Ok(way)
+        }
     }
     /// A vehicle stands between `from` and `to`, other than the viewer's
     /// own or the subject's mount, or the body the viewer is pushing.
@@ -315,6 +381,9 @@ impl Session {
         from: Vec3,
         to: Vec3,
     ) -> bool {
+        if self.bots.objects.is_empty() {
+            return false;
+        }
         let tag = |v: u64| super::super::vehicles::VEHICLE_TAG | u128::from(v);
         let own = |o: OwnerId| self.mounted(o).map(|(v, _)| tag(v));
         // The body it is pushing it looks round, as a player would.
@@ -422,12 +491,47 @@ mod tests {
             length: 1.0,
         });
         let key = (1, Subject::Eye(2));
-        lines.store(key, Vec3::ZERO, Vec3::X, way);
-        assert_eq!(lines.cached(key, Vec3::ZERO, Vec3::X, true), Some(way));
-        assert_eq!(lines.cached(key, Vec3::ZERO, Vec3::X * 3.0, true), None);
-        lines.begin(10 + CACHE_TICKS);
-        assert_eq!(lines.cached(key, Vec3::ZERO, Vec3::X, true), None);
-        assert_eq!(lines.cached(key, Vec3::ZERO, Vec3::X, false), Some(way));
+        lines.store(key, Vec3::ZERO, Vec3::X, 2., way);
+        assert_eq!(lines.cached(key, Vec3::ZERO, Vec3::X, 2.), Some(way));
+        assert_eq!(lines.cached(key, Vec3::ZERO, Vec3::X * 3., 2.), None);
+        assert_eq!(lines.cached(key, Vec3::ZERO, Vec3::X * 1.01, 2.), None);
+        assert_eq!(lines.cached(key, Vec3::ZERO, Vec3::X, 0.5), None);
+        lines.begin(11);
+        assert_eq!(lines.cached(key, Vec3::ZERO, Vec3::X, 2.), None);
+        lines.store(key, Vec3::ZERO, Vec3::X, 2., None);
+        lines.begin(12);
+        assert_eq!(lines.cached(key, Vec3::ZERO, Vec3::X, 2.), Some(None));
+        assert_eq!(lines.cached(key, Vec3::ZERO, Vec3::X, 12.), None);
+        lines.begin(11 + CACHE_TICKS);
+        assert_eq!(lines.cached(key, Vec3::ZERO, Vec3::X, 2.), None);
+    }
+
+    #[test]
+    fn a_changed_gate_invalidates_both_answers_even_for_stationary_observers() {
+        let world = bri_world::World::new("Sight".into(), "test/map".into(), vec![[1.; 4]]);
+        let mut s = Session::new(
+            crate::simulation::Simulation::new(
+                world,
+                crate::testing::definitions(),
+                vec![ColliderBuilder::cuboid(2., 3., 0.1)],
+            )
+            .unwrap(),
+        );
+        let (a, b) = (Vec3::Z * -4., Vec3::Z * 4.);
+        let check =
+            |s: &Session| s.bot_sees(1, Some(Subject::Eye(2)), a, b, 10., Urgency::Ordinary);
+        assert!(check(&s).is_none());
+        s.simulation.set_map_colliders(0..1, false).unwrap();
+        assert!(check(&s).is_some());
+        s.simulation.set_map_colliders(0..1, true).unwrap();
+        assert!(s.bot_spend_rays(1, ORDINARY_RAYS - 4));
+        assert!(check(&s).is_none());
+        assert!(
+            s.bot_sees(1, Some(Subject::Eye(2)), a, b * 5., 10., Urgency::Ordinary)
+                .is_none()
+        );
+        s.step().unwrap();
+        assert!(check(&s).is_none());
     }
 
     #[test]

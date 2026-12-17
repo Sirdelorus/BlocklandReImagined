@@ -678,7 +678,7 @@ fn every_map_every_mode_two_players_build_save_reload_change_map() -> Result<()>
         return Ok(());
     }
     let (_content, out, mut pair, gpu, mut renderer) = setup("matrix")?;
-    let maps: Vec<String> = bri_client::content::LOADABLE_MAPS
+    let maps: Vec<String> = bri_client::testing::content_root::V20_MAP_IDS
         .iter()
         .map(|m| m.to_string())
         .collect();

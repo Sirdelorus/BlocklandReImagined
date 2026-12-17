@@ -29,6 +29,7 @@
 //!   bricks around it, the common case, pop off whole as plastic does.
 use crate::brick_shards::{Crack, Shard, cracks, shard_scene, shards};
 use crate::building::Building;
+pub(crate) use crate::foley;
 use crate::local_physics::{MAX_STEPS, PUSHER_REACH, Pushers, STEP, Shots, Surroundings};
 pub use crate::local_physics::{Pusher, Shot};
 use crate::world_chunks::BrickPalette;
@@ -42,7 +43,6 @@ use glam::{Mat4, Quat, Vec3};
 use rapier3d::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::f32::consts::FRAC_PI_2;
-mod foley;
 mod sections;
 pub use sections::{ChunkSnapshot, SectionSnapshot};
 use sections::{Section, SectionPiece};
@@ -402,7 +402,9 @@ impl BrickDebris {
     /// go now, oldest first.
     pub fn set_limit(&mut self, limit: usize) {
         self.limit = limit.min(MAX_LIMIT);
-        self.diagnostics.evicted += self.evict_to(self.limit);
+        self.diagnostics.evicted += self.freeze_chunks(self.limit);
+        let available = self.limit.saturating_sub(self.chunk_handles().count());
+        self.diagnostics.evicted += self.evict_loose_to(available);
     }
     pub fn limit(&self) -> usize {
         self.limit
@@ -414,19 +416,21 @@ impl BrickDebris {
             if section.age > 0. {
                 continue;
             }
-            section.gpu_ready = section
-                .pieces
-                .iter()
-                .all(|p| models.models.contains_key(&p.look));
+            // Recovery can still add missing looks until the section seals.
+            // Retired material never reaches the renderer's upload queue.
+            section.gpu_ready = section.sealed
+                && section
+                    .pieces
+                    .iter()
+                    .filter(|p| p.active)
+                    .all(|p| models.models.contains_key(&p.look));
         }
     }
     /// Remove the oldest bodies until at most `keep` remain; returns how
     /// many went. Bodies already seen fade out as ghosts; ones killed and
     /// removed before a frame drew them just go.
-    fn evict_to(&mut self, keep: usize) -> u64 {
+    fn evict_loose_to(&mut self, keep: usize) -> u64 {
         let mut gone = 0;
-        gone += self.freeze_chunks(keep);
-        let keep = keep.saturating_sub(self.chunk_handles().count());
         while self.bodies.len() > keep {
             let (_, oldest) = self.bodies.pop_first().expect("bodies over the limit");
             let rb = &self.world.bodies[oldest.handle];
@@ -533,6 +537,9 @@ impl BrickDebris {
         // One blast kills many bricks, one cue each: it shoves the debris
         // already flying once, not once per brick it killed.
         let mut last_blast = None;
+        // Only retirement can change the resident section count during
+        // admission. New groups get bodies in the next simulation step.
+        let mut loose_capacity = None;
         for cue in cues {
             if let CueKind::BrickSectionRetired { started, group } = cue.kind {
                 cue.validate()?;
@@ -542,6 +549,7 @@ impl BrickDebris {
                     self.retired_sections.pop_first();
                 }
                 self.retire_section(key);
+                loose_capacity = None;
                 self.section_barriers.remove(&key);
                 continue;
             }
@@ -559,9 +567,7 @@ impl BrickDebris {
                 self.section_barriers
                     .insert(key, (members as usize, cue.tick));
                 if let Some(section) = self.sections.get_mut(&key) {
-                    section.expected = members as usize;
-                    section.barrier_tick = Some(cue.tick);
-                    section.sealed = section.pieces.len() == members as usize;
+                    section.ready(members as usize, cue.tick);
                 }
                 continue;
             }
@@ -689,7 +695,8 @@ impl BrickDebris {
             // room for its shards.
             let center = Vec3::from(cue.position);
             let turn = Quat::from_rotation_y(-f32::from(*quarter_turns) * FRAC_PI_2);
-            let available = self.limit.saturating_sub(self.chunk_handles().count());
+            let available = *loose_capacity
+                .get_or_insert_with(|| self.limit.saturating_sub(self.chunk_handles().count()));
             if available == 0 {
                 self.diagnostics.skipped += 1;
                 continue;
@@ -728,7 +735,7 @@ impl BrickDebris {
                     })
                     .collect(),
             };
-            self.diagnostics.evicted += self.evict_to(self.limit - pieces.len());
+            self.diagnostics.evicted += self.evict_loose_to(available - pieces.len());
             // The authored source is at the original brick centre. Select the
             // shard containing that point from the actual crack half-spaces,
             // not the nearest centroid (which can be a different fragment).
@@ -1197,15 +1204,13 @@ impl BrickDebris {
         let mut work = 128 * crate::local_physics::COLLISION_QUERY_COST;
         let dead = &self.dead;
         let mut keys: Vec<_> = self.bodies.keys().copied().collect();
-        if !keys.is_empty() {
-            let offset = self.body_turn % keys.len();
-            keys.rotate_left(offset);
-            self.body_turn = self.body_turn.wrapping_add(1);
-        }
-        for key in keys {
+        let count = keys.len();
+        let start = self.body_turn % count.max(1);
+        keys.rotate_left(start);
+        for (order, key) in keys.into_iter().enumerate() {
             let body = self.bodies.get_mut(&key).unwrap();
             let rb = &self.world.bodies[body.handle];
-            if rb.is_sleeping() && body.collision.unchanged(building) {
+            if rb.is_enabled() && rb.is_sleeping() && body.collision.unchanged(building) {
                 continue;
             }
             let collider = &self.world.colliders[rb.colliders()[0]];
@@ -1216,6 +1221,7 @@ impl BrickDebris {
                 velocity: Vec3::from_array(rb.linvel().to_array()),
                 angular: rb.angvel().length(),
             };
+            let before = work;
             let ready = body.collision.prepare(
                 &mut self.surroundings,
                 &mut self.world,
@@ -1224,7 +1230,13 @@ impl BrickDebris {
                 &mut work,
                 |id| dead.contains(&id),
             )?;
-            self.world.bodies[body.handle].set_enabled(ready);
+            if work < before {
+                self.body_turn = (start + order + 1) % count;
+            }
+            let rb = &mut self.world.bodies[body.handle];
+            if rb.is_enabled() != ready {
+                rb.set_enabled(ready);
+            }
         }
         Ok(())
     }
@@ -1466,11 +1478,20 @@ impl DebrisModels {
                 None => {}
             }
         }
-        for (look, transform) in missing {
+        // Loose pieces come first and staged sections last. Start alternate
+        // frames at the far end so a stream of new shards cannot hold a
+        // section in the air. Append transforms in their original order.
+        for i in 0..missing.len() {
+            if builds == 0 {
+                break;
+            }
+            let index = if self.frame.is_multiple_of(2) {
+                missing.len() - 1 - i
+            } else {
+                i
+            };
+            let look = missing[index].0;
             if !self.models.contains_key(look) {
-                if builds == 0 {
-                    continue;
-                }
                 builds -= 1;
                 if self.models.len() >= MAX_LOOKS {
                     self.evict();
@@ -1486,6 +1507,8 @@ impl DebrisModels {
                     },
                 );
             }
+        }
+        for (look, transform) in missing {
             if let Some(model) = self.models.get_mut(look) {
                 model.transforms.push(transform);
             }
@@ -1640,6 +1663,7 @@ pub(crate) mod tests {
                 }],
             },
             indestructible: false,
+            terrain: false,
             special: Default::default(),
             reflection: None,
             link: None,
@@ -2222,7 +2246,7 @@ pub(crate) mod tests {
     fn a_giant_steel_ball_rolls_debris_aside_as_a_ball_its_size() {
         let pack = bri_vehicles::Pack::load(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../packages/showcase/steel-ball-kit/assets/vehicles.json"
+            "/../../packages/showcase/steel-ball/content/assets/vehicles.json"
         ))
         .unwrap();
         let d = pack
@@ -2242,6 +2266,8 @@ pub(crate) mod tests {
             turret_broken: false,
             scale,
             lights: false,
+            powered_off: false,
+            stereo: None,
         };
         let infos = BTreeMap::from([(1, info.clone())]);
         let (building, _) = building(&[]);

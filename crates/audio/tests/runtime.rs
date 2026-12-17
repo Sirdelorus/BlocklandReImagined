@@ -86,6 +86,34 @@ fn resampled_duration_matches_source_duration() {
     assert!((played - 0.25).abs() < 0.002, "played {played} s");
 }
 
+/// V20/V21 parity: the game's time scale bends audio playback - pitch and
+/// tempo together - so a one-shot at 2x finishes in half the wall time and
+/// at half speed drags out to twice as long.
+#[test]
+fn time_scale_bends_playback_rate_and_pitch() {
+    let played_for = |scale: f32, render: f32| -> f32 {
+        let mut rt = offline(|_| {});
+        rt.set_time_scale(scale).unwrap();
+        rt.play("UiSound", Placement::Listener).unwrap(); // 0.25 s at 1x
+        let out = seconds(&mut rt, render);
+        let last_nonzero = out
+            .chunks(2)
+            .rposition(|f| f[0] != 0.0 || f[1] != 0.0)
+            .unwrap();
+        (last_nonzero + 1) as f32 / OUT_RATE as f32
+    };
+    let fast = played_for(2.0, 0.5);
+    assert!((fast - 0.125).abs() < 0.004, "played {fast} s");
+    let slow = played_for(0.5, 0.6);
+    assert!((slow - 0.5).abs() < 0.008, "played {slow} s");
+
+    // A degenerate scale falls back to normal speed instead of muting the mixer.
+    let mut rt = offline(|_| {});
+    rt.set_time_scale(f32::NAN).unwrap();
+    assert!(rt.play("UiSound", Placement::Listener).is_ok());
+    seconds(&mut rt, 0.3);
+}
+
 #[test]
 fn loop_continues_until_stopped_and_stop_is_declicked() {
     let mut rt = offline(|_| {});

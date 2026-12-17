@@ -151,9 +151,11 @@ fn main() -> Result<()> {
     session.set_item_bounds(item_physics.bounds)?;
     // Bots come from the Blockhead Bot Add-On, on or off.
     session.set_vehicle_pack(
-        bri_vehicles::Pack::load(paths.vehicles.join("vehicles.json"))?,
+        // The base vehicles package was removed 2026-12-15: the merged
+        // view carries the VEHICLES ids the Add-Ons provide.
+        paths.vehicle_pack()?,
         bri_sim::bot_kind::BotPack::from_json(include_bytes!(
-            "../../../../packages/blockhead_bot/assets/bots.json"
+            "../../../../packages/bot_blockhead/assets/bots.json"
         ))?
         .bots,
     )?;
@@ -429,7 +431,11 @@ fn main() -> Result<()> {
         .unwrap_or(0);
 
     // ---- GPU: offscreen frames ---------------------------------------------
-    let loaded = load_map_bundle(&paths.map_bundle, &entry.map_id)?;
+    let bundle = paths
+        .map_bundle
+        .as_deref()
+        .context("The perf probe needs the base map bundle")?;
+    let loaded = load_map_bundle(bundle, &entry.map_id)?;
     let waters: Vec<_> = loaded
         .repeated_water
         .into_iter()
@@ -784,7 +790,7 @@ fn quality_variants(
         ("msaa4-shadows-low", 4, Some(ShadowSettings::LOW)),
         ("msaa4-shadows-best", 4, Some(ShadowSettings::BEST)),
     ] {
-        let mut renderer = SceneRenderer::with_settings(device, format, samples, shadows);
+        let mut renderer = SceneRenderer::with_settings(device, format, samples, shadows, false);
         let gpu_map = renderer.upload(device, queue, map)?;
         let gpu_palette = renderer.upload(device, queue, &palette.scene)?;
         let gpu_world = chunks

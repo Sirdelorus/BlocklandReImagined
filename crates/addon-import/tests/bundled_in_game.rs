@@ -37,6 +37,7 @@ const MAP: &str = bri_net::testing::MAP;
 const HOOKSHOT: &str = "weapon_loz_hookshot";
 const ROPE: &str = "tool_grapplerope";
 const FILL_CAN: &str = "tool_fill_can";
+const TIER1: &str = "weapon_package_tier1";
 const WRENCH: &str = "v20.weapon.wrenchitem";
 const WRENCH_SLOT: usize = 2;
 
@@ -83,6 +84,16 @@ fn bundled_originals() -> Vec<(String, String)> {
             !rules,
             "{name} ships with host rules but has no stand-in in tests/fixtures/ports to test them"
         );
+    }
+    // The Hookshot left the default list, but its port playtest stays:
+    // bundle it explicitly so the rules-through-client checks still run.
+    if !out.iter().any(|(_, id)| id == HOOKSHOT) {
+        out.push(("Weapon_Loz_Hookshot".to_owned(), HOOKSHOT.to_owned()));
+    }
+    // AddAmmo's port depends on Tier1, which left the default list for the
+    // extra packs: bundle it explicitly so turning AddAmmo on is allowed.
+    if !out.iter().any(|(_, id)| id == TIER1) {
+        out.push(("Weapon_Package_Tier1".to_owned(), TIER1.to_owned()));
     }
     out
 }

@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "id": "brick_treasure_chest",
+  "version": "1.0.0",
+  "api": 1,
+  "name": "Treasure Chest",
+  "description": "The classic findable-chest Add-On as host rules: the stock treasure chest bricks open for two seconds when clicked, count once per brick for whoever opens them, announce a player who finds them all, and leave every player's found list when a chest is removed, so a new map starts fresh.",
+  "authors": ["Eric Hartman", "Blockland ReImagined"],
+  "license": "CC0-1.0",
+  "provenance": {
+    "source": "adapted from Eric Hartman's Treasure Chest Add-On",
+    "details": "Host rules port; no files of the original Add-On are shipped."
+  },
+  "capabilities": ["world.edit", "brick_events", "chat", "player", "effects"],
+  "provides": [
+    { "kind": "behaviour", "id": "brick_treasure_chest:behaviour/main", "file": "behaviour.json" },
+    { "kind": "script", "id": "brick_treasure_chest:script/main", "file": "treasure.rhai" }
+  ]
+}

@@ -218,7 +218,9 @@ pub fn write_pack(dir: &Path) -> Result<Pack> {
         &png(4, 4, |_, _| [255; 4])?,
     )?);
     pack.assets = assets;
-    pack.attach_muzzle_tracks(dir)?;
+    // A fixture pack is never merged, so no asset carries a package stamp:
+    // its own directory serves as both roots.
+    pack.attach_muzzle_tracks(dir, dir)?;
     pack.validate()?;
     write_file(dir, "vehicles.json", &serde_json::to_vec_pretty(&pack)?)?;
     Ok(pack)

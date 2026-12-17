@@ -48,7 +48,7 @@ fn chest_key(brick: &Brick) -> ([u32; 3], u8) {
 }
 
 impl Session {
-    fn special_of(&self, brick: BrickId) -> Special {
+    pub(in crate::session) fn special_of(&self, brick: BrickId) -> Special {
         self.simulation
             .state()
             .bricks

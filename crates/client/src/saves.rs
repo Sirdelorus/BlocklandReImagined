@@ -141,8 +141,10 @@ impl Store {
                     damaged: false,
                 },
                 map_id: world.map_id.clone(),
-                path: content.paths.worlds.join(&world.file),
-                root: content.paths.worlds.clone(),
+                // The entry's own provider pack, not the `worlds` role
+                // pack: add-ons carry their saves beside their rules.
+                path: world.root.join(&world.file),
+                root: world.root.clone(),
                 source: None,
             });
         }

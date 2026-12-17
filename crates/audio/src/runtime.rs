@@ -51,6 +51,8 @@ pub enum OutputKind {
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct AudioStats {
     pub real_voices: u32,
+    /// Real voices currently demoted by the soft budget (attenuated, centred).
+    pub demoted_voices: u32,
     pub virtual_voices: u32,
     pub suspended_voices: u32,
     pub started: u64,
@@ -416,6 +418,13 @@ impl AudioRuntime {
         self.music_enabled
     }
 
+    /// The game's time scale (`setTimeScale`): every voice plays at this
+    /// multiple of its rate, pitch and tempo together, as V20/V21 audio did.
+    /// The engine clamps the value; non-finite ones fall back to 1.0 there.
+    pub fn set_time_scale(&mut self, scale: f32) -> Result<(), AudioError> {
+        self.send(Command::SetTimeScale(scale))
+    }
+
     /// Per-frame tick. Inline outputs mix `dt` seconds of audio here (fractional
     /// frames carry over); device output just keeps running.
     pub fn update(&mut self, dt_seconds: f32) {
@@ -482,6 +491,7 @@ impl AudioRuntime {
         let s = &self.stats;
         AudioStats {
             real_voices: s.real_voices.load(Ordering::Relaxed),
+            demoted_voices: s.demoted_voices.load(Ordering::Relaxed),
             virtual_voices: s.virtual_voices.load(Ordering::Relaxed),
             suspended_voices: s.suspended_voices.load(Ordering::Relaxed),
             started: s.started.load(Ordering::Relaxed),

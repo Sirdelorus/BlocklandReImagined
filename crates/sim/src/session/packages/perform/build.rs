@@ -476,3 +476,29 @@ impl Perform for ops::TakePaint {
         Ok(())
     }
 }
+impl Perform for ops::LoadWorldSave {
+    fn perform(self, session: &mut Session, _cx: OpCall<'_>) -> Result<()> {
+        let ops::LoadWorldSave { file } = self;
+        // The host decides what a rule may load from; without the root set
+        // (a test or headless server) rules cannot load world saves at all.
+        let root = session
+            .world_save_root
+            .clone()
+            .context("This server cannot load world saves")?;
+        let resolved = std::fs::canonicalize(root.join(&file))
+            .with_context(|| format!("No such save in the host's content: {file}"))?;
+        let root = std::fs::canonicalize(&root).context("Host content root missing")?;
+        ensure!(
+            resolved.starts_with(&root),
+            "The save path leaves the host's content"
+        );
+        let meta = std::fs::metadata(&resolved)?;
+        ensure!(
+            meta.is_file() && meta.len() <= bri_world::build::MAX_BUILD_BYTES,
+            "Not a readable native save: {file}"
+        );
+        let build = bri_world::build::decode(&std::fs::read(&resolved)?)?;
+        session.start_world_save_load(file, build)?;
+        Ok(())
+    }
+}

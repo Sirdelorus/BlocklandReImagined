@@ -132,10 +132,13 @@ pub fn append(
         for (name, texture, up) in [(SEA_TOP, top, true), (SEA_BOTTOM, bottom, false)] {
             let image = push(scene, texture);
             let mut material = Material::surface(name, image, white);
-            material.kind = if w.color_multiply {
-                MaterialKind::Unlit
-            } else {
-                MaterialKind::UnlitOverlay
+            // Keep the authored multiply/overlay alpha rules, but light normal
+            // water with the current sky. Lava is intentionally self-lit.
+            material.kind = match (w.kill, w.color_multiply) {
+                (false, true) => MaterialKind::VertexLit,
+                (false, false) => MaterialKind::BrickOverlay,
+                (true, true) => MaterialKind::Unlit,
+                (true, false) => MaterialKind::UnlitOverlay,
             };
             fill(&mut material, white, image);
             material.alpha = AlphaMode::Blend;
@@ -214,6 +217,7 @@ mod tests {
         Image {
             file: format!("{name}.png"),
             source: name.into(),
+            package: None,
             sha256: "0".repeat(64),
             width: 1,
             height: 1,

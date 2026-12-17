@@ -173,15 +173,12 @@ fix or assign them; a test that passes only on retry is reported as flaky.
 Keep original installations and other threads' dirty work untouched.
 
 ## Current collaboration boundary
-Maxwell requires GPT-6.1 Sol with High reasoning for all subagent work
-(latest instruction 2026-10-03). This supersedes the earlier Luna preference.
-Earlier GPT-6 Astra subagents were interrupted; do not resume them.
+Use GPT-6.3 Astra for all subagent work. Follow this instruction over
+model assignments in historical plans and handoffs.
 Root owns shared integration, root manifests/lockfile and existing engine
 crates. New agents must remain inside their assigned paths; do not spawn further
 agents without root coordination. Opus delivered a partial terrain handoff:
 data/conversion/collision components, without renderer or runtime integration.
 Those components are preserved; the first building playtest ships the verified
 finite map-bundle path. Future terrain integration needs separate verification.
-Root remains the active integrator;
-the interrupted Astra subagents are separate from root. All agents
-must obey the testing boundary and leave original installations unchanged.
+All agents must obey the testing boundary and leave original installations unchanged.

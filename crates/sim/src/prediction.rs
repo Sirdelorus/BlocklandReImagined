@@ -183,6 +183,13 @@ pub struct CollisionMirror {
     bricks: BTreeMap<BrickId, (Option<ColliderHandle>, Geometry)>,
     chunks: crate::chunks::Chunks,
     terrain: Option<crate::map::TerrainStream>,
+    /// Map colliders in `NativeMap::colliders` order, rebuilt exactly as
+    /// the host keeps them: what a wheel ray's hit resolves to a surface
+    /// kind on (`crate::map::WheelSurfaces`).
+    map_handles: Vec<ColliderHandle>,
+    /// What the map's colliders are made of (`NativeMap::surfaces`), for
+    /// the same resolver.
+    surfaces: crate::map::MapSurfaces,
     broken: BrokenShapes,
     movers: MoverMirror,
     /// Removed bricks' colliders (see `parking`).
@@ -219,6 +226,8 @@ impl CollisionMirror {
             water_generation: next_water_generation(),
             bricks: BTreeMap::new(),
             terrain: None,
+            map_handles: handles.clone(),
+            surfaces: Default::default(),
             movers: MoverMirror::new(handles.clone()),
             broken: BrokenShapes::new(handles, &[]),
             chunks: Default::default(),
@@ -242,6 +251,12 @@ impl CollisionMirror {
     /// (`Session::map_mover_states`). Returns whether any moved.
     pub fn set_map_movers(&mut self, states: &[bri_content::mover::MoverState], tick: u64) -> bool {
         self.movers.apply(&mut self.physics, states, tick)
+    }
+    /// What the map's colliders are made of (`NativeMap::surfaces`), for
+    /// wheel rays resolving a surface kind under a vehicle
+    /// (`crate::map::WheelSurfaces`).
+    pub fn set_map_surfaces(&mut self, surfaces: crate::map::MapSurfaces) {
+        self.surfaces = surfaces;
     }
     /// Incrementally mirror replicated brick collision. Returns whether any
     /// collider changed. Unknown definitions reject the update atomically.
@@ -522,6 +537,9 @@ pub struct DriveSpawn {
     pub seat: usize,
     /// The driver's steering prefs: strafe steering off, auto-return off.
     pub prefs: (bool, bool),
+    /// Its engine is switched off: the predicted moves take no throttle or
+    /// strafe from it, as the host's do not.
+    pub powered_off: bool,
 }
 /// The driven vehicle's copy in the collision mirror. Torque predicts the
 /// object a client controls by running its moves on the client
@@ -540,6 +558,8 @@ struct Drive {
     id: bri_vehicles::VehicleId,
     occupant: bri_vehicles::Occupant,
     prefs: (bool, bool),
+    /// Its engine is switched off (`setVehiclePowered`).
+    powered_off: bool,
     /// A player-type mount the rider controls (`Some(horse)`): its move maps
     /// to the mount's controls, not a driver's.
     actor: Option<bool>,
@@ -558,6 +578,11 @@ struct Drive {
     current: bri_vehicles::Transform,
     previous_centre: Vec3,
     current_centre: Vec3,
+    /// The steering wheel before and after the newest step: the wheel the
+    /// client draws turns with the prediction's own ticks, not in the
+    /// replicated poses' steps.
+    previous_steer: f32,
+    current_steer: f32,
 }
 impl Drive {
     fn step(
@@ -565,12 +590,37 @@ impl Drive {
         mirror: &mut CollisionMirror,
         input: &MoveInput,
         last: Option<&MoveInput>,
+        vehicles: &mut BTreeMap<u64, MirroredVehicle>,
+        now: Option<u64>,
     ) -> Result<Option<DriveCrossing>> {
+        // Carry each mirrored kart forward from its newest pose to the tick
+        // this step predicts: the pose is a round trip old, and a surface
+        // left where the kart then was meets the predicted kart early — the
+        // correction that follows is the lurch the player feels. A pose too
+        // old to trust (a lost burst of datagrams) stays where it is. The
+        // yields the host's own pushes have earned meanwhile carry it on.
+        if let Some(now) = now {
+            for kart in vehicles.values() {
+                let age = now
+                    .saturating_sub(kart.pose_tick)
+                    .min(MAX_EXTRAPOLATION_TICKS) as f32
+                    / TICKS_PER_SECOND;
+                kart.place(
+                    &mut mirror.physics,
+                    (
+                        kart.pose.0 + kart.velocity * age + kart.yielded,
+                        kart.pose.1,
+                    ),
+                );
+            }
+        }
         let from = self.world.centre(&mirror.physics, self.id);
         let last = last.map_or((input.yaw, input.pitch), |l| (l.yaw, l.pitch));
         let controls = match self.actor {
             Some(horse) => crate::session::actor_controls(input, false, horse),
-            None => crate::session::driver_controls(input, last, false, self.prefs),
+            None => {
+                crate::session::driver_controls(input, last, false, self.prefs, self.powered_off)
+            }
         };
         self.world
             .set_controls(self.occupant.owner, self.occupant.id, controls)?;
@@ -581,6 +631,14 @@ impl Drive {
                 &mirror.waters,
                 &mirror.chunks,
                 mirror.links.passages(),
+                // The same wheel-surface resolver the host uses, built
+                // from disjoint fields of the mirror: host and prediction
+                // weigh a tyre's grip by the same surface kind.
+                Some(&crate::map::WheelSurfaces {
+                    map_handles: &mirror.map_handles,
+                    map_surfaces: &mirror.surfaces,
+                    terrain: mirror.terrain.as_ref(),
+                }),
             )?
             .into_iter()
             .find_map(|(id, carry)| (id == self.id).then_some(carry));
@@ -588,9 +646,34 @@ impl Drive {
         mirror
             .physics
             .step_with_events(self.world.portal_contacts(), &());
+        // The solver holds a mirrored kart still, so the predicted kart
+        // running into one would stop dead or bounce back as off a wall —
+        // what `share_contacts` exists to undo on the host. Share the hit
+        // with each mirrored kart as the host shares one with a standing
+        // player, with the kart's own mass, before the impacts are judged.
+        // The kick the mirrored kart would take as a free body is not
+        // thrown away: the host's kart-vs-kart hits push both karts, and
+        // the surface carries the push on meanwhile, or a kart pushing
+        // another sticks to its old pose until the next pose arrives.
+        // The kart's own share stays with its pose, which is authoritative.
+        let dt = 1.0 / TICKS_PER_SECOND;
+        for kart in vehicles.values_mut() {
+            let kick = self
+                .world
+                .share_contacts(&mut mirror.physics, kart.collider, kart.mass);
+            if kick == Vec3::ZERO {
+                // No hit this tick: the guess at the kart's push decays,
+                // as its own drag would, rather than carrying it on forever.
+                kart.yield_velocity *= 0.5;
+            } else {
+                kart.yield_velocity += kick;
+            }
+            kart.yielded += kart.yield_velocity * dt;
+        }
         self.world.post_step(&mut mirror.physics)?;
         self.world.drain_intents();
         self.previous = self.current.clone();
+        self.previous_steer = self.current_steer;
         self.previous_centre = self.current_centre;
         // Through an opening of a linked brick, as the host carries it; the
         // step it was drawn from is carried too, so it never slides across.
@@ -641,7 +724,9 @@ impl Drive {
                 rotation: rotation.normalize().to_array(),
             };
         }
-        self.current = self.body(mirror)?;
+        let (transform, steer) = self.body(mirror)?;
+        self.current = transform;
+        self.current_steer = steer;
         self.current_centre = self
             .world
             .shown_centre(&mirror.physics, self.id)
@@ -659,11 +744,98 @@ impl Drive {
             DriveCrossing { carry, entry }
         }))
     }
-    fn body(&self, mirror: &CollisionMirror) -> Result<bri_vehicles::Transform> {
-        self.world
+    /// The predicted body's shown transform and its steering wheel.
+    fn body(&self, mirror: &CollisionMirror) -> Result<(bri_vehicles::Transform, f32)> {
+        let v = self
+            .world
             .vehicle_snapshot(&mirror.physics, self.id)
-            .map(|v| v.shown_transform())
-            .ok_or_else(|| anyhow::anyhow!("Predicted vehicle is gone"))
+            .ok_or_else(|| anyhow::anyhow!("Predicted vehicle is gone"))?;
+        Ok((v.shown_transform(), v.steering))
+    }
+}
+/// Prediction ticks per second: poses age in ticks, and their velocity
+/// carries a mirrored surface forward in seconds by this.
+const TICKS_PER_SECOND: f32 = 120.0;
+/// Ticks a mirrored kart's surface is carried past its newest pose: a pose
+/// older than this (a lost burst of datagrams) is too stale to say where
+/// the kart is, so the surface stays where the host last saw it.
+const MAX_EXTRAPOLATION_TICKS: u64 = 24;
+/// A remote vehicle mirrored into the collision world: a solid at its
+/// replicated pose. The host collides every live vehicle with every other,
+/// so a client's predicted body must too — without these copies the kart a
+/// client drives passes through the karts around it. Like the mirrored
+/// players, the body is kinematic and placed, never simulated: the host's
+/// poses are authoritative, and a second dynamic copy of a remote kart
+/// would only disagree with it.
+struct MirroredVehicle {
+    body: RigidBodyHandle,
+    collider: ColliderHandle,
+    /// The pose the body was placed at, and the spawn's scale its collider
+    /// was built from: a moved pose repositions the body, a changed scale
+    /// reshapes it.
+    pose: (Vec3, glam::Quat),
+    scale: f32,
+    /// The definition's mass: what a hit on this kart is shared with, as
+    /// [`VehiclesWorld::share_contacts`] shares one with a standing player.
+    mass: f32,
+    /// The host tick the newest pose was taken at, and the velocity it
+    /// carried: the pose reaches the client a round trip old, so
+    /// [`Drive::step`] carries the surface forward to the tick it predicts
+    /// with these, or a kart met at speed meets where the host's kart was,
+    /// not where it is.
+    pose_tick: u64,
+    velocity: Vec3,
+    /// The surface's own guess of the push the host's kart has earned since
+    /// that pose — the shares it has taken — carried on as a velocity and
+    /// the displacement it has moved: the host's kart-vs-kart hits push both
+    /// karts, and a surface that never gives way sticks the pushing kart to
+    /// its old pose until the next pose arrives. Each new pose resets them,
+    /// carrying the push the host actually gave. A hit's share feeds the
+    /// guessed velocity, which decays between hits as the kart's own drag
+    /// would — carried on unchanged, a stale guess would let the surface
+    /// run out of reach of the kart it pretends to be.
+    yielded: Vec3,
+    yield_velocity: Vec3,
+}
+impl MirroredVehicle {
+    fn attach(
+        physics: &mut PhysicsWorld,
+        d: &bri_vehicles::Definition,
+        id: u64,
+        scale: f32,
+        pose: (Vec3, glam::Quat),
+        pose_tick: u64,
+        velocity: Vec3,
+    ) -> Result<Self> {
+        // The hull the host's own collider carries, at the spawn's scale.
+        let (shape, offset) = bri_vehicles::body_shape(d, scale)?;
+        let (body, collider) = physics.insert(
+            RigidBodyBuilder::kinematic_position_based()
+                .pose(Pose::from_parts(pose.0, pose.1))
+                .can_sleep(false),
+            ColliderBuilder::new(shape)
+                .position(offset)
+                .friction(d.friction)
+                .restitution(d.restitution)
+                // Tagged as the host tags its vehicle colliders.
+                .user_data(crate::session::VEHICLE_TAG | u128::from(id)),
+        );
+        Ok(Self {
+            body,
+            collider,
+            pose,
+            scale,
+            mass: d.mass,
+            pose_tick,
+            velocity,
+            yielded: Vec3::ZERO,
+            yield_velocity: Vec3::ZERO,
+        })
+    }
+    /// Put the body at its new pose at once, waking it, as the mirror's
+    /// players are placed: queried, not stepped here.
+    fn place(&self, physics: &mut PhysicsWorld, pose: (Vec3, glam::Quat)) {
+        physics.bodies[self.body].set_position(Pose::from_parts(pose.0, pose.1), true);
     }
 }
 pub struct Predictor {
@@ -692,6 +864,13 @@ pub struct Predictor {
     /// How many [`Self::set_others`] calls refreshed the collision world
     /// because a body was added, removed or moved.
     others_refreshes: u64,
+    /// Remote vehicles mirrored as solids at their replicated poses, keyed
+    /// by vehicle id: the predicted body collides with the karts around it
+    /// as the host's does.
+    vehicles: BTreeMap<u64, MirroredVehicle>,
+    /// How many [`Self::set_vehicles`] calls refreshed the collision world
+    /// because a body was added, removed, moved or reshaped.
+    vehicles_refreshes: u64,
 }
 impl Predictor {
     /// Begin predicting from an authoritative state (normally the join pose).
@@ -718,6 +897,8 @@ impl Predictor {
             server_tick: None,
             others: BTreeMap::new(),
             others_refreshes: 0,
+            vehicles: BTreeMap::new(),
+            vehicles_refreshes: 0,
         })
     }
     pub fn passage_frame(&self, driving: bool) -> bri_content::passage::PassageFrame {
@@ -869,6 +1050,117 @@ impl Predictor {
     pub fn others_refreshes(&self) -> u64 {
         self.others_refreshes
     }
+    /// Mirror the vehicles this client does not drive: solids at their
+    /// replicated poses, so the predicted body collides with the karts
+    /// around it as the host's does. The host's poses are authoritative, so
+    /// the copies are kinematic and placed, like [`Self::set_others`]'
+    /// players; a simulated copy of a remote kart would only disagree with
+    /// the host's.
+    ///
+    /// Refreshed like [`set_others`]: the client calls this every frame, and
+    /// the collision world refreshes only when a body was added, removed,
+    /// moved or reshaped. A pose the mirror cannot take (not finite, or a
+    /// definition the pack does not have) is left out: the copy stops
+    /// colliding rather than failing prediction. The kart this client drives
+    /// is left alone — its simulated body is already in the mirror.
+    pub fn set_vehicles(
+        &mut self,
+        pack: &bri_vehicles::Pack,
+        infos: &BTreeMap<u64, crate::session::VehicleInfo>,
+        poses: &BTreeMap<u64, crate::session::VehiclePose>,
+    ) -> Result<()> {
+        let driven = self.drive.as_ref().map(|drive| drive.id.0);
+        let mut seen = BTreeSet::new();
+        let mut changed = false;
+        for (id, pose) in poses {
+            if Some(*id) == driven {
+                continue;
+            }
+            let Some(info) = infos.get(id) else {
+                continue;
+            };
+            let Some(definition) = pack.definitions.iter().find(|d| d.id == info.definition) else {
+                continue;
+            };
+            let at = (
+                Vec3::from(pose.position),
+                glam::Quat::from_array(pose.rotation),
+            );
+            if !at.0.is_finite() || !at.1.is_finite() {
+                continue;
+            }
+            if !seen.insert(*id) {
+                continue;
+            }
+            // First sight, or a pose, scale or carried velocity the copy
+            // does not hold: the tick and velocity are what carries the
+            // surface forward between poses, so they must be the newest's.
+            let at_pose = self.vehicles.get(id).is_some_and(|mirror| {
+                mirror.pose == at
+                    && mirror.scale == info.scale
+                    && mirror.pose_tick == pose.tick
+                    && mirror.velocity == Vec3::from(pose.velocity)
+            });
+            if at_pose {
+                continue;
+            }
+            if self
+                .vehicles
+                .get(id)
+                .is_some_and(|mirror| mirror.scale == info.scale)
+            {
+                // The same hull at a new pose: reposition the copy. The
+                // next predicted step carries it forward from here, and the
+                // pose carries the push the surface had been guessing.
+                let mirror = self.vehicles.get_mut(id).expect("held above");
+                mirror.place(&mut self.world.physics, at);
+                mirror.pose = at;
+                mirror.pose_tick = pose.tick;
+                mirror.velocity = Vec3::from(pose.velocity);
+                mirror.yielded = Vec3::ZERO;
+                mirror.yield_velocity = Vec3::ZERO;
+            } else {
+                // First sight, or a new scale: a fresh body with the new hull.
+                if let Some(old) = self.vehicles.remove(id) {
+                    self.world.physics.remove_body(old.body);
+                }
+                let mirror = MirroredVehicle::attach(
+                    &mut self.world.physics,
+                    definition,
+                    *id,
+                    info.scale,
+                    at,
+                    pose.tick,
+                    Vec3::from(pose.velocity),
+                )?;
+                self.vehicles.insert(*id, mirror);
+            }
+            changed = true;
+        }
+        // Vehicles the host no longer sends stop colliding.
+        let gone: Vec<_> = self
+            .vehicles
+            .keys()
+            .filter(|id| !seen.contains(*id))
+            .copied()
+            .collect();
+        for id in gone {
+            if let Some(mirror) = self.vehicles.remove(&id) {
+                self.world.physics.remove_body(mirror.body);
+                changed = true;
+            }
+        }
+        if changed {
+            self.vehicles_refreshes += 1;
+            bri_physics::detect_collisions(&mut self.world.physics);
+        }
+        Ok(())
+    }
+    /// How many [`Self::set_vehicles`] calls so far refreshed the collision
+    /// world (a work count for tests and the frame trace).
+    pub fn vehicles_refreshes(&self) -> u64 {
+        self.vehicles_refreshes
+    }
     /// Advance one fixed tick. Returns the input's sequence number, which the
     /// caller sends on the movement channel, and the local motion events.
     pub fn step(&mut self, input: MoveInput) -> Result<(u64, MotionEvents)> {
@@ -921,7 +1213,19 @@ impl Predictor {
             }
             drive.pending.push_back((sequence, input));
             self.world.stream_terrain();
-            match drive.step(&mut self.world, &input, last.as_ref()) {
+            // The host tick this input predicts: the newest authoritative
+            // pose is at `restored_tick` with `acknowledged` inputs in it,
+            // and one tick has passed per input recorded since.
+            let now = drive
+                .restored_tick
+                .map(|tick| tick + sequence.saturating_sub(drive.acknowledged));
+            match drive.step(
+                &mut self.world,
+                &input,
+                last.as_ref(),
+                &mut self.vehicles,
+                now,
+            ) {
                 Ok(Some(crossing)) => {
                     self.drive_passed = Some(match self.drive_passed {
                         Some(old) => DriveCrossing {
@@ -1010,11 +1314,20 @@ impl Predictor {
         let centre = world
             .shown_centre(&self.world.physics, id)
             .ok_or_else(|| anyhow::anyhow!("Predicted vehicle is gone"))?;
+        let steer = world
+            .vehicle_snapshot(&self.world.physics, id)
+            .map_or(0., |v| v.steering);
+        // The mirrored copy of this kart, if one stood in the mirror while
+        // the client was on foot, makes way for the simulated body.
+        if let Some(mirror) = self.vehicles.remove(&id.0) {
+            self.world.physics.remove_body(mirror.body);
+        }
         self.drive = Some(Drive {
             world,
             id,
             occupant,
             prefs: setup.prefs,
+            powered_off: setup.powered_off,
             actor,
             pending: VecDeque::new(),
             base: None,
@@ -1027,6 +1340,8 @@ impl Predictor {
             current: motion.transform,
             previous_centre: centre,
             current_centre: centre,
+            previous_steer: steer,
+            current_steer: steer,
         });
         Ok(())
     }
@@ -1051,6 +1366,12 @@ impl Predictor {
     pub fn set_drive_prefs(&mut self, prefs: (bool, bool)) {
         if let Some(drive) = &mut self.drive {
             drive.prefs = prefs;
+        }
+    }
+    /// The driven vehicle's engine was switched off or on.
+    pub fn set_drive_power(&mut self, powered_off: bool) {
+        if let Some(drive) = &mut self.drive {
+            drive.powered_off = powered_off;
         }
     }
     /// Correct the driven vehicle from the host's pose at `tick`, which
@@ -1111,10 +1432,25 @@ impl Predictor {
                 .shown_centre(&self.world.physics, drive.id)
                 .ok_or_else(|| anyhow::anyhow!("Predicted vehicle is gone"))?;
             drive.previous_centre = drive.current_centre;
-            let inputs: Vec<MoveInput> = drive.pending.iter().map(|(_, i)| *i).collect();
+            let steer = drive
+                .world
+                .vehicle_snapshot(&self.world.physics, drive.id)
+                .map_or(0., |v| v.steering);
+            drive.current_steer = steer;
+            drive.previous_steer = steer;
+            let inputs: Vec<(u64, MoveInput)> = drive.pending.iter().copied().collect();
             let mut last = drive.base;
-            for input in &inputs {
-                drive.step(&mut self.world, input, last.as_ref())?;
+            for (sequence, input) in &inputs {
+                // The host tick this input predicts, as above: the pose at
+                // `tick` carries `driver_input` in it.
+                let now = tick.checked_add(sequence.saturating_sub(driver_input));
+                drive.step(
+                    &mut self.world,
+                    input,
+                    last.as_ref(),
+                    &mut self.vehicles,
+                    now,
+                )?;
                 last = Some(*input);
             }
             Ok(())
@@ -1130,6 +1466,14 @@ impl Predictor {
         self.drive
             .as_ref()
             .map(|d| (d.id.0, &d.previous, &d.current))
+    }
+    /// The driven vehicle's steering wheel before and after its newest
+    /// predicted step: the wheel the client draws turns with the
+    /// prediction's own ticks, not in the replicated poses' steps.
+    pub fn driven_steer(&self) -> Option<(f32, f32)> {
+        self.drive
+            .as_ref()
+            .map(|d| (d.previous_steer, d.current_steer))
     }
     /// Travel middles at the two shown poses; rendering interpolates these
     /// to decide when the mounted view has reached a pending crossing.

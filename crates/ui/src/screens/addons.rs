@@ -379,6 +379,12 @@ impl AddOns {
             return;
         }
         if row.locked {
+            // A game-mode lock is silent: the greyed row simply cannot be
+            // turned off, and a pop-up on every click only gets in the way.
+            // Base-game rows keep their explanation.
+            if !row.lock_note.is_empty() {
+                return;
+            }
             core.message_ok(
                 "Add-Ons",
                 &format!("{} is part of the base game and stays on.", row.name),
@@ -436,7 +442,11 @@ pub fn details(r: &AddOnRow) -> String {
         subtitle.push(format!("Version {}", r.version));
     }
     if r.locked {
-        subtitle.push("Part of the base game".to_string());
+        subtitle.push(if r.lock_note.is_empty() {
+            "Part of the base game".to_string()
+        } else {
+            format!("Required by the {} game mode", r.lock_note)
+        });
     }
     if r.importable && r.ported {
         subtitle.push("Ported Add-On, not installed".to_string());

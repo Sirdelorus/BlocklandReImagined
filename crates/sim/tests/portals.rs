@@ -534,10 +534,10 @@ mod vehicles {
     use bri_vehicles::{OwnerId, Pack, Spawn, Transform, VehicleId, VehiclesWorld};
     use std::collections::BTreeMap;
 
-    const BALL: &str = "steel-ball-kit:vehicle/steelball";
+    const BALL: &str = "steel-ball:vehicle/steelball";
     const PLANE: &str = "test_plane:vehicle/standinplane";
-    const JEEP: &str = "steel-ball-kit:vehicle/jeepbox";
-    const TANK: &str = "steel-ball-kit:vehicle/tankbox";
+    const JEEP: &str = "steel-ball:vehicle/jeepbox";
+    const TANK: &str = "steel-ball:vehicle/tankbox";
 
     /// The Steel Ball as its Add-On ships it, and boxes built from it the
     /// size of the stock Jeep's hull (3.21 wide, 2.63 tall, 5.36 long) and
@@ -546,7 +546,7 @@ mod vehicles {
     fn pack() -> Pack {
         let path = concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../packages/showcase/steel-ball-kit/assets/vehicles.json"
+            "/../../packages/showcase/steel-ball/content/assets/vehicles.json"
         );
         let mut pack: serde_json::Value =
             serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();

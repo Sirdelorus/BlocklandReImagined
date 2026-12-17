@@ -26,7 +26,9 @@ use rapier3d::prelude::*;
 use serde_json::json;
 use std::path::Path;
 
-const PONG: &str = "8a3130ab3cd542e8cac5dbabdee87e80f6eec7f7ba041d995610aee47156d50c.world.json";
+mod common;
+
+const PONG: &str = "Demo Pong.world.json";
 const DIGITS: &str = "print/print_letters_default/";
 /// The paddle columns' court-facing faces.
 const FACE_A: f32 = 134.5;
@@ -68,10 +70,10 @@ impl Host {
         let effects = serde_json::from_value(json(
             &bri_package::testing::pack_dir(&content, "effects").join("effects.json"),
         )?)?;
-        let materials = serde_json::from_value(json(
-            &bri_package::testing::pack_dir(&content, "brick_materials")
-                .join("brick-materials.json"),
-        )?)?;
+        // The merged materials: the base bundle with every Add-On's print
+        // packs after it (the C4 move, 2026-12-15, took the stock prints
+        // out of the base `brick-materials.json`).
+        let materials = common::merged_materials();
         let weapons = bri_weapons::Pack::from_json(&std::fs::read(
             bri_package::testing::pack_dir(&content, "weapons").join("weapons.json"),
         )?)?;

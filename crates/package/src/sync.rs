@@ -121,7 +121,13 @@ impl Listing {
                 let path = entry.path();
                 ensure!(!kind.is_symlink(), "Packages may not contain links");
                 if kind.is_dir() {
-                    pending.push(path);
+                    if !entry
+                        .file_name()
+                        .to_str()
+                        .is_some_and(crate::environment::is_stream_dir)
+                    {
+                        pending.push(path);
+                    }
                     continue;
                 }
                 if entry
@@ -253,6 +259,86 @@ impl Listing {
         );
         Ok(())
     }
+}
+
+/// The files a server streams on demand from one package directory: every
+/// file under a directory named
+/// [`stream`](crate::environment::STREAM_DIR), which the package's identity
+/// and listing leave out. Paths are relative to `dir` with forward slashes,
+/// sorted; a file that is code, over budget or otherwise unsafe to serve is
+/// skipped and named in the problems instead.
+pub fn stream_files(dir: &Path) -> Result<(Vec<FileEntry>, Vec<String>), String> {
+    let mut found = Vec::new();
+    // Each pending directory with whether it (or an ancestor) is under a
+    // directory named `stream`: only the files beneath those are streamed.
+    let mut pending = vec![(dir.to_path_buf(), false)];
+    while let Some((current, inside)) = pending.pop() {
+        for entry in fs::read_dir(&current).map_err(|e| e.to_string())? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let kind = entry.file_type().map_err(|e| e.to_string())?;
+            let path = entry.path();
+            if kind.is_symlink() {
+                return Err(format!(
+                    "streamed packages may not contain links: {}",
+                    path.display()
+                ));
+            }
+            if kind.is_dir() {
+                let inside = inside
+                    || entry
+                        .file_name()
+                        .to_str()
+                        .is_some_and(crate::environment::is_stream_dir);
+                pending.push((path, inside));
+            } else if inside
+                && !entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(crate::environment::is_os_litter)
+            {
+                found.push(path);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    let mut problems = Vec::new();
+    let mut total = 0_u64;
+    for path in found {
+        let relative = match path
+            .strip_prefix(dir)
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+        {
+            Ok(relative) => relative,
+            Err(_) => continue,
+        };
+        if let Some(problem) = path_problem(&relative) {
+            problems.push(format!("{relative}: {problem}"));
+            continue;
+        }
+        match hash_file(&path) {
+            Ok((sha256, size)) => {
+                if size > MAX_FILE_BYTES {
+                    problems.push(format!("{relative}: file exceeds {MAX_FILE_BYTES} bytes"));
+                    continue;
+                }
+                total += size;
+                if total > MAX_PACKAGE_BYTES || files.len() >= MAX_PACKAGE_FILES {
+                    problems.push(format!(
+                        "{relative}: streamed files exceed the package budget"
+                    ));
+                    continue;
+                }
+                files.push(FileEntry {
+                    path: relative,
+                    size,
+                    sha256,
+                });
+            }
+            Err(error) => problems.push(format!("{relative}: could not be read ({error})")),
+        }
+    }
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok((files, problems))
 }
 
 /// A client's download cache (see the module docs).
@@ -867,6 +953,89 @@ mod tests {
         file_and_dir.files.push(entry("b.json/inner.json"));
         assert!(file_and_dir.validate(&package).is_err());
         good.validate(&package).unwrap();
+        let _ = fs::remove_dir_all(server);
+    }
+
+    #[test]
+    fn streamed_files_leave_the_identity_and_the_listing_alone() {
+        let server = tempdir("server-stream");
+        let plain = package_in(
+            &server,
+            &[
+                ("package.json", b"{}"),
+                ("models/creeper.glb", b"mesh"),
+                ("assets/sounds/hiss.wav", b"hiss"),
+            ],
+        );
+        // Streaming a file changes neither the package's hash nor its size:
+        // the files under `stream` are not part of the package's identity.
+        fs::create_dir_all(server.join("assets/stream/music")).unwrap();
+        fs::write(server.join("assets/stream/music/race.ogg"), b"race music").unwrap();
+        fs::create_dir_all(server.join("assets/stream/deep")).unwrap();
+        fs::write(server.join("assets/stream/deep/more.ogg"), b"more").unwrap();
+        let (hash, size) = hash_dir(&server).unwrap();
+        assert_eq!(hash, plain.hash, "streamed files join no identity");
+        assert_eq!(size, plain.size, "streamed files join no size");
+
+        // The listing a joiner fetches holds every shipped file, none streamed.
+        let listing = Listing::of(&server, &plain).unwrap();
+        let paths: Vec<&str> = listing.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            [
+                "assets/sounds/hiss.wav",
+                "models/creeper.glb",
+                "package.json"
+            ]
+        );
+
+        // What the server streams on demand is exactly the streamed files.
+        let (streamed, problems) = stream_files(&server).unwrap();
+        assert_eq!(problems, Vec::<String>::new());
+        let streamed: Vec<&str> = streamed.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(
+            streamed,
+            [
+                "assets/stream/deep/more.ogg",
+                "assets/stream/music/race.ogg"
+            ]
+        );
+
+        // A join installs the package minus the streamed files, and the
+        // result still seals and re-hashes to the package it claims to be.
+        let cache_root = tempdir("cache-stream");
+        let cache = Cache::open(&cache_root).unwrap();
+        fetch_all(&cache, &server, &listing);
+        let installed = cache.install(&listing).unwrap();
+        assert!(
+            !installed.join("assets/stream").exists(),
+            "nothing streamed is installed"
+        );
+        assert_eq!(hash_dir(&installed).unwrap().0, plain.hash);
+        assert_eq!(cache.installed(&plain), Some(installed));
+        let _ = fs::remove_dir_all(server);
+        let _ = fs::remove_dir_all(cache_root);
+    }
+
+    #[test]
+    fn streamed_files_that_could_not_be_sent_are_named() {
+        let server = tempdir("server-stream-bad");
+        package_in(
+            &server,
+            &[
+                ("package.json", b"{}"),
+                ("assets/stream/tool.exe", b"code"),
+                ("assets/stream/race.ogg", b"music"),
+            ],
+        );
+        let (streamed, problems) = stream_files(&server).unwrap();
+        let streamed: Vec<&str> = streamed.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(
+            streamed,
+            ["assets/stream/race.ogg"],
+            "only the sound is served"
+        );
+        assert_eq!(problems.len(), 1, "the code file is refused: {problems:?}");
         let _ = fs::remove_dir_all(server);
     }
 

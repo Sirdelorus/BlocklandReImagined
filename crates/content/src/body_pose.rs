@@ -44,7 +44,9 @@ pub struct LayerPlanInput<'rig, 'input> {
     pub seat_overlays: &'input [SeatOverlay<'input>],
     /// Normalized phase from the caller's existing pitch/limit mapping.
     pub look_phase: f32,
-    pub head_yaw: f32,
+    /// Normalized phase of the head's side turn from the caller's look
+    /// mapping, eased across the clip's flip by the caller.
+    pub head_side_phase: f32,
     /// The body is crouched: its `look_crouch` clip, if it has one, replaces `look`.
     pub crouched: bool,
     /// The body is prone: its `look_prone` clip, if it has one, replaces `look_crouch`.
@@ -176,7 +178,7 @@ pub fn plan_body_layers<'rig>(
     if let Some(clip) = role(Role::HeadSide) {
         overlays.push(Layer {
             animation: clip,
-            time: (0.5 + input.head_yaw / std::f32::consts::PI).clamped(0., 1.) * clip.duration,
+            time: input.head_side_phase.clamped(0., 1.) * clip.duration,
             weight: 1.,
         });
     }
@@ -1038,7 +1040,7 @@ mod tests {
             seat_aim: None,
             seat_overlays: &[],
             look_phase: 0.25,
-            head_yaw: 0.,
+            head_side_phase: 0.5,
             crouched: false,
             prone: false,
         }

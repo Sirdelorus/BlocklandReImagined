@@ -113,7 +113,7 @@ fn session(interact: f32) -> Session {
         pack.definitions.push(d);
     }
     let mut kinds = BotPack::from_json(include_bytes!(
-        "../../../packages/blockhead_bot/assets/bots.json"
+        "../../../packages/bot_blockhead/assets/bots.json"
     ))
     .unwrap()
     .bots;
@@ -770,7 +770,7 @@ fn a_human_occupant_wins_over_intentions_and_hostile_bots_do_not_join_their_crew
 fn a_bot_that_bites_wears_down_the_hull_its_seated_enemy_sits_out_of_reach_in() {
     let mut s = session(0.0);
     let mut kinds = BotPack::from_json(include_bytes!(
-        "../../../packages/blockhead_bot/assets/bots.json"
+        "../../../packages/bot_blockhead/assets/bots.json"
     ))
     .unwrap()
     .bots;

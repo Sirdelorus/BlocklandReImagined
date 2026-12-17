@@ -108,6 +108,7 @@ pub(crate) mod salt {
     pub(crate) const SWEEP: u64 = 23;
     /// Reconsidering a retained visible combat target.
     pub(crate) const TARGET_REVIEW: u64 = 24;
+    pub(crate) const DRIVING: u64 = 25;
 }
 
 #[cfg(test)]

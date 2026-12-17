@@ -17,6 +17,51 @@ impl Session {
             );
         }
     }
+
+    /// V21's `Player::ActivateStuff` bot arm: a Use click that reaches a hole
+    /// bot within range, while the player looks at it, fires its brick's
+    /// `onBotActivated` rows (the bot gestures, turns to you, chats).
+    pub(in crate::session) fn activate_hole_bots(
+        &mut self,
+        owner: OwnerId,
+        eye: Vec3,
+        direction: Vec3,
+        reach: f32,
+    ) {
+        let dir = direction.normalize_or_zero();
+        if dir == Vec3::ZERO {
+            return;
+        }
+        // Gather the bots a Use click reaches first, so the firing below does
+        // not borrow `self` while it still walks the map.
+        let mut reached = Vec::new();
+        for (brick, bot) in &self.bots.by_brick {
+            let Some(peer) = self.peers.get(bot) else {
+                continue;
+            };
+            if !peer.combat.alive {
+                continue;
+            }
+            let to_bot = Vec3::from(peer.player.state().feet) - eye;
+            let dist = to_bot.length();
+            // In reach and in front of where the player looks (the Use ray).
+            if dist <= 0.0 || dist > reach || dir.dot(to_bot / dist) < 0.5 {
+                continue;
+            }
+            reached.push((*brick, *bot));
+        }
+        for (brick, bot) in reached {
+            self.fire_package_input(
+                brick,
+                "onBotActivated",
+                Some(owner),
+                super::super::events::InputExtra {
+                    bot: Some(self.player_entity(bot)),
+                    ..Default::default()
+                },
+            );
+        }
+    }
     pub(in crate::session) fn control_brick_bot(
         &mut self,
         brick: BrickId,

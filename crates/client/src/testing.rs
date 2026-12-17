@@ -140,6 +140,7 @@ pub mod tutorial {
     /// Write the index, the target shapes and their textures into `dir`.
     pub fn write_targets(dir: &Path) -> Result<PackIndex> {
         let mut textures = BTreeMap::new();
+        let mut texture_sha256 = BTreeMap::new();
         let mut texture = |name: &str, rgb: [u8; 3]| -> Result<()> {
             let bytes = png(4, 4, |x, y| {
                 let ring = (x + y) % 2 == 0;
@@ -150,9 +151,9 @@ pub mod tutorial {
                     255,
                 ]
             })?;
-            let file = format!("{}.png", sha256(&bytes));
-            write_file(dir, &file, &bytes)?;
-            textures.insert(name.to_string(), file);
+            write_file(dir, name, &bytes)?;
+            texture_sha256.insert(name.to_string(), sha256(&bytes));
+            textures.insert(name.to_string(), name.to_string());
             Ok(())
         };
         texture("post.png", [90, 70, 50])?;
@@ -204,6 +205,7 @@ pub mod tutorial {
             targets_end_ms: 60_000,
             shapes,
             textures,
+            texture_sha256,
         };
         index.validate()?;
         write_file(dir, PACK_INDEX, &serde_json::to_vec_pretty(&index)?)?;
@@ -533,6 +535,7 @@ pub mod audio {
         let clip = ClipEntry {
             id: CLIP.into(),
             file: file.into(),
+            addon_dir: None,
             sha256,
             bytes: bytes.len() as u64,
             format: ClipFormat::Wav,
@@ -675,3 +678,29 @@ macro_rules! synthetic_and_content {
 }
 #[cfg(test)]
 pub(crate) use synthetic_and_content;
+
+/// The vehicles a content root provides, as [`vehicle_parts`] returns
+/// them: the base pack's directory when a package fills the `vehicles`
+/// role — `None` since the 2026-12-15 removal of the hollowed base stub,
+/// the vehicles living in Add-On folders — and every Add-On directory
+/// holding `assets/vehicles.json`, in `packages.json` order.
+type VehicleParts = (
+    Option<std::path::PathBuf>,
+    Vec<(String, std::path::PathBuf)>,
+);
+
+/// The vehicles a content root provides, as `ContentPaths::resolve`
+/// collects them: the base pack's directory when a package fills the
+/// `vehicles` role — `None` since the 2026-12-15 removal of the hollowed
+/// base stub, the vehicles living in Add-On folders — and every Add-On
+/// directory holding `assets/vehicles.json`, in `packages.json` order.
+pub fn vehicle_parts(root: &std::path::Path) -> anyhow::Result<VehicleParts> {
+    let packages = bri_package::packages::PackageSet::load_root(root)?;
+    let base = packages
+        .role("vehicles")
+        .ok()
+        .map(|package| bri_package::packages::package_dir(root, package))
+        .transpose()?;
+    let extras = bri_net::content_identity::kind_providers(root, &packages, "vehicles.json")?;
+    Ok((base, extras))
+}

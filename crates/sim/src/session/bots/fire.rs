@@ -570,14 +570,14 @@ impl Session {
         if !worn || other.is_none() || other == Some(kind.side.clone()) {
             return Ok(false);
         }
+        if !self.abort_bot_hand_charge(target)? {
+            self.release_trigger(target)?;
+        }
         let brain = self.bots.brains.get_mut(&target).unwrap();
         let born = std::mem::replace(&mut brain.kind, kind.clone());
         brain.born.get_or_insert(born);
-        brain.objective_threat = None;
-        brain.posed = false;
-        brain.target = None;
-        brain.memory = None;
-        brain.evidence_search.clear();
+        self.bots.invalidate_relations();
+        self.reset_bot_life(target);
         self.embody_bot(target, &kind)?;
         let max = self.max_health(target);
         self.peers.get_mut(&target).unwrap().combat.health = max;

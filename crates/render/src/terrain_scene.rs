@@ -118,6 +118,25 @@ impl TerrainScene {
     fn tile_size(&self) -> f32 {
         self.tile_cells as f32 * self.field.spacing
     }
+    /// The whole field's world extent: every square of the primary block at
+    /// the field's own heights. The far map fit anchors its box to this
+    /// instead of the eye-following tile selection, so the box - and the
+    /// square its coverage fades at - holds still wherever the eye is.
+    /// `None` for a repeating field, whose copies continue forever and have
+    /// no finite extent.
+    pub fn field_extent(&self) -> Option<(Vec3, Vec3)> {
+        if self.field.repeat {
+            return None;
+        }
+        let span = self.period();
+        let (lo, hi) = self.field.height_range();
+        let origin = self.field.origin;
+        let extent = (
+            Vec3::new(origin.x, lo, origin.z - span),
+            Vec3::new(origin.x + span, hi, origin.z),
+        );
+        (extent.0.is_finite() && extent.1.is_finite()).then_some(extent)
+    }
     /// Instances per variant needed for any camera within `radius`.
     fn capacity(&self, radius: f32) -> usize {
         let copies = (2.0 * (radius + self.tile_size()) / self.period()).ceil() as usize + 1;
@@ -322,6 +341,12 @@ impl GpuTerrain {
             .iter()
             .map(|(scene, instances)| (scene, instances))
     }
+    /// The field's whole-world extent for the far map fit's box (see
+    /// [`TerrainScene::field_extent`]): `None` when the field repeats, and
+    /// the fit falls back to snapping the eye-following selection's extent.
+    pub fn shadow_extent(&self) -> Option<(Vec3, Vec3)> {
+        self.scene.field_extent()
+    }
     pub fn omissions(&self) -> &[String] {
         &self.scene.data.omissions
     }
@@ -386,6 +411,8 @@ mod tests {
                 ignore_texture_alpha: false,
                 untinted: false,
                 emissive_overlay: false,
+                headlamp_lens: false,
+                taillamp_lens: false,
                 baked_lightmap: None,
                 baked_exact: false,
                 tint_mask: false,
@@ -471,6 +498,24 @@ mod tests {
         let visible = s.visible(inside, 2000.0);
         assert_eq!(visible.iter().map(Vec::len).sum::<usize>(), 4);
         assert!(visible.iter().flatten().all(|t| *t == Mat4::IDENTITY));
+    }
+
+    // The far fit anchors its box to the field's whole extent, not the
+    // eye-following selection: the extent holds every tile the selection can
+    // place (only the primary block, for a finite field - whose tiles stand
+    // at identity, pinned by
+    // `non_repeating_terrain_draws_only_the_primary_block`) and stays put.
+    #[test]
+    fn the_field_extent_covers_the_whole_primary_block() {
+        // side 128 at spacing 8 from origin (-512, 0, 512): X spans
+        // 1024 forward, Z 1024 back, heights 0 to 6 (the samples' range).
+        let s = scene(false, vec![]);
+        assert_eq!(
+            s.field_extent(),
+            Some((Vec3::new(-512.0, 0.0, -512.0), Vec3::new(512.0, 6.0, 512.0)))
+        );
+        // A repeating field has no finite extent.
+        assert_eq!(scene(true, vec![]).field_extent(), None);
     }
 
     #[test]

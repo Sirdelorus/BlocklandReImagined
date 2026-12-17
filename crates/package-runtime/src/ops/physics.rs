@@ -8,6 +8,11 @@ pub struct Push {
     pub target: ObjectRef,
     pub velocity: [f32; 3],
     pub by: Option<u64>,
+    /// This push is a movement-accepted hop (V21's `hJump`): an upward
+    /// impulse that plays the body's jump animation like a real jump press,
+    /// not only a physics shove. The motor clears it on landing.
+    #[serde(default)]
+    pub jump: bool,
 }
 impl ScriptOp for Push {
     const CAPABILITY: &str = "physics";
@@ -282,6 +287,56 @@ impl ScriptOp for RemoveVehicle {
     const NAME: &str = "remove_vehicle";
     fn bounded(&self) -> bool {
         true
+    }
+}
+/// Switch a vehicle's engine off or on (`setVehiclePowered`): while it is
+/// off its drivers cannot accelerate or reverse it; the brake and all
+/// steering (keys or mouse) still work. V21's SpeedKart bays powered their
+/// karts at the gate open.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SetVehiclePower {
+    pub vehicle: u64,
+    pub on: bool,
+}
+impl ScriptOp for SetVehiclePower {
+    const CAPABILITY: &str = "physics";
+    const NAME: &str = "set_vehicle_power";
+    fn bounded(&self) -> bool {
+        true
+    }
+}
+/// Spin a vehicle directly (`%vehicle.setAngularVelocity`), in radians per
+/// second about each world axis: how V20/V21's `/flip` rights an overturned
+/// kart. Actor mounts keep their heading and ignore it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SetAngularVelocity {
+    pub vehicle: u64,
+    pub velocity: [f32; 3],
+}
+impl ScriptOp for SetAngularVelocity {
+    const CAPABILITY: &str = "physics";
+    const NAME: &str = "set_angular_velocity";
+    fn bounded(&self) -> bool {
+        let SetAngularVelocity { velocity, .. } = self;
+        finite(velocity) && glam_length(velocity) <= 50.0
+    }
+}
+/// Play a sound profile from a vehicle's body, or clear its stereo (V21's
+/// Script_VehicleStereo: the driver picks a track and it plays until stopped
+/// or wrecked). `track` none stops it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SetVehicleStereo {
+    pub vehicle: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track: Option<String>,
+}
+impl ScriptOp for SetVehicleStereo {
+    const CAPABILITY: &str = "physics";
+    const NAME: &str = "set_vehicle_stereo";
+    fn bounded(&self) -> bool {
+        self.track
+            .as_deref()
+            .is_none_or(|t| !t.is_empty() && t.len() <= 96)
     }
 }
 

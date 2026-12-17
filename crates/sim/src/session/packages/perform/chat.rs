@@ -143,6 +143,38 @@ impl Perform for ops::Ask {
         Ok(())
     }
 }
+impl Perform for ops::MusicMenu {
+    fn perform(self, session: &mut Session, cx: OpCall<'_>) -> Result<()> {
+        let OpCall { package, .. } = cx;
+        let ops::MusicMenu {
+            player,
+            title,
+            command,
+        } = self;
+        session.take_cue(package)?;
+        ensure!(session.peers.contains_key(&player), "No such player");
+        let declared = session
+            .packages
+            .as_ref()
+            .and_then(|host| host.catalog.packages.get(package))
+            .and_then(|p| p.behaviour.as_ref())
+            .and_then(|b| b.commands.iter().find(|c| c.name == command))
+            .is_some_and(|c| !c.tool_only);
+        ensure!(
+            declared,
+            "music_menu's command `{command}` must be one of the package's own that players may send"
+        );
+        session.notify(
+            player,
+            Notice::MusicMenu {
+                title,
+                package: package.into(),
+                command,
+            },
+        );
+        Ok(())
+    }
+}
 impl Perform for ops::PlantError {
     fn perform(self, session: &mut Session, cx: OpCall<'_>) -> Result<()> {
         let OpCall { package, .. } = cx;

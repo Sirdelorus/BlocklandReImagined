@@ -33,6 +33,7 @@ struct ClipSpec {
     rate: u32,
     channels: u16,
     seconds: f32,
+    freq: f32,
     stream: bool,
 }
 
@@ -98,6 +99,7 @@ pub fn synthetic() -> (PackManifest, HashMap<String, Vec<u8>>) {
             rate: 22_050,
             channels: 1,
             seconds: 0.25,
+            freq: 440.0,
             stream: false,
         },
         ClipSpec {
@@ -105,6 +107,17 @@ pub fn synthetic() -> (PackManifest, HashMap<String, Vec<u8>>) {
             rate: 44_100,
             channels: 1,
             seconds: 1.0,
+            freq: 440.0,
+            stream: false,
+        },
+        // An octave above `tone`: tests that compare channel energies use it
+        // so the two families sum in quadrature instead of interfering.
+        ClipSpec {
+            id: "tone_hi",
+            rate: 44_100,
+            channels: 1,
+            seconds: 1.0,
+            freq: 880.0,
             stream: false,
         },
         ClipSpec {
@@ -112,6 +125,7 @@ pub fn synthetic() -> (PackManifest, HashMap<String, Vec<u8>>) {
             rate: 44_100,
             channels: 2,
             seconds: 0.5,
+            freq: 440.0,
             stream: false,
         },
         ClipSpec {
@@ -119,18 +133,20 @@ pub fn synthetic() -> (PackManifest, HashMap<String, Vec<u8>>) {
             rate: 22_050,
             channels: 1,
             seconds: 0.7,
+            freq: 440.0,
             stream: true,
         },
     ];
     let mut files = HashMap::new();
     let mut clips = Vec::new();
     for s in &specs {
-        let pcm = sine(s.rate, s.channels, s.seconds, 440.0, 0.5);
+        let pcm = sine(s.rate, s.channels, s.seconds, s.freq, 0.5);
         let bytes = encode_pcm16(s.rate, s.channels, &pcm);
         let file = format!("blobs/{}.wav", s.id);
         clips.push(ClipEntry {
             id: format!("test/clip/{}", s.id),
             file: file.clone(),
+            addon_dir: None,
             sha256: hex(&Sha256::digest(&bytes)),
             bytes: bytes.len() as u64,
             format: ClipFormat::Wav,
@@ -217,6 +233,19 @@ pub fn synthetic() -> (PackManifest, HashMap<String, Vec<u8>>) {
             1,
             Bus::Interface,
         ),
+        // A music-bus looper authored quieter than the world sounds: the
+        // priority tests need music that ranks *below* louder loops and
+        // booms, the inversion playtests kept reporting.
+        sound(
+            "test/music/quiet",
+            "QuietMusicData",
+            Some("test/clip/tone_hi"),
+            0.6,
+            true,
+            Some((10.0, 30.0)),
+            2,
+            Bus::Music,
+        ),
     ];
     let mut sounds = sounds;
     sounds[5].ui_name = Some("Test".into());
@@ -232,8 +261,8 @@ pub fn synthetic() -> (PackManifest, HashMap<String, Vec<u8>>) {
         source: SourceSummary {
             reference_label: "synthetic".into(),
             executable_sha256: None,
-            audio_files_found: 4,
-            wav_files_found: 4,
+            audio_files_found: 5,
+            wav_files_found: 5,
             ogg_files_found: 0,
             scripts_scanned: 0,
         },

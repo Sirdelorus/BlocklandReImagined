@@ -19,6 +19,7 @@ fn catalog() -> Catalog {
         orientation_fix: 0,
         can_cover: false,
         indestructible: false,
+        terrain: false,
         special_kind: None,
         other_properties: Default::default(),
         reflection: None,

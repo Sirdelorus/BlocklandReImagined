@@ -60,7 +60,7 @@ fn distant_receivers_hand_off_to_the_stable_far_map() -> Result<()> {
             pcss,
             ..ShadowSettings::LOW
         };
-        let mut renderer = SceneRenderer::with_settings(&device, format, 1, Some(settings));
+        let mut renderer = SceneRenderer::with_settings(&device, format, 1, Some(settings), false);
         let floor = surface_box(&mut renderer, &device, &queue, floor_min, floor_max)?;
         let slab = renderer.upload(&device, &queue, &cuboid(slab_min, slab_max))?;
         let wall = surface_box(&mut renderer, &device, &queue, wall_min, wall_max)?;

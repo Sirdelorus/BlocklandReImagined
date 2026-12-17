@@ -47,7 +47,7 @@ fn a_cut_instance_draws_only_its_side_and_two_cut_copies_make_it_whole() -> Resu
     })?;
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
     let (width, height) = (64u32, 64u32);
-    let mut renderer = SceneRenderer::with_settings(&device, format, 1, None);
+    let mut renderer = SceneRenderer::with_settings(&device, format, 1, None, false);
     let scene = renderer.upload(&device, &queue, &square(1.0))?;
     let mut camera = Camera::perspective([0.0, 0.0, 3.0], [0.0; 3], 1.0, 1.0, 0.05, 100.0);
     camera.ambient = [1.0, 1.0, 1.0, 0.0];

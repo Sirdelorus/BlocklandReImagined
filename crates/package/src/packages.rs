@@ -13,7 +13,10 @@ use std::{
 
 pub const PACKAGES_FILE: &str = "packages.json";
 pub const PACKAGES_SCHEMA: u32 = 1;
-pub const MAX_PACKAGES: usize = 256;
+/// The Add-On budget: the stock list plus a player's whole imported bundle,
+/// with room to grow. A co-located Add-On counts once per component the
+/// lists name, and discovery counts what it finds beside them.
+pub const MAX_PACKAGES: usize = 512;
 pub const MAX_PACKAGES_BYTES: u64 = 1024 * 1024;
 
 /// Where a package runs, which decides what a joining client must agree on.
@@ -343,7 +346,7 @@ mod tests {
         let set = PackageSet {
             schema_version: 1,
             packages: vec![
-                entry("v20-weapons", "weapons-pack-009", Some("weapons")),
+                entry("v20-weapons", "weapons/pack", Some("weapons")),
                 entry("v20-weapons", "../escape", Some("weapons")),
                 entry("Bad", "x", None),
             ],
@@ -363,7 +366,7 @@ mod tests {
     #[test]
     fn base_list_is_valid_and_namespaced() {
         let base = PackageSet::base();
-        assert_eq!(base.packages.len(), 19);
+        assert_eq!(base.packages.len(), 16);
         for package in &base.packages {
             assert!(id::is_reserved(&package.id), "{}", package.id);
             assert_eq!(id::content_namespace(&package.id), id::BASE_NAMESPACE);
@@ -398,10 +401,10 @@ mod tests {
     fn roles_resolve() {
         let set = PackageSet {
             schema_version: 1,
-            packages: vec![entry("v20-weapons", "weapons-pack-009", Some("weapons"))],
+            packages: vec![entry("v20-weapons", "weapons/pack", Some("weapons"))],
         };
         assert!(set.validate().is_empty());
-        assert_eq!(set.role("weapons").unwrap().dir, "weapons-pack-009");
+        assert_eq!(set.role("weapons").unwrap().dir, "weapons/pack");
         assert!(set.role("audio").is_err());
     }
 }

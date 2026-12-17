@@ -33,6 +33,7 @@ impl Session {
         for kind in &kinds {
             kind.validate()?;
         }
+        self.bots.invalidate_relations();
         self.bots.kinds = kinds;
         for brain in self.bots.brains.values_mut() {
             if let Some(kind) = self.bots.kinds.iter().find(|k| k.id == brain.kind.id) {
@@ -221,6 +222,7 @@ impl Session {
         let home = Vec3::from(brick.position) + Vec3::Y * 0.3;
         let crossed = self.crossings.count();
         self.bots.claims.release_owner(bot);
+        self.bots.claims.forget(bot);
         self.bots.hurt.remove(&bot);
         let mut brain = Brain::new(Some(brick_id), kind, home, bot, crossed);
         if let Some(old) = self.bots.brains.get(&bot) {
@@ -228,6 +230,7 @@ impl Session {
             brain.sequence = old.sequence;
             brain.named = old.named.clone();
         }
+        self.bots.invalidate_relations();
         self.bots.brains.insert(bot, brain);
         let player = self.peers[&bot].combat.player;
         let effects = self
@@ -293,6 +296,7 @@ impl Session {
     /// A bot leaves the server, whatever made it.
     pub(in crate::session) fn drop_bot(&mut self, bot: OwnerId) -> Result<()> {
         self.bots.claims.release_owner(bot);
+        self.bots.claims.forget(bot);
         if self.peers.contains_key(&bot) {
             self.disconnect(bot)?;
             self.departed.remove(&bot);
@@ -525,11 +529,10 @@ impl Session {
     pub(in crate::session) fn set_bot_resting(&mut self, bot: OwnerId, rest: bool) -> Result<()> {
         let brain = self.bots.brains.get_mut(&bot).context("No such bot")?;
         if rest && !brain.resting {
-            brain.objective_threat = None;
             brain.set_goal(None);
-            brain.target = None;
-            brain.memory = None;
-            brain.evidence_search.clear();
+            brain.forget_evidence();
+            self.bots.claims.forget(bot);
+            self.bots.hurt.remove(&bot);
         }
         brain.resting = rest;
         brain.rules_locomotion = false;
@@ -1034,7 +1037,7 @@ mod spawn_tests {
             )?);
             session.set_bot_kinds(
                 crate::bot_kind::BotPack::from_json(include_bytes!(
-                    "../../../../../packages/blockhead_bot/assets/bots.json"
+                    "../../../../../packages/bot_blockhead/assets/bots.json"
                 ))?
                 .bots,
             )?;

@@ -3,6 +3,7 @@
 //! -1 off, as `MusicFilesGui::onSleep` exported them; every stock track
 //! starts on (`defaultMusicList.cs`).
 use super::*;
+use crate::api::UiAction;
 use crate::prefs::Prefs;
 use crate::view::EventKind;
 
@@ -45,6 +46,21 @@ impl MusicFiles {
                 let node = view.add(bx, c);
                 view.set_bool(node, music_enabled(&core.prefs, &name));
                 rows.push((node, name));
+            }
+            // Drop-in music's own control: v20 had no Rescan, the content
+            // root's `addons/music` folder is this engine's. It sits left of
+            // Done, on Done's row, in Done's style.
+            if let Some(window) = view.node(scroll).parent {
+                view.add(
+                    window,
+                    button(
+                        "BlockButtonProfile",
+                        Rect::new(10, 337, 78, 38),
+                        "base/client/ui/button2",
+                        "Rescan",
+                        "MusicFilesGui.rescan();",
+                    ),
+                );
             }
         }
         view.measure(&core.pack);
@@ -98,6 +114,18 @@ impl Screen for MusicFiles {
             "musicfilesgui.clicknone();" => self.check_all(false),
             // defaultMusicList.cs turns every stock track on.
             "musicfilesgui.clickdefaults();" => self.check_all(true),
+            "musicfilesgui.rescan();" => {
+                // Keep the toggles made so far: Rescan rebuilds this
+                // screen from the prefs, and the app re-scans the content
+                // root's `addons/music` folder for the tracks it finds.
+                for (node, name) in &self.rows {
+                    let on = self.view.bool_value(*node);
+                    core.prefs
+                        .set(&music_pref(name), if on { "1" } else { "-1" });
+                }
+                core.save_settings();
+                core.request(UiAction::RescanMusicFolder);
+            }
             _ => {}
         }
     }

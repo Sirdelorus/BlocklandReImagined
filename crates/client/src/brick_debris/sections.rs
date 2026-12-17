@@ -256,6 +256,15 @@ impl Section {
         let motion = self.release.unwrap_or_else(|| self.mass.motion());
         motion.pose(self.origin, age)
     }
+    pub(super) fn ready(&mut self, members: usize, tick: u64) {
+        // Once sealed, partitioning can already own the membership index.
+        // A repeated barrier must never reopen it, even after recovery.
+        if !self.sealed {
+            self.expected = members;
+            self.barrier_tick = Some(tick);
+            self.sealed = self.pieces.len() == members;
+        }
+    }
     fn admit(&mut self, mut p: SectionPiece) {
         if self.ids.contains(&p.brick) {
             if let Some(old) = self.pieces.iter_mut().find(|old| old.brick == p.brick) {
@@ -270,8 +279,9 @@ impl Section {
         p.offset -= self.origin;
         if p.active {
             self.mass.add(&p, self.impulse, 1.);
+            self.record_member(&p);
         }
-        self.record_member(&p);
+        self.staging_age = 0.;
         self.pieces.push(p);
         self.assignment.push(None);
     }
@@ -354,6 +364,7 @@ impl Section {
         for (brick, b) in building.section_bricks([key.0, key.1], self.recovery_after, *work) {
             *work -= 1;
             self.recovery_after = Some(brick);
+            self.staging_age = 0.;
             if self.ids.contains(&brick) {
                 continue;
             }
@@ -413,6 +424,13 @@ impl Section {
         }
         target
     }
+    fn invalidate_probes(&mut self) {
+        self.pending.clear();
+        self.confirmed = self.shown;
+        self.target = self.shown;
+        self.age = self.shown;
+        self.impact_at = None;
+    }
     fn advance_motion(
         &mut self,
         building: &Building,
@@ -426,16 +444,15 @@ impl Section {
         let (at, _) = self.pose(self.shown);
         let extent = Vec3::splat(self.half.length());
         if building.query_changed_since(self.probe_generation, at - extent, at + extent) {
-            self.pending.clear();
-            self.confirmed = self.shown;
-            self.age = self.shown;
-            self.impact_at = None;
+            self.invalidate_probes();
         }
         self.probe_generation = building.query_generation();
-        if self.pending.is_empty() && self.impact_at.is_none() && self.confirmed < self.age + 0.1 {
-            if *work < WITNESSES as u32 {
-                return Ok(());
-            }
+        // A delayed look-ahead must not hold up already verified flight.
+        if self.pending.is_empty()
+            && self.impact_at.is_none()
+            && self.confirmed < self.age + 0.1
+            && *work >= WITNESSES as u32
+        {
             *work -= WITNESSES as u32;
             // Limit each rotating witness chord by the existing contact skin.
             // Fast small fragments must not sweep across a wide arc as a line.
@@ -838,9 +855,7 @@ impl BrickDebris {
             s.admit(p);
         }
         if let Some(&(members, tick)) = self.section_barriers.get(&key) {
-            s.expected = members;
-            s.barrier_tick = Some(tick);
-            s.sealed = s.pieces.len() == members;
+            s.ready(members, tick);
         }
         Ok(())
     }
@@ -865,6 +880,7 @@ impl BrickDebris {
             s.recoil *= (-6. * dt).exp();
             if s.source_generation != building.damage_generation() {
                 let mut changed = BTreeMap::<usize, Vec<usize>>::new();
+                let mut retired = false;
                 for (i, piece) in s.pieces.iter_mut().enumerate() {
                     if piece.active
                         && building.section_source_retired_after(
@@ -876,6 +892,7 @@ impl BrickDebris {
                         if s.release.is_none() {
                             s.mass.add(piece, s.impulse, -1.);
                         }
+                        retired = true;
                         piece.active = false;
                         if let Some(chunk) = s.assignment[i]
                             && let std::collections::btree_map::Entry::Vacant(entry) =
@@ -887,6 +904,18 @@ impl BrickDebris {
                     }
                 }
                 s.source_generation = building.damage_generation();
+                // While the assembly still flies as one, a retired foot
+                // must not land the surviving pieces on invisible material.
+                if retired && !s.landed && (s.chunks.is_empty() || s.finishing.is_some()) {
+                    s.invalidate_probes();
+                    s.witnesses.fill(None);
+                    s.scores.fill(f32::NEG_INFINITY);
+                    let pieces = std::mem::take(&mut s.pieces);
+                    for piece in pieces.iter().filter(|p| p.active) {
+                        s.record_member(piece);
+                    }
+                    s.pieces = pieces;
+                }
                 // Retired members must leave both physical representations.
                 for (i, _) in s.pieces.iter().enumerate().filter(|(_, p)| p.active) {
                     if let Some(members) = s.assignment[i].and_then(|chunk| changed.get_mut(&chunk))
@@ -976,6 +1005,7 @@ impl BrickDebris {
         keys.rotate_left(collision_start);
         let mut last_served = None;
         let before_preparation = collision;
+        let mut bodyless = false;
         let mut ready_chunks = BTreeSet::new();
         for (order, &key) in keys.iter().enumerate() {
             let s = self.sections.get_mut(&key).unwrap();
@@ -993,7 +1023,6 @@ impl BrickDebris {
                 if c.handle.is_some_and(|h| self.world.bodies[h].is_sleeping())
                     && c.collision.unchanged(building)
                 {
-                    ready_chunks.insert((key.0, key.1, i));
                     continue;
                 }
                 let (center, turn) = c.pose(&self.world);
@@ -1034,111 +1063,110 @@ impl BrickDebris {
                     s.preparation_turn = (i + 1) % count;
                     last_served = Some(order);
                 }
-                if ready {
-                    ready_chunks.insert((key.0, key.1, i));
-                    if let Some(handle) = c.handle {
-                        self.world.bodies[handle].set_enabled(true);
-                    }
-                } else if c.handle.is_some() {
+                if c.handle.is_some() && !ready {
                     c.freeze(&mut self.world);
+                }
+                if c.handle.is_none() {
+                    bodyless = true;
+                    if ready {
+                        ready_chunks.insert((key.0, key.1, i));
+                    }
                 }
             }
         }
         self.diagnostics.section_preparation_work += u64::from(before_preparation - collision);
-        let bodyless = self
-            .sections
-            .values()
-            .any(|s| s.chunks.iter().any(|c| c.handle.is_none() && !c.released));
-        if bodyless && self.collision_query_revision != self.surroundings.revision() {
-            // Newly streamed colliders must be visible to queries now, not
-            // only after the next solver step. Use the island-safe adapter.
-            bri_physics::detect_collisions(&mut self.world);
-            self.collision_query_revision = self.surroundings.revision();
-        }
-        // Capture all newly partitioned groups together, after preparation.
-        // This snapshot is consumed within this frame and never retained.
-        let scene = motion::RubbleScene::new(self);
-        let frame = motion::Frame {
-            dt,
-            actors: &self.section_pushers,
-            scene: &scene,
-        };
-        let mut available = self
-            .limit
-            .saturating_sub(self.bodies.len() + self.chunk_handles().count());
-        let used_parts = self.bodies.len()
-            + self
-                .sections
-                .values()
-                .flat_map(|s| &s.chunks)
-                .filter(|c| c.handle.is_some())
-                .map(|c| c.parts)
-                .sum::<usize>();
-        let mut part_slots = MAX_PROXY_PARTS.saturating_sub(used_parts);
-        let before_motion = collision;
-        for (order, &key) in keys.iter().enumerate() {
-            let s = self.sections.get_mut(&key).unwrap();
-            if s.finishing.is_some() {
-                continue;
+        if bodyless {
+            if self.collision_query_revision != self.surroundings.revision() {
+                // Newly streamed colliders must be visible to queries now, not
+                // only after the next solver step. Use the island-safe adapter.
+                bri_physics::detect_collisions(&mut self.world);
+                self.collision_query_revision = self.surroundings.revision();
             }
-            let count = s.chunks.len();
-            let start = s.chunk_turn;
-            for i in 0..count {
-                let index = (i + start) % count;
-                let c = &mut s.chunks[index];
-                if c.released || c.handle.is_some() {
+            // Capture all newly partitioned groups together, after preparation.
+            // This snapshot is consumed within this frame and never retained.
+            let scene = motion::RubbleScene::new(self);
+            let frame = motion::Frame {
+                dt,
+                actors: &self.section_pushers,
+                scene: &scene,
+            };
+            let mut available = self
+                .limit
+                .saturating_sub(self.bodies.len() + self.chunk_handles().count());
+            let used_parts = self.bodies.len()
+                + self
+                    .sections
+                    .values()
+                    .flat_map(|s| &s.chunks)
+                    .filter(|c| c.handle.is_some())
+                    .map(|c| c.parts)
+                    .sum::<usize>();
+            let mut part_slots = MAX_PROXY_PARTS.saturating_sub(used_parts);
+            let before_motion = collision;
+            for (order, &key) in keys.iter().enumerate() {
+                let s = self.sections.get_mut(&key).unwrap();
+                if s.finishing.is_some() {
                     continue;
                 }
-                let ready = ready_chunks.contains(&(key.0, key.1, index));
-                if !ready || available == 0 || c.parts > part_slots || c.proxy.is_none() {
-                    if c.advance_fallback(
-                        &frame,
-                        (key.0, key.1, index),
-                        &self.world,
-                        ready,
-                        &mut collision,
-                    )? {
-                        s.chunk_turn = (index + 1) % count;
-                        last_served = Some(order);
-                        self.diagnostics.section_fallback_steps += 1;
+                let count = s.chunks.len();
+                let start = s.chunk_turn;
+                for i in 0..count {
+                    let index = (i + start) % count;
+                    let c = &mut s.chunks[index];
+                    if c.released || c.handle.is_some() {
+                        continue;
                     }
-                    continue;
+                    let ready = ready_chunks.contains(&(key.0, key.1, index));
+                    if !ready || available == 0 || c.parts > part_slots || c.proxy.is_none() {
+                        if c.advance_fallback(
+                            &frame,
+                            (key.0, key.1, index),
+                            &self.world,
+                            ready,
+                            &mut collision,
+                        )? {
+                            s.chunk_turn = (index + 1) % count;
+                            last_served = Some(order);
+                            self.diagnostics.section_fallback_steps += 1;
+                        }
+                        continue;
+                    }
+                    let (center, turn) = c.pose(&self.world);
+                    let body = RigidBodyBuilder::dynamic()
+                        .pose(Pose::from_parts(
+                            Vector::from_array(center.to_array()),
+                            Rotation::from_array(turn.to_array()),
+                        ))
+                        .linvel(Vector::from_array(c.velocity.to_array()))
+                        .angvel(Vector::from_array(c.spin.to_array()))
+                        .linear_damping(0.15)
+                        .angular_damping(0.5)
+                        .ccd_enabled(true);
+                    // Exact unions of original brick boxes preserve empty sail
+                    // and beam space; a whole-group box invents solid air and can
+                    // launch the group out of a live deck on first contact.
+                    let collider = ColliderBuilder::new(c.proxy.as_ref().unwrap().clone())
+                        .density(DENSITY)
+                        .friction(PLASTIC_FRICTION)
+                        .restitution(RESTITUTION)
+                        .collision_groups(InteractionGroups::new(
+                            Group::GROUP_2,
+                            Group::GROUP_1 | Group::GROUP_2,
+                            InteractionTestMode::And,
+                        ));
+                    let (handle, _) = self.world.insert(body, collider);
+                    c.handle = Some(handle);
+                    s.chunk_turn = (index + 1) % count;
+                    last_served = Some(order);
+                    c.debt = 0.;
+                    super::foley::configure(&mut self.world, handle, self.foley.policy.as_deref());
+                    self.foley.born(handle, 0.12);
+                    available -= 1;
+                    part_slots -= c.parts;
                 }
-                let (center, turn) = c.pose(&self.world);
-                let body = RigidBodyBuilder::dynamic()
-                    .pose(Pose::from_parts(
-                        Vector::from_array(center.to_array()),
-                        Rotation::from_array(turn.to_array()),
-                    ))
-                    .linvel(Vector::from_array(c.velocity.to_array()))
-                    .angvel(Vector::from_array(c.spin.to_array()))
-                    .linear_damping(0.15)
-                    .angular_damping(0.5)
-                    .ccd_enabled(true);
-                // Exact unions of original brick boxes preserve empty sail
-                // and beam space; a whole-group box invents solid air and can
-                // launch the group out of a live deck on first contact.
-                let collider = ColliderBuilder::new(c.proxy.as_ref().unwrap().clone())
-                    .density(DENSITY)
-                    .friction(PLASTIC_FRICTION)
-                    .restitution(RESTITUTION)
-                    .collision_groups(InteractionGroups::new(
-                        Group::GROUP_2,
-                        Group::GROUP_1 | Group::GROUP_2,
-                        InteractionTestMode::And,
-                    ));
-                let (handle, _) = self.world.insert(body, collider);
-                c.handle = Some(handle);
-                s.chunk_turn = (index + 1) % count;
-                last_served = Some(order);
-                c.debt = 0.;
-                super::foley::configure(&mut self.world, handle, self.foley.policy.as_deref());
-                self.foley.born(handle, 0.12);
-                available -= 1;
-                part_slots -= c.parts;
             }
+            self.diagnostics.section_motion_work += u64::from(before_motion - collision);
         }
-        self.diagnostics.section_motion_work += u64::from(before_motion - collision);
         if let Some(order) = last_served {
             self.section_collision_turn = (collision_start + order + 1) % keys.len();
         }
@@ -1835,6 +1863,9 @@ mod lifecycle_regressions {
             d.advance(1. / 60., &b)?;
         }
         assert!(d.sections[&(0, 7)].shown > 0.);
+        d.cues(&[ready(2)], &b)?;
+        assert!(d.sections[&(0, 7)].sealed);
+        assert_eq!(d.sections[&(0, 7)].expected, 1);
         d.cues(
             &[Cue {
                 id: 10002,
@@ -1979,6 +2010,11 @@ mod lifecycle_regressions {
                 Ok(None)
             })?;
             assert_eq!(models.models.len(), expected);
+            if expected == 8 {
+                // The section at the tail gets upload time even when more
+                // than four loose looks are waiting ahead of it.
+                assert!(models.models.contains_key(&looks[9]));
+            }
         }
         Ok(())
     }
@@ -2024,6 +2060,13 @@ mod recovery_regressions {
             })
             .collect();
         d.cues(&cues, &b)?;
+        // Only the retired fragment needs this appearance. Its model will
+        // never be requested once the renderer sees the updated world.
+        let mut models = DebrisModels::default();
+        let pieces = &mut d.sections.get_mut(&(0, 7)).unwrap().pieces;
+        pieces[0].look.color = 1;
+        pieces[1].look.color = 0;
+        d.prepare_models(&models);
         d.advance(1. / 60., &b)?;
         assert_eq!(d.instances().count(), 2);
         // Family restoration deletes this transient fragment while another
@@ -2039,6 +2082,9 @@ mod recovery_regressions {
         assert_eq!(d.instances().count(), 1);
         assert!(!d.sections[&(0, 7)].pieces[0].active);
         assert!(d.sections[&(0, 7)].pieces[1].active);
+        d.prepare_models(&models);
+        assert!(!d.sections[&(0, 7)].gpu_ready);
+        models.frame_models(d.instances(), 2, 4, |_| Ok(None))?;
         // Retirement before the Ready barrier must also affect the eventual
         // physics proxy, not just suppress the visible member while staged.
         d.cues(
@@ -2054,10 +2100,20 @@ mod recovery_regressions {
             }],
             &b,
         )?;
+        d.prepare_models(&models);
+        assert!(d.sections[&(0, 7)].gpu_ready);
         for _ in 0..120 {
             d.advance(1. / 60., &b)?;
         }
         let section = &d.sections[&(0, 7)];
+        assert!(
+            section.shown > 0.,
+            "impact {:?} at {:?}, normal {:?}",
+            section.impact_at,
+            section.contact_point,
+            section.contact_normal
+        );
+        assert!(d.instances().next().unwrap().1.transform.w_axis.y < 1.);
         let chunk =
             &section.chunks[section.assignment[1].expect("remaining material gets contact motion")];
         let retired_point = Vector::from_array((section.pieces[0].offset - chunk.local).to_array());
@@ -2105,7 +2161,7 @@ mod recovery_regressions {
         );
         let end = Cue {
             id: 3,
-            tick: 10,
+            tick: 11,
             position: [0.; 3],
             kind: CueKind::BrickSectionReady {
                 started: 0,
@@ -2113,10 +2169,24 @@ mod recovery_regressions {
                 members: 2,
             },
         };
-        d.cues(&[first, end], &b)?;
+        let mut backlog = vec![first; bri_sim::presentation::MAX_CUES];
+        backlog.push(end);
+        assert_eq!(bri_net::replica::bound_presentation(&mut backlog), 1);
+        d.cues(&backlog, &b)?;
         assert_eq!(d.instances().count(), 1);
+        let mut models = DebrisModels::default();
+        models.frame_models(d.instances(), 2, 1, |_| Ok(None))?;
+        d.prepare_models(&models);
+        d.advance(1. / 60., &b)?;
+        assert!(!d.sections[&(0, 7)].sealed);
+        b.set_world_tick(11);
         d.advance(1. / 60., &b)?;
         assert_eq!(d.instances().count(), 2);
+        assert_eq!(d.chunk_handles().count(), 0);
+        models.frame_models(d.instances(), 2, 1, |_| Ok(None))?;
+        d.prepare_models(&models);
+        d.advance(1. / 60., &b)?;
+        assert!(d.chunk_handles().count() > 0);
         assert_eq!(d.sections[&(0, 7)].ids, BTreeSet::from([1, 2]));
         assert!(d.sections[&(0, 7)].sealed);
         assert_eq!(

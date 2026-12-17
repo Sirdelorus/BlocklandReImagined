@@ -178,7 +178,14 @@ impl Session {
         let mut desired = vec![self.rule_desired_state(bot)?];
         desired.extend(self.score_desired_state(bot));
         let offered = self.discover_package_objectives(bot, budget)?;
-        desired.extend(offered.desired);
+        // A driver cannot wait for a speculative scoring search at every
+        // bend. Respect the package's own ranking of work and travel.
+        if matches!(offered.desired.first().map(|d| &d.completion), Some(Completion::Place(p)) if p.drives())
+        {
+            desired.splice(..0, offered.desired);
+        } else {
+            desired.extend(offered.desired);
+        }
         Ok(DesiredDiscovery {
             candidates: desired,
             unsupported: offered.unsupported,
@@ -374,7 +381,14 @@ impl Session {
         if g.round_over {
             return Err(F::NoPlan);
         }
-        let (sources, truncated) = self.objective_candidates(bot, g.owner.0);
+        // A place action has no prerequisites and owns its progress fact.
+        // Unrelated event chains cannot contribute to that plan.
+        let place = matches!(desired.completion, Completion::Place(_));
+        let (sources, truncated) = if place {
+            (Vec::new(), false)
+        } else {
+            self.objective_candidates(bot, g.owner.0)
+        };
         budget.truncated |= truncated;
         let peer = self.peers.get(&bot).ok_or(F::NoPlan)?;
         let team = self
@@ -384,7 +398,11 @@ impl Session {
             .team;
         let mut facts = Facts::from([(win_key(bot), FactValue::Bool(false))]);
         let mut unsupported = discovery.unsupported;
-        let desireds = &discovery.candidates;
+        let desireds = if place {
+            std::slice::from_ref(&desired)
+        } else {
+            &discovery.candidates[..]
+        };
         let mut actions = Vec::new();
         let mut steps = BTreeMap::new();
         let mut grounded_actions = Vec::new();
@@ -418,7 +436,11 @@ impl Session {
         }
         for supplied in [
             self.append_physical_actions(bot, &sources, &mut facts, budget, &mut unsupported),
-            self.append_enemy_actions(bot, &mut facts, budget),
+            if place {
+                Ok(Vec::new())
+            } else {
+                self.append_enemy_actions(bot, &mut facts, budget)
+            },
         ] {
             let provided = match supplied {
                 Ok(provided) => provided,
@@ -459,7 +481,10 @@ impl Session {
         for candidate in desireds {
             if let Completion::Place(stamp) = &candidate.completion {
                 for grounded in self.append_place_actions(bot, stamp, &mut facts, budget)? {
-                    if failed.iter().any(|f| f.action_id == grounded.model.id) {
+                    if failed
+                        .iter()
+                        .any(|f| f.matches(&grounded.model.id, &grounded.cause))
+                    {
                         continue;
                     }
                     if grounded_actions.len() >= ACTIONS {

@@ -498,10 +498,10 @@ fn start(workspace: &Path) -> Result<Player> {
         );
         p.frame()?;
     }
+    // The catalog serves the Tutorial from its Add-On folder under the
+    // namespaced id; `is_map` answers to both that and the v20 mission id.
     ensure!(
-        p.app
-            .scene_map()
-            .is_some_and(|m| m.eq_ignore_ascii_case(bri_sim::tutorial::MAP_ID)),
+        p.app.scene_map().is_some_and(bri_sim::tutorial::is_map),
         "Play Tutorial started {:?}",
         p.app.scene_map()
     );
@@ -870,12 +870,15 @@ fn ride(p: &mut Player) -> Result<()> {
     p.walk_to(Vec2::new(-5.5, 118.0), 0.3)?;
     wrench_vehicle(p, Vec3::new(-5.5, 94.6, 121.0), "Horse")?;
     p.until("the horse", 5.0, |p| vehicle_at(p, HORSE).is_some())?;
-    // "Jump on top of the horse": run at it and jump.
+    // "Jump on top of the horse": run at it and jump. The horse's body
+    // stops the capsule ~1.9 from its center, so the jump must leave
+    // room to fly into it — v20 boards from a hit of the player's own
+    // move, feet above the mount's origin.
     let (horse, at) = vehicle_at(p, HORSE).context("No horse")?;
     let mut jumped = false;
     p.walk(&[Vec2::new(at.x, at.z)], 0.3, |p| {
         let feet = p.feet()?;
-        if !jumped && Vec2::new(feet.x - at.x, feet.z - at.z).length() < 1.8 {
+        if !jumped && Vec2::new(feet.x - at.x, feet.z - at.z).length() < 2.6 {
             jumped = true;
             p.set("jump", true)?;
         }
@@ -1056,6 +1059,26 @@ fn diving(p: &mut Player) -> Result<()> {
         p.frame()?;
     }
     p.set("crouch", false)?;
+    // The win zone can fire mid-jump, so settling here can drop the
+    // player back into the pool and the next lesson's walk — which does
+    // not jump — stalls against the pool wall. Climb out the way the
+    // lesson's own tip says ("Press spacebar to get out of the water"),
+    // heading for the range north of the pools, until the player is
+    // dry and past the pool's north rim.
+    p.set("moveforward", true)?;
+    p.set("jump", true)?;
+    let start = p.server_seconds();
+    while p.feet()?.y < 93.8 || p.feet()?.z > 88.0 {
+        ensure!(
+            p.server_seconds() - start < 8.0,
+            "Never got out of the second pool: {}",
+            p.situation()
+        );
+        let feet = p.feet()?;
+        let (heading, _) = view_toward(Vec3::new(-38.5, feet.y, 86.0) - feet);
+        p.steer(heading, 0.0, 0.2);
+        p.frame()?;
+    }
     p.set("jump", false)?;
     p.set("moveforward", false)?;
     p.frame()?;

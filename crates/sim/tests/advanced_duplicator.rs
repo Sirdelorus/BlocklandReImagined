@@ -67,6 +67,7 @@ fn definition(w: u32, d: u32, h: u32, top: [[f32; 3]; 4]) -> Definition {
         collision,
         shape,
         indestructible: false,
+        terrain: false,
         special: Default::default(),
         reflection: None,
         link: None,

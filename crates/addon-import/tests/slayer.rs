@@ -260,6 +260,7 @@ fn definitions() -> Definitions {
             collision,
             shape,
             indestructible: true,
+            terrain: false,
             special,
             reflection: None,
             link: None,
@@ -2577,7 +2578,7 @@ fn bot_of(g: &Game, color: u8) -> OwnerId {
 fn yellow_hole_bots_join_the_yellow_team_unarmed_and_keep_it_on_respawn() {
     let mut g = Game::new("yellow-hole-team");
     let mut kinds = bri_sim::bot_kind::BotPack::from_json(include_bytes!(
-        "../../../packages/blockhead_bot/assets/bots.json"
+        "../../../packages/bot_blockhead/assets/bots.json"
     ))
     .unwrap()
     .bots;
@@ -2703,7 +2704,7 @@ fn a_teams_preferred_player_count_fills_it_with_bots() {
     // With it, each team of one player takes one bot to make two.
     g.s.set_bot_kinds(
         bri_sim::bot_kind::BotPack::from_json(include_bytes!(
-            "../../../packages/blockhead_bot/assets/bots.json"
+            "../../../packages/bot_blockhead/assets/bots.json"
         ))
         .unwrap()
         .bots,
@@ -2806,11 +2807,11 @@ fn save_and_reset_with_both_teams_counts_fills_them_with_bots() {
     let mut g = Game::new("bots-save-reset");
     // Before anyone joins, as a host installs its Add-Ons' bot kinds.
     let addon = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../packages/blockhead_bot/assets")
+        .join("../../packages/bot_blockhead/assets")
         .canonicalize()
         .unwrap();
     let kinds =
-        bri_net::content_identity::bot_kinds_from(&[("blockhead_bot/assets".into(), addon)])
+        bri_net::content_identity::bot_kinds_from(&[("bot_blockhead/assets".into(), addon)])
             .unwrap();
     g.s.set_bot_kinds(kinds).unwrap();
     two_teams_as(&mut g, true);
@@ -2864,11 +2865,11 @@ fn save_and_reset_with_both_teams_counts_fills_them_with_bots() {
 /// returns the host.
 fn host_alone_in_deathmatch(g: &mut Game) -> OwnerId {
     let addon = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../packages/blockhead_bot/assets")
+        .join("../../packages/bot_blockhead/assets")
         .canonicalize()
         .unwrap();
     let kinds =
-        bri_net::content_identity::bot_kinds_from(&[("blockhead_bot/assets".into(), addon)])
+        bri_net::content_identity::bot_kinds_from(&[("bot_blockhead/assets".into(), addon)])
             .unwrap();
     g.s.set_bot_kinds(kinds).unwrap();
     let max =
@@ -3279,11 +3280,11 @@ fn far_more_add_ons_than_max_leave_slayers_save_and_reset_working() {
     let mut g = Game::with_many_add_ons("bots-many-add-ons");
     let max = host_alone_in_team_deathmatch(&mut g);
     let addon = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../packages/blockhead_bot/assets")
+        .join("../../packages/bot_blockhead/assets")
         .canonicalize()
         .unwrap();
     let mut kinds =
-        bri_net::content_identity::bot_kinds_from(&[("blockhead_bot/assets".into(), addon)])
+        bri_net::content_identity::bot_kinds_from(&[("bot_blockhead/assets".into(), addon)])
             .unwrap();
     let first = kinds[0].clone();
     while kinds.len() < bri_sim::bot_kind::MAX_KINDS {
@@ -3427,11 +3428,11 @@ fn loaded_build_fills(end_first: bool, explicit_reset_when_empty: bool) {
         "bots-loaded-into"
     });
     let addon = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../packages/blockhead_bot/assets")
+        .join("../../packages/bot_blockhead/assets")
         .canonicalize()
         .unwrap();
     let kinds =
-        bri_net::content_identity::bot_kinds_from(&[("blockhead_bot/assets".into(), addon)])
+        bri_net::content_identity::bot_kinds_from(&[("bot_blockhead/assets".into(), addon)])
             .unwrap();
     g.s.set_bot_kinds(kinds).unwrap();
     let max =
@@ -4603,7 +4604,7 @@ fn four_teams_of_one_fill_with_bots_named_from_a_long_list() {
     g.steps(2);
     g.s.set_bot_kinds(
         bri_sim::bot_kind::BotPack::from_json(include_bytes!(
-            "../../../packages/blockhead_bot/assets/bots.json"
+            "../../../packages/bot_blockhead/assets/bots.json"
         ))
         .unwrap()
         .bots,
@@ -4682,11 +4683,11 @@ fn bot_soccer(armed: bool, seconds: usize) -> BotMatch {
     });
     with_events(&mut g);
     let addon = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../packages/blockhead_bot/assets")
+        .join("../../packages/bot_blockhead/assets")
         .canonicalize()
         .unwrap();
     let kinds =
-        bri_net::content_identity::bot_kinds_from(&[("blockhead_bot/assets".into(), addon)])
+        bri_net::content_identity::bot_kinds_from(&[("bot_blockhead/assets".into(), addon)])
             .unwrap();
     let gun = bri_weapons::testing::GUN_ITEM;
     // The test gun beside the content's items.
@@ -5005,7 +5006,7 @@ fn kill_player_at_zero_makes_every_kill_worth_nothing() {
     // The game's bots too.
     g.s.set_bot_kinds(
         bri_sim::bot_kind::BotPack::from_json(include_bytes!(
-            "../../../packages/blockhead_bot/assets/bots.json"
+            "../../../packages/bot_blockhead/assets/bots.json"
         ))
         .unwrap()
         .bots,

@@ -451,3 +451,72 @@ fn a_mode_may_only_run_add_ons_its_package_depends_on() {
     let codes: Vec<&str> = problems.iter().map(|d| d.code.as_str()).collect();
     assert_eq!(codes, ["set.mode.add_on", "set.mode.map"], "{problems:#?}");
 }
+
+/// A mode pack whose Add-On it runs but only optionally depends on, the
+/// way a gamemode offers voice chat: the game runs the mode with the
+/// Add-On while it is on, and without it when it is off.
+fn write_optional_mode_pack(root: &std::path::Path) {
+    let pkg = root.join("runner");
+    std::fs::create_dir_all(&pkg).unwrap();
+    std::fs::write(
+        pkg.join("package.json"),
+        r#"{"schema_version":1,"id":"runner","version":"1.0.0","api":1,"name":"Runner","license":"CC0-1.0",
+            "optional_dependencies":{"helper":"*"},
+            "provides":[{"kind":"mode","id":"runner:mode/m","file":"m.json"}]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        pkg.join("m.json"),
+        r#"{"schema_version":1,"name":"Runner Mode","add_ons":["helper"]}"#,
+    )
+    .unwrap();
+    let helper = root.join("helper");
+    std::fs::create_dir_all(&helper).unwrap();
+    std::fs::write(
+        helper.join("package.json"),
+        r#"{"schema_version":1,"id":"helper","version":"1.0.0","api":1,"name":"Helper","license":"CC0-1.0"}"#,
+    )
+    .unwrap();
+}
+
+fn entry(id: &str) -> PackageEntry {
+    PackageEntry {
+        id: id.into(),
+        version: "1.0.0".into(),
+        side: Side::Server,
+        dir: id.into(),
+        role: None,
+    }
+}
+
+#[test]
+fn a_mode_runs_an_add_on_it_only_optionally_depends_on() {
+    let dir = tempfile::tempdir().unwrap();
+    write_optional_mode_pack(dir.path());
+    let set = PackageSet {
+        schema_version: 1,
+        packages: vec![entry("runner"), entry("helper")],
+    };
+    let catalog = Catalog::load(dir.path(), &set, true).unwrap_or_else(|e| panic!("{e:#?}"));
+    let hosted = catalog
+        .for_mode("runner:mode/m")
+        .unwrap_or_else(|e| panic!("{e:#?}"));
+    assert!(hosted.packages.contains_key("helper"));
+    assert!(hosted.packages.contains_key("runner"));
+}
+
+#[test]
+fn a_mode_still_runs_when_its_optional_add_on_is_off() {
+    let dir = tempfile::tempdir().unwrap();
+    write_optional_mode_pack(dir.path());
+    let set = PackageSet {
+        schema_version: 1,
+        packages: vec![entry("runner")],
+    };
+    let catalog = Catalog::load(dir.path(), &set, true).unwrap_or_else(|e| panic!("{e:#?}"));
+    let hosted = catalog
+        .for_mode("runner:mode/m")
+        .unwrap_or_else(|e| panic!("{e:#?}"));
+    assert!(!hosted.packages.contains_key("helper"));
+    assert!(hosted.packages.contains_key("runner"));
+}

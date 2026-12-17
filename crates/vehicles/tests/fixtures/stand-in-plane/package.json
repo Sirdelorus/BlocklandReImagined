@@ -9,9 +9,7 @@
   ],
   "license": "CC0-1.0",
   "description": "A synthetic three-wheeled plane for tests.",
-  "dependencies": {
-    "v20-vehicles": "*"
-  },
+  "dependencies": {},
   "provides": [
     {
       "kind": "vehicles",

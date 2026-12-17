@@ -172,6 +172,102 @@ async fn downloads_reach_only_offered_files() -> Result<()> {
     Ok(())
 }
 
+/// E7b. A package that streams files: the join downloads and installs the
+/// package without them — the streamed files are no part of its identity or
+/// listing — and the server serves them afterwards on request: the manifest
+/// by package hash, the bytes by file hash, and the bytes check against the
+/// manifest's own hash.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn streamed_files_skip_the_join_and_are_served_on_request() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let files: &[(&str, &[u8])] = &[
+        ("racer/package.json", br#"{"id":"racer"}"#),
+        ("racer/assets/horn.wav", b"horn"),
+        ("racer/assets/stream/race.ogg", b"race music"),
+    ];
+    for (path, bytes) in files {
+        let path = root.path().join(path);
+        std::fs::create_dir_all(path.parent().unwrap())?;
+        std::fs::write(path, bytes)?;
+    }
+    let set = PackageSet::parse(
+        br#"{"schema_version":1,"packages":[
+            {"id":"racer","version":"1.0.0","side":"shared","dir":"racer"}
+        ]}"#,
+    )?;
+    let environment = Environment::load(root.path(), &set)?;
+    let shelf = PackageShelf::new(root.path(), &set, &environment)?;
+    let server = server::start(
+        fixture::session(),
+        ServerOptions {
+            packages: Some(Arc::new(shelf)),
+            ..fixture::options()
+        },
+    )?;
+
+    // The join installs the package without the streamed file.
+    let cache_dir = tempfile::tempdir()?;
+    let cache = Cache::open(cache_dir.path())?;
+    let fetched = fetch_missing(
+        server.address,
+        &server.certificate,
+        &cache,
+        &Progress::default(),
+    )
+    .await?;
+    assert_eq!(fetched.len(), 1);
+    let racer = &fetched[0];
+    assert_eq!(racer.package.id, "racer");
+    assert!(racer.dir.join("assets/horn.wav").is_file());
+    assert!(
+        !racer.dir.join("assets/stream").exists(),
+        "nothing streamed joins"
+    );
+    let shipped = br#"{"id":"racer"}"#.len() as u64 + b"horn".len() as u64;
+    assert_eq!(racer.downloaded, shipped, "only the shipped bytes download");
+
+    // The server serves the streamed file on request: manifest, then bytes.
+    let DownloadReply::StreamManifest(streamed) = raw_download(
+        &server,
+        &DownloadRequest::StreamManifest { id: "racer".into() },
+    )
+    .await?
+    else {
+        anyhow::bail!("expected the stream manifest");
+    };
+    assert_eq!(streamed.len(), 1, "{streamed:?}");
+    let entry = &streamed[0];
+    assert_eq!(entry.path, "assets/stream/race.ogg");
+    assert_eq!(entry.size, b"race music".len() as u64);
+    let DownloadReply::Object(bytes) = raw_download(
+        &server,
+        &DownloadRequest::Object {
+            sha256: entry.sha256.clone(),
+            offset: 0,
+            length: entry.size as u32,
+        },
+    )
+    .await?
+    else {
+        anyhow::bail!("expected the streamed bytes");
+    };
+    assert_eq!(bytes, b"race music");
+    assert_eq!(hex(&sha2::Sha256::digest(&bytes)), entry.sha256);
+
+    // A manifest for a package this server does not offer is refused.
+    let reply = raw_download(
+        &server,
+        &DownloadRequest::StreamManifest {
+            id: "no-such-package".into(),
+        },
+    )
+    .await?;
+    assert!(matches!(reply, DownloadReply::Refused(_)), "{reply:?}");
+
+    server.stop().await?;
+    Ok(())
+}
+
 /// E8. Download connections are bounded per address like joins: a third
 /// concurrent download from one address is refused with a reason.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -342,6 +438,9 @@ fn lying_server(
                             bytes[0] ^= 0xff;
                         }
                         DownloadReply::Object(bytes)
+                    }
+                    DownloadRequest::StreamManifest { .. } => {
+                        DownloadReply::Refused("This fault rig has no stream manifest".into())
                     }
                 };
                 if codec::write_frame(&mut send, &codec::encode(&reply).unwrap())
@@ -1413,7 +1512,9 @@ fn downloaded_newduplicator_controls_resolve_the_actual_server_companion() -> Re
     let root = std::env::var_os("BRI_CONTENT")
         .map(std::path::PathBuf::from)
         .context("set BRI_CONTENT to generated content")?;
-    let dir = root.join("addons/tool_newduplicator");
+    // The Add-On is co-located: its content package sits in the folder's
+    // `content/` component, named by the addon.json beside it.
+    let dir = root.join("addons/tool_newduplicator/content");
     let manifest: serde_json::Value =
         serde_json::from_slice(&std::fs::read(dir.join("package.json"))?)?;
     ensure!(
@@ -1439,7 +1540,7 @@ fn downloaded_newduplicator_controls_resolve_the_actual_server_companion() -> Re
             id: "tool_newduplicator".into(),
             version: "1.0.0".into(),
             side: Side::Shared,
-            dir: "addons/tool_newduplicator".into(),
+            dir: "addons/tool_newduplicator/content".into(),
             role: None,
         },
     )];

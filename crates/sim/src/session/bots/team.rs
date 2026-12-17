@@ -278,29 +278,33 @@ impl Session {
             .collect()
     }
 
-    /// How many of `bot`'s allies, crew of its vehicle aside, went after
-    /// `enemy` before it did. As with every overlap the first keeps it:
-    /// counting later ones too made two bots on one enemy both give way,
-    /// then both come back.
-    pub(super) fn team_crowd(&self, bot: OwnerId, enemy: OwnerId) -> f32 {
-        let tick = self.simulation.state().tick;
-        let target = Some(Target::Player(enemy));
-        let mine = self
-            .bots
-            .claims
-            .intents(tick)
-            .find(|(o, i)| *o == bot && i.target == target)
-            .map_or(tick, |(_, i)| i.since);
-        // As `team_intents`, but the cheap target test first: this runs for
-        // each enemy in sight, and most intents are on something else.
+    /// Count allies already committed to each player once per reassessment.
+    /// Read live intents here so earlier choices this tick are visible. Only
+    /// a later claimant yields, with owner order breaking simultaneous ties.
+    pub(super) fn team_crowds(
+        &self,
+        bot: OwnerId,
+        tick: u64,
+    ) -> rustc_hash::FxHashMap<OwnerId, u32> {
+        let mut counts = rustc_hash::FxHashMap::default();
+        let own = self.bots.claims.intent(bot, tick);
         let vehicle = self.mounted(bot).map(|(v, _)| v);
-        self.bots
-            .claims
-            .intents(tick)
-            .filter(|(o, i)| i.target == target && (i.since, *o) < (mine, bot))
-            .filter(|(_, i)| vehicle.is_none() || i.mount != vehicle)
-            .filter(|(o, _)| *o != bot && self.bot_allies(bot, *o))
-            .count() as f32
+        for (owner, intent) in self.bots.claims.intents(tick) {
+            let Some(Target::Player(enemy)) = intent.target else {
+                continue;
+            };
+            let since = own
+                .filter(|i| i.target == intent.target)
+                .map_or(tick, |i| i.since);
+            if owner != bot
+                && (intent.since, owner) < (since, bot)
+                && (vehicle.is_none() || intent.mount != vehicle)
+                && self.bot_allies(bot, owner)
+            {
+                *counts.entry(enemy).or_default() += 1;
+            }
+        }
+        counts
     }
 
     /// How crowded `at` is for `bot`'s `option`: the overlap of allies

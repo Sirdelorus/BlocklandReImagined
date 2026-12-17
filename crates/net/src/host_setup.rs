@@ -205,6 +205,9 @@ pub struct HostSetup {
     /// `bot_tuning`'s file: a replay's, as its recording started. None
     /// reads the file.
     pub bot_overrides: Option<bri_sim::bot_kind::tuning::Overrides>,
+    /// Where Add-On rules' `load_world_save` reads saved builds from (the
+    /// host's content root); None leaves them unable to load any.
+    pub world_saves: Option<std::path::PathBuf>,
 }
 
 impl HostSetup {
@@ -249,6 +252,9 @@ impl HostSetup {
         let content = &self.content;
         let mut session = Session::new(map.simulation);
         session.set_lan_host(self.lan);
+        if let Some(root) = &self.world_saves {
+            session.set_world_save_root(root.clone());
+        }
         session.set_tool_catalog(content.tool_catalog.clone())?;
         session.set_weapon_pack(content.weapon_pack.clone())?;
         session.set_item_bounds(content.item_bounds.clone())?;

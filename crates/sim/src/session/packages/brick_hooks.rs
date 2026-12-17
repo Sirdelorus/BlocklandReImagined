@@ -145,4 +145,70 @@ impl Session {
             }
         }
     }
+
+    /// Ask each package declaring `on_brick_activate` for `brick`'s kind,
+    /// in load order, whether it takes this activation (answers `true`).
+    /// One that takes it skips the brick's native special handling and its
+    /// `onActivate` event rows, as a game's `OnActivate` override took
+    /// them. Bots have no activation to take.
+    pub(in crate::session) fn package_brick_activate(
+        &mut self,
+        owner: OwnerId,
+        brick: BrickId,
+    ) -> bool {
+        if self.bots.is_bot(owner) {
+            return false;
+        }
+        let Some(host) = self.packages.as_ref() else {
+            return false;
+        };
+        if !host
+            .catalog
+            .behaviours()
+            .any(|(_, b)| !b.on_brick_activate.is_empty())
+        {
+            return false;
+        }
+        // The kind filter reads the brick's view; clone it first so the
+        // borrow ends before the hooks run.
+        let Some(view) = self.brick_view(brick) else {
+            return false;
+        };
+        let hooks: Vec<String> = host
+            .catalog
+            .behaviours()
+            .filter(|(_, b)| {
+                b.on_brick_activate
+                    .iter()
+                    .any(|k| k == "*" || *k == view.kind)
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        if hooks.is_empty() {
+            return false;
+        }
+        let mut info = Map::new();
+        info.insert("brick".into(), brick_map(&view));
+        let player = Dynamic::from_int(owner as i64);
+        for package in hooks {
+            let reply = self.run_package(
+                &package,
+                "on_brick_activate",
+                vec![
+                    player.clone(),
+                    Dynamic::from_int(brick as i64),
+                    Dynamic::from_map(info.clone()),
+                ],
+                Budget::Command,
+                Some(owner),
+                None,
+                None,
+            );
+            self.charge_work(&package);
+            if matches!(reply, Ok(v) if v.as_bool() == Ok(true)) {
+                return true;
+            }
+        }
+        false
+    }
 }

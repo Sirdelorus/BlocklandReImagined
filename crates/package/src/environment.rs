@@ -310,6 +310,17 @@ pub fn is_os_litter(name: &str) -> bool {
     ) || name.starts_with("._")
 }
 
+/// The name of a directory whose files are **streamed, not shipped**: a
+/// package's identity ([`hash_dir`]) and its download listing leave every
+/// file under a directory of this name out, and a server serves them to a
+/// player who asks while playing ([`crate::path`] rules still apply: no
+/// code). A sound datablock that wants this says `stream_only` beside its
+/// `music`; the placement is what the engine acts on.
+pub const STREAM_DIR: &str = "stream";
+pub fn is_stream_dir(name: &str) -> bool {
+    name.eq_ignore_ascii_case(STREAM_DIR)
+}
+
 /// Deterministic identity of a package directory: SHA-256 over each file's
 /// relative path (forward slashes), length and SHA-256, in sorted path order.
 /// Symlinks and junctions are refused rather than followed. Reads every
@@ -332,7 +343,9 @@ fn hash_dir_with(root: &Path, mut known: Option<&mut FileHashes>) -> Result<(Str
                 path.display()
             );
             if kind.is_dir() {
-                pending.push(path);
+                if !entry.file_name().to_str().is_some_and(is_stream_dir) {
+                    pending.push(path);
+                }
             } else if entry.file_name().to_str().is_some_and(is_os_litter) {
                 continue;
             } else {

@@ -483,6 +483,7 @@ fn preview(root: &Path, mission: &str, output: &Path) -> Option<bri_content::env
             Ok(Some(bri_content::environment::Image {
                 file,
                 source: source.clone(),
+                package: None,
                 sha256,
                 width,
                 height,

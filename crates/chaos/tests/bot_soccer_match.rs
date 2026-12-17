@@ -29,8 +29,8 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-/// The Steel Ball Kit's ball, as the package ships it.
-const BALL: &str = "steel-ball-kit:vehicle/steelball";
+/// The Steel Ball Add-On's ball, as it ships it.
+const BALL: &str = "steel-ball:vehicle/steelball";
 /// v20 bricks the field is made of (the stock 4x Cube, Vehicle Spawn and a
 /// 4x4 plate), so the save loads on any copy of the game.
 const CUBE: &str = "v20/brick/brick4xcubedata";
@@ -411,7 +411,7 @@ struct Match {
 
 impl Match {
     /// A session on the Slate with the field's bricks, the Blockhead Bot
-    /// and the Steel Ball Kit, and the host in the stands; no game yet.
+    /// and the Steel Ball, and the host in the stands; no game yet.
     fn base() -> Self {
         Self::base_with(definitions())
     }
@@ -429,14 +429,14 @@ impl Match {
         let mut vehicles = bri_vehicles::testing::pack();
         let kit_pack = bri_vehicles::Pack::load(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../packages/showcase/steel-ball-kit/assets/vehicles.json"),
+                .join("../../packages/showcase/steel-ball/content/assets/vehicles.json"),
         )
         .unwrap();
         vehicles.definitions.extend(kit_pack.definitions);
         s.set_vehicle_pack(
             vehicles,
             bri_sim::bot_kind::BotPack::from_json(include_bytes!(
-                "../../../packages/blockhead_bot/assets/bots.json"
+                "../../../packages/bot_blockhead/assets/bots.json"
             ))
             .unwrap()
             .bots,

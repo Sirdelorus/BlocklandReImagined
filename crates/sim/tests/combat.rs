@@ -557,3 +557,48 @@ fn a_blast_with_a_cone_hurts_only_what_is_inside_it() {
     assert!(s.vitals()[&behind].health < 100.0, "inside the cone");
     assert_eq!(s.vitals()[&ahead].health, 100.0, "outside the cone");
 }
+
+/// A killing blow hitting for at least twice the body's max health rides
+/// `Vitals::gib` — the Add-On ragdoll comes apart — while health alone
+/// cannot tell the story (a 250 on 20 and a 20 on 20 both arrive as 20 to
+/// 0). A lesser killing blow leaves the body lying whole, and a respawn
+/// starts clean.
+#[test]
+fn a_killing_blow_of_at_least_twice_the_max_health_rides_vitals_gib() {
+    let mut s = session();
+    let a = s
+        .join("Alpha".into(), Vec3::new(0.0, 0.05, 0.0), true)
+        .unwrap();
+    // Past spawn protection.
+    steps(&mut s, 320);
+    let feet = |s: &Session, owner| {
+        let (state, _) = s
+            .motion_states()
+            .into_iter()
+            .find(|(p, _)| p.owner == owner)
+            .unwrap();
+        Vec3::from(state.feet) + Vec3::Y
+    };
+    assert!(!s.vitals()[&a].gib, "a living body carries no verdict");
+    // Point blank a blast lands full damage: 150 finishes 100 health but
+    // stays under twice it — the ragdoll lies down whole.
+    s.explode(feet(&s, a), 4.0, 150.0, 0.0, None, 0.0, None, "test", None)
+        .unwrap();
+    assert!(!s.vitals()[&a].alive);
+    assert!(!s.vitals()[&a].gib, "150 on 100 is not twice the max");
+    // The respawn starts clean, and a blow over twice the max takes the
+    // body apart.
+    steps(&mut s, 125);
+    s.command(a, 1, Command::Respawn).unwrap();
+    let vitals = s.vitals();
+    assert!(vitals[&a].alive);
+    assert!(!vitals[&a].gib, "a respawn starts clean");
+    // Clear the respawn's spawn protection (2.5 s ≈ 300 ticks at 120 Hz)
+    // so the next blow can kill.
+    steps(&mut s, 320);
+    s.explode(feet(&s, a), 4.0, 500.0, 0.0, None, 0.0, None, "test", None)
+        .unwrap();
+    let vitals = s.vitals();
+    assert!(!vitals[&a].alive);
+    assert!(vitals[&a].gib, "500 on 100 takes the body apart");
+}

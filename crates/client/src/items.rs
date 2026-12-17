@@ -2422,7 +2422,7 @@ mod add_on_icon_tests {
     #[test]
     fn an_add_on_item_shows_its_own_icon() {
         let abs = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../packages/showcase/gravity-gun-tool/assets")
+            .join("../../packages/showcase/gravity-gun/content/assets")
             .canonicalize()
             .unwrap();
         let weapons = std::fs::read(abs.join("weapons.json")).unwrap();
@@ -2434,7 +2434,7 @@ mod add_on_icon_tests {
             items: BTreeMap::new(),
         };
         present_gaps(
-            "Gravity Gun Tool",
+            "Gravity Gun",
             &abs,
             &weapons,
             &pack,
@@ -2443,11 +2443,11 @@ mod add_on_icon_tests {
             &mut added,
             &mut faults,
         );
-        let key = manifest.items["gravity-gun-tool:weapon/gravitygun"]
+        let key = manifest.items["gravity-gun:weapon/gravitygun"]
             .icon
             .clone()
             .unwrap();
-        assert_eq!(key, "gravity gun tool/icons/gravity_gun.png");
+        assert_eq!(key, "gravity gun/icons/gravity_gun.png");
         let texture = &manifest.textures[&key];
         assert_eq!((texture.width, texture.height), (128, 128));
         assert!(
@@ -2483,7 +2483,7 @@ mod add_on_icon_tests {
         assert_eq!(
             (item.as_str(), file.as_str()),
             (
-                "gravity-gun-tool:weapon/gravitygun",
+                "gravity-gun:weapon/gravitygun",
                 "icons/gravity_gun.render.json"
             )
         );
@@ -2501,7 +2501,7 @@ mod add_on_icon_tests {
             .save(abs.join("textures/348acc63.png"))
             .unwrap();
         let gravity = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../packages/showcase/gravity-gun-tool/assets/weapons.json");
+            .join("../../packages/showcase/gravity-gun/content/assets/weapons.json");
         let weapons = std::fs::read(gravity).unwrap();
         let mut pack = bri_weapons::Pack::from_json(&weapons).unwrap();
         let item = pack.items.values_mut().next().unwrap();
@@ -2653,7 +2653,7 @@ mod add_on_icon_tests {
     #[test]
     fn an_item_looks_the_same_in_the_hand_and_in_the_world() {
         let abs = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../packages/showcase/gravity-gun-tool/assets")
+            .join("../../packages/showcase/gravity-gun/content/assets")
             .canonicalize()
             .unwrap();
         let weapons = std::fs::read(abs.join("weapons.json")).unwrap();
@@ -2665,7 +2665,7 @@ mod add_on_icon_tests {
             items: BTreeMap::new(),
         };
         present_gaps(
-            "Gravity Gun Tool",
+            "Gravity Gun",
             &abs,
             &weapons,
             &pack,
@@ -2681,7 +2681,7 @@ mod add_on_icon_tests {
         );
         faults.clear();
         read_looks(
-            "Gravity Gun Tool",
+            "Gravity Gun",
             &abs,
             &pack,
             &mut manifest,
@@ -2690,8 +2690,8 @@ mod add_on_icon_tests {
         );
         assert!(faults.is_empty(), "{faults:?}");
         let (gun, image) = (
-            "gravity-gun-tool:weapon/gravitygun",
-            "gravity-gun-tool:image/gravitygun",
+            "gravity-gun:weapon/gravitygun",
+            "gravity-gun:image/gravitygun",
         );
         for printer in [
             &mut manifest.images.get_mut(image).unwrap().model,
@@ -2773,10 +2773,10 @@ mod add_on_icon_tests {
     #[test]
     fn a_look_is_checked() {
         let assets = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../packages/showcase/gravity-gun-tool/assets");
+            .join("../../packages/showcase/gravity-gun/content/assets");
         let weapons = std::fs::read(assets.join("weapons.json")).unwrap();
         let pack = bri_weapons::Pack::from_json(&weapons).unwrap();
-        let image = "gravity-gun-tool:image/gravitygun";
+        let image = "gravity-gun:image/gravitygun";
         let shader = std::fs::read_to_string(assets.join("skins/alien.wgsl")).unwrap();
         let look = |image: &str, shader: &str, color: &str| {
             format!(
@@ -3072,12 +3072,12 @@ mod add_on_icon_tests {
     fn the_gravity_gun_icon_is_drawn_from_its_model_like_the_printers(fx: &Items) -> Result<()> {
         let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
         let extras = vec![(
-            "addons/gravity-gun-tool/assets".to_string(),
-            manifest.join("../../packages/showcase/gravity-gun-tool/assets"),
+            "addons/gravity-gun/content/assets".to_string(),
+            manifest.join("../../packages/showcase/gravity-gun/content/assets"),
         )];
         let load = || ItemAssets::load_with(&fx.presentation, &fx.weapons, &extras);
         let cache = tempfile::tempdir()?;
-        let gun = "gravity-gun-tool:weapon/gravitygun";
+        let gun = "gravity-gun:weapon/gravitygun";
         // First run: nothing kept, so it is drawn on a thread of its own and
         // the load does not wait for it.
         let started = std::time::Instant::now();
@@ -3160,7 +3160,7 @@ mod add_on_icon_tests {
         // point the same ways in the picture as the Printer's, up is up and
         // forward is across (Max, v0.1.10: "wrong perspective angle").
         let spec = crate::item_icon_render::Spec::parse(&std::fs::read(manifest.join(
-            "../../packages/showcase/gravity-gun-tool/assets/icons/gravity_gun.render.json",
+            "../../packages/showcase/gravity-gun/content/assets/icons/gravity_gun.render.json",
         ))?)?;
         assert_eq!(
             spec.clockwise_quarter_turns, 1,
@@ -3837,13 +3837,13 @@ mod metal_tests {
         }
     }
 
-    /// The Steel Kit's ball is bare metal: tint in slot 0 as colour, its
+    /// The Steel Ball is bare metal: tint in slot 0 as colour, its
     /// detail material's texture in slot 1 as data, and a scene the
     /// renderer accepts.
     #[test]
     fn the_steel_ball_model_is_bare_metal_with_linear_detail() -> Result<()> {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../packages/showcase/steel-ball-kit/assets/models/steel-ball.glb");
+            .join("../../packages/showcase/steel-ball/content/assets/models/steel-ball.glb");
         let shape: Shape = bri_gltf::read_model(&std::fs::read(path)?)?;
         let (steel, detail) = (image("steel"), image("steel-detail"));
         let pose = bri_content::animation::sample(&shape, None, 0.0)?;

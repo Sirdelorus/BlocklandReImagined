@@ -178,6 +178,7 @@ mod tests {
             steering: 0.,
             wheel_suspension: vec![0.2; d.wheels.len()],
             wheel_rotation: vec![rotation; d.wheels.len()],
+            wheel_spin: vec![],
             wheel_contact: vec![true; d.wheels.len()],
             driver_jump_held: false,
             driver_reversing: false,

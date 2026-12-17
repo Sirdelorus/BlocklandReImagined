@@ -139,8 +139,10 @@ impl App {
             self.content.maps.extend(worlds);
         }
         self.ui.apply(UiUpdate::Maps(self.content.maps.clone()));
-        self.ui
-            .apply(UiUpdate::GameModes(crate::packages::modes(server.as_ref())));
+        self.ui.apply(UiUpdate::GameModes(crate::packages::modes(
+            server.as_ref(),
+            &self.content.paths.maps,
+        )));
         self.addons.package_catalog = client;
         self.addons.server_packages = server;
         self.addons.client_code = crate::client_code::ClientCode::load(root, set);
@@ -175,7 +177,20 @@ impl App {
             // Cancelled while it waited.
             return;
         }
-        let result = bri_package::packages::PackageSet::load_root(&self.content.paths.root)
+        // The game asked for meanwhile hosts with its map's list: the
+        // Tutorial's required Add-Ons are forced on, as in any host run.
+        // A join's loading screen names the host's map or its name, not
+        // necessarily its id; it loads what the host sent instead.
+        let map = match &resume {
+            ReloadResume::Action { action, .. } => match action.as_ref() {
+                UiAction::HostGame { map, .. } => map.clone(),
+                UiAction::StartTutorial => bri_sim::tutorial::MAP_ID.to_string(),
+                _ => String::new(),
+            },
+            ReloadResume::Downloaded { .. } => String::new(),
+        };
+        let result = self
+            .host_addon_set(&map)
             .and_then(|set| self.queue_package_reload(set, None, Some(resume)));
         if let Err(error) = result {
             self.answer(id, Err(error));
@@ -229,6 +244,7 @@ impl App {
             set,
             &self.state_dir,
             self.audio.sound_bank(),
+            false,
         )?;
         self.install_packages(set, prepared);
         Ok(())
@@ -293,9 +309,17 @@ impl App {
         self.content_problems = problems;
         self.ui.core.pack = content.ui_pack.clone();
         self.audio.install_pack_sounds(sounds);
-        self.fx
-            .brick_debris
-            .set_audio_policy(content.weapons.pack.effects.brick_debris_audio.as_ref());
+        let debris_audio = content.weapons.pack.effects.brick_debris_audio.clone();
+        // Add-On bodies speak with the ragdoll pack's own audio when it
+        // brings one, else the brick-destruction pack's.
+        let body_audio = content
+            .weapons
+            .pack
+            .effects
+            .ragdoll_audio
+            .clone()
+            .or_else(|| debris_audio.clone());
+        self.fx.brick_debris.set_audio_policy(debris_audio.as_ref());
         self.content = content;
         self.files.saves = crate::saves::Store::new(
             &self.state_dir,
@@ -306,13 +330,18 @@ impl App {
             self.start_old_saves();
         }
         self.ui.apply(UiUpdate::Maps(self.content.maps.clone()));
-        self.ui
-            .apply(UiUpdate::GameModes(crate::packages::modes(server.as_ref())));
+        self.ui.apply(UiUpdate::GameModes(crate::packages::modes(
+            server.as_ref(),
+            &self.content.paths.maps,
+        )));
         self.ui
             .apply(UiUpdate::Datablocks(self.content.datablocks.clone()));
         self.addons.package_catalog = client;
         self.addons.server_packages = server;
         self.addons.client_code = code;
+        self.addons
+            .client_code
+            .set_audio_policy(body_audio.as_ref());
         self.addons.packages_from_tools = true;
         self.addons.add_on_health = health;
         self.write_add_on_health();
@@ -384,10 +413,11 @@ impl App {
         let set = request.set.clone();
         let state = self.state_dir.clone();
         let bank = self.audio.sound_bank();
+        let guest = request.downloaded_for.is_some();
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
-            let result =
-                PreparedPackages::load(&root, &set, &state, bank).map_err(|e| format!("{e:#}"));
+            let result = PreparedPackages::load(&root, &set, &state, bank, guest)
+                .map_err(|e| format!("{e:#}"));
             let _ = tx.send(result);
         });
         self.addons.reload = Some(ReloadJob {
@@ -572,6 +602,46 @@ impl App {
     pub(super) fn show_add_ons(&mut self, mut view: AddOnsView) {
         crate::add_ons::with_health(&mut view, &self.addons.add_on_health);
         crate::add_ons::with_plays_only(&mut view, self.addons.server_packages.as_deref());
+        // A chosen game mode runs the Add-Ons it names whatever the list
+        // says: show them on and locked, so they cannot be turned off under
+        // the mode while every other Add-On stays selectable.
+        for row in &mut view.rows {
+            if !row.lock_note.is_empty() {
+                row.locked = false;
+                row.lock_note = String::new();
+            }
+        }
+        let mode_id = self
+            .ui
+            .core
+            .prefs
+            .str_or(bri_ui::screens::modes::GAME_MODE, "");
+        // Add-Ons the mode only optionally depends on (e.g. voice chat for
+        // Speedkart) stay toggleable while the mode is chosen, so disabling
+        // one does not stop the mode.
+        let optional: std::collections::BTreeSet<String> = match (
+            self.addons.server_packages.as_deref(),
+            self.ui.core.game_modes.iter().find(|m| m.id == mode_id),
+        ) {
+            (Some(catalog), Some(mode)) => {
+                let owner = mode.id.split(':').next().unwrap_or_default();
+                catalog
+                    .packages
+                    .get(owner)
+                    .map(|p| p.manifest.optional_dependencies.keys().cloned().collect())
+                    .unwrap_or_default()
+            }
+            _ => Default::default(),
+        };
+        if let Some(mode) = self.ui.core.game_modes.iter().find(|m| m.id == mode_id) {
+            for row in &mut view.rows {
+                if mode.add_ons.iter().any(|id| id == &row.id) && !optional.contains(&row.id) {
+                    row.enabled = true;
+                    row.locked = true;
+                    row.lock_note = mode.name.clone();
+                }
+            }
+        }
         let edited = self.addons.edits.changed_set();
         for row in &mut view.rows {
             row.changed_in_game = edited.contains(row.id.as_str());
@@ -788,7 +858,9 @@ impl App {
         };
         let mut game = game;
         let tick = self.motion.server_tick().unwrap_or(view.tick as f64);
-        if let Some(v) = vitals.filter(|v| !v.alive && !v.respawn_held) {
+        // A held body has no respawn countdown to show the Add-On's HUD
+        // (out of lives, or a joiner the engine holds out of the world).
+        if let Some(v) = vitals.filter(|v| !v.alive && !v.respawn_held && !v.held) {
             game.respawn = Some((((v.respawn_tick as f64) - tick) / 120.0).max(0.0) as f32);
         }
         if self.addons.hud_regions.kill_feed() {
@@ -901,6 +973,7 @@ impl PreparedPackages {
         requested: &bri_package::packages::PackageSet,
         state: &Path,
         bank: Arc<bri_audio::SoundBank>,
+        guest: bool,
     ) -> Result<Self> {
         let (loaded, mut problems) = crate::add_on_health::collecting(|| {
             ClientContent::load_leaving_out_broken(root, requested)
@@ -914,7 +987,17 @@ impl PreparedPackages {
         let parts = parts?;
         let (avatar_assets, more) = crate::add_on_health::collecting(|| -> Result<_> {
             let mut assets = crate::avatar::AvatarAssets::load(&content.paths.avatar)?;
-            assets.load_horse(&content.paths.vehicles)?;
+            // As at startup: a missing horse (its Add-On off) must not fail
+            // the reload — only the horse body waits undrawn. The Tutorial
+            // forces its Add-Ons on for its own game.
+            if let Err(error) = assets.load_horse(
+                &content.vehicles,
+                &content.paths.root,
+                content.paths.vehicles.as_deref(),
+            ) {
+                eprintln!("The horse body will not be drawn: {error:#}");
+            }
+            assets.load_addon_textures(&content.paths.root, &content.paths.packages);
             assets.load_bodies(&content.paths.root, &content.paths.packages);
             Ok(Arc::new(assets))
         });
@@ -931,8 +1014,12 @@ impl PreparedPackages {
                 .extend(crate::packages::world_maps(catalog, &content.maps));
         }
         let code = crate::client_code::ClientCode::load(root, set);
-        let sounds =
-            crate::audio::PreparedSounds::load(bank, &content.weapons.pack, &content.paths.weapons);
+        let sounds = crate::audio::PreparedSounds::load(
+            bank,
+            &content.paths.root,
+            &content.weapons.pack,
+            &content.paths.weapons,
+        );
         let mut health_problems = problems.clone();
         health_problems.extend(
             left_out
@@ -940,7 +1027,11 @@ impl PreparedPackages {
                 .map(|l| crate::add_on_health::left_out_problem(l)),
         );
         health_problems.extend(rules.iter().map(crate::add_on_health::rules_problem));
-        health_problems.extend(bri_package::health::check_set(root, requested));
+        health_problems.extend(if guest {
+            bri_package::health::check_joined_set(root, requested)
+        } else {
+            bri_package::health::check_set(root, requested)
+        });
         health_problems.extend(crate::add_on_health::check_references(
             &crate::add_on_health::Loaded {
                 weapons: &content.weapons.pack,
@@ -1017,7 +1108,13 @@ mod tests {
         }
     }
     fn rename_map(app: &App, name: &str) -> Result<()> {
-        let path = app.content.paths.map_bundle.join("bundle.json");
+        let bundle = app
+            .content
+            .paths
+            .map_bundle
+            .as_ref()
+            .context("The test content has no base map bundle")?;
+        let path = bundle.join("bundle.json");
         let mut data: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
         data["maps"][0]["name"] = name.into();
         std::fs::write(path, serde_json::to_vec(&data)?)?;
@@ -1049,6 +1146,7 @@ mod tests {
                 &set,
                 &app.state_dir,
                 app.audio.sound_bank(),
+                false,
             )
         };
         let cancelled = prepared()?;
@@ -1165,6 +1263,7 @@ mod tests {
             &set,
             &app.state_dir,
             app.audio.sound_bank(),
+            false,
         )?;
         let mut textures: Vec<_> = augmented_base
             .textures
@@ -1314,6 +1413,7 @@ mod tests {
             &app.content.paths.packages,
             &app.state_dir,
             app.audio.sound_bank(),
+            false,
         )?;
         app.ui.core.request(UiAction::CancelConnect);
         tx.send(Ok(prepared)).ok();

@@ -212,7 +212,7 @@ fn main() -> Result<()> {
     let args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     ensure!(
         args.len() == 4,
-        "Usage: bri-fx-import <original-root> <effects-pass-004> <recovered-core.cs> <new-output-dir>"
+        "Usage: bri-fx-import <original-root> <content/base/effects/runtime/source> <recovered-core.cs> <new-output-dir>"
     );
     let original = args[0].canonicalize()?;
     let previous = args[1].canonicalize()?;

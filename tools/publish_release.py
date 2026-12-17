@@ -125,7 +125,8 @@ def base_pack_files(manifest, pack_dirs):
         if not entry['path'].startswith(root):
             continue
         relative = entry['path'][len(root):]
-        if relative.split('/', 1)[0] in pack_dirs:
+        # Pack dirs are content-root-relative prefixes (e.g. 'base/<pack>').
+        if any(relative == d or relative.startswith(f'{d}/') for d in pack_dirs):
             files[relative] = entry['sha256']
     return files
 

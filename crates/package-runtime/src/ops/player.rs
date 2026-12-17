@@ -1105,6 +1105,35 @@ impl ScriptOp for OrbitCamera {
         orbit.is_none_or(|o| o.valid() && (o.target != *player || *body == OrbitBody::Frozen))
     }
 }
+/// The fixed view of a locked camera (`lock_camera`; V21's
+/// Event_Camera_Control `setCameraBrick`): the eye sits at `at`, looking at
+/// `look_at`, and neither moves until it is taken back.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct LockedView {
+    pub at: [f32; 3],
+    pub look_at: [f32; 3],
+}
+impl LockedView {
+    pub fn valid(&self) -> bool {
+        finite(self.at.as_slice()) && finite(self.look_at.as_slice())
+    }
+}
+/// Lock a player's camera at [`LockedView::at`], looking at
+/// [`LockedView::look_at`] (V21's Event_Camera_Control): the body stands
+/// still and takes no moves, as a rule's frozen orbit does. `None` hands
+/// control back to the body - or the corpse camera while dead.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LockedCamera {
+    pub player: u64,
+    pub view: Option<LockedView>,
+}
+impl ScriptOp for LockedCamera {
+    const CAPABILITY: &str = "player";
+    const NAME: &str = "lock_camera";
+    fn bounded(&self) -> bool {
+        self.view.as_ref().is_none_or(LockedView::valid)
+    }
+}
 
 /// Kick a player's real view (`HumanController.ClientStartViewShake`): the
 /// look turns out along `direction` (radians in the view plane, 0 up and

@@ -495,7 +495,7 @@ class ContentFingerprint(unittest.TestCase):
             (content / "bricks-pass-001").mkdir()
             (content / "bricks-pass-001" / "manifest.json").write_text("{}", encoding="utf-8")
             (content / "_regeneration" / "stamps").mkdir(parents=True)
-            stamp = content / "_regeneration" / "stamps" / "worlds-pass-006.json"
+            stamp = content / "_regeneration" / "stamps" / "catalog.json"
             stamp.write_text('{"inputs": "a"}', encoding="utf-8")
             first = gate.content_fingerprint(content)
             (content / "addons" / "Tool_Duplicator").mkdir(parents=True)
@@ -506,6 +506,27 @@ class ContentFingerprint(unittest.TestCase):
             (content / "worlds-pass-007").mkdir()
             self.assertNotEqual(gate.content_fingerprint(content), restamped)
         self.assertIsNone(gate.content_fingerprint(Path(folder) / "gone"))
+
+    def test_include_addons_sees_the_addons_the_release_ships(self):
+        import shutil
+        with tempfile.TemporaryDirectory() as folder:
+            content = Path(folder)
+            (content / "bricks-pass-001").mkdir()
+            (content / "addons" / "Tool_Example").mkdir(parents=True)
+            (content / "addons" / "Tool_Example" / "package.json").write_text("{}", encoding="utf-8")
+            first = gate.content_fingerprint(content, include_addons=True)
+            plain = gate.content_fingerprint(content)
+            # A deep edit inside an Add-On, then an Add-On added and removed:
+            # each changes what the release would ship, though the gate's
+            # fingerprint (installed Add-Ons excluded) does not move.
+            (content / "addons" / "Tool_Example" / "package.json").write_text('{"v": 1}', encoding="utf-8")
+            os.utime(content / "addons" / "Tool_Example" / "package.json", ns=(0, 0))
+            self.assertNotEqual(gate.content_fingerprint(content, include_addons=True), first)
+            (content / "addons" / "Tool_Other").mkdir()
+            self.assertNotEqual(gate.content_fingerprint(content, include_addons=True), first)
+            shutil.rmtree(content / "addons" / "Tool_Other")
+            self.assertNotEqual(gate.content_fingerprint(content, include_addons=True), first)
+            self.assertEqual(gate.content_fingerprint(content), plain)
 
 
 class PerfBudget(unittest.TestCase):

@@ -512,6 +512,7 @@ fn sounds(cx: &mut Ctx, pack: &mut bri_weapons::Pack) {
                 looping: flag("islooping", false),
                 local: !flag("is3d", true),
                 music: false,
+                stream_only: false,
                 package: None,
                 stock,
                 seconds: None,

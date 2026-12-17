@@ -37,25 +37,27 @@ pub fn look_clip<'a>(clips: &'a [Animation], shape: &'a Shape) -> Option<&'a Ani
     })
 }
 
-/// Every `look` clip in the pack.
-pub fn look_clips(pack: &Pack, root: &Path) -> Result<Vec<Animation>> {
+/// Every `look` clip in the pack. `content_root` is the content directory
+/// the merged pack's stamped asset directories are relative to; `root` is
+/// the base pack's own directory.
+pub fn look_clips(content_root: &Path, pack: &Pack, root: &Path) -> Result<Vec<Animation>> {
     let mut out = Vec::new();
     for asset in pack.assets.iter().filter(|a| {
         a.kind == "animation" && a.virtual_path.to_ascii_lowercase().ends_with("look.dsq")
     }) {
-        let clips: ClipSet = serde_json::from_slice(&read(root, asset, 8 << 20)?)?;
+        let clips: ClipSet = serde_json::from_slice(&read(content_root, root, asset, 8 << 20)?)?;
         out.extend(clips.animations.into_iter().filter(|a| a.name == "look"));
     }
     Ok(out)
 }
 
-fn read(root: &Path, asset: &Asset, limit: u64) -> Result<Vec<u8>> {
+fn read(content_root: &Path, root: &Path, asset: &Asset, limit: u64) -> Result<Vec<u8>> {
     let path = Path::new(&asset.path);
     ensure!(
         !path.is_absolute() && path.components().all(|c| matches!(c, Component::Normal(_))),
         "unsafe vehicle asset path"
     );
-    let path = crate::asset_root(root, asset).join(path);
+    let path = crate::asset_root(content_root, root, asset).join(path);
     ensure!(
         std::fs::metadata(&path)?.len() < limit,
         "vehicle asset too large"
@@ -181,12 +183,14 @@ impl Definition {
 }
 
 impl Pack {
-    /// Sample each gunner's muzzle node along its model's `look` clip.
-    pub fn attach_muzzle_tracks(&mut self, root: &Path) -> Result<()> {
+    /// Sample each gunner's muzzle node along its model's `look` clip. A
+    /// pack loaded from disk carries no package stamps, so its own directory
+    /// serves as both roots.
+    pub fn attach_muzzle_tracks(&mut self, content_root: &Path, root: &Path) -> Result<()> {
         if self.definitions.iter().all(|d| d.weapon.is_none()) {
             return Ok(());
         }
-        let clips = look_clips(self, root)?;
+        let clips = look_clips(content_root, self, root)?;
         for i in 0..self.definitions.len() {
             let d = &self.definitions[i];
             if d.weapon.is_none() {
@@ -198,7 +202,7 @@ impl Pack {
                 .iter()
                 .find(|a| &a.path == model)
                 .with_context(|| format!("Vehicle {} weapon model is missing", d.id))?;
-            let shape: Shape = bri_gltf::read_model(&read(root, asset, 32 << 20)?)?;
+            let shape: Shape = bri_gltf::read_model(&read(content_root, root, asset, 32 << 20)?)?;
             shape.validate()?;
             let Some(clip) = look_clip(&clips, &shape) else {
                 continue;
@@ -249,11 +253,13 @@ mod tests {
         }
     }
     fn pack() -> (Pack, std::path::PathBuf) {
-        let root = bri_package::testing::pack_dir(
-            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content"),
-            "vehicles",
-        );
-        (Pack::load(root.join("vehicles.json")).unwrap(), root)
+        // The merged catalog: the base pack when one fills the role, then
+        // each Add-On's (the hollowed base stub was removed 2026-12-15).
+        // Every merged asset is stamped with its package's dir, resolved
+        // against the content root, so the root returned here is that
+        // content root.
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
+        (crate::merge::load_native(&root), root)
     }
     /// The barrel turns one-for-one with the aim: the hinge-to-muzzle line
     /// keeps a fixed angle to the firing direction across the look range, and
@@ -262,7 +268,9 @@ mod tests {
     #[ignore = "requires the converted native vehicle pack"]
     fn shots_leave_the_posed_barrel_mouth_at_every_pitch() -> Result<()> {
         let (pack, root) = pack();
-        let clips = look_clips(&pack, &root)?;
+        // The merged pack stamps every asset with its package's dir,
+        // resolved against the content root `root` here.
+        let clips = look_clips(&root, &pack, &root)?;
         for id in [
             "v20.vehicle.tankvehicle",
             "v20.vehicle.tankturretplayer",
@@ -273,7 +281,7 @@ mod tests {
             assert_eq!(weapon.look_muzzle.len(), MUZZLE_SAMPLES, "{id}");
             let model = d.attachment_model.as_ref().unwrap_or(&d.model);
             let asset = pack.assets.iter().find(|a| &a.path == model).unwrap();
-            let shape: Shape = bri_gltf::read_model(&read(&root, asset, 32 << 20)?)?;
+            let shape: Shape = bri_gltf::read_model(&read(&root, &root, asset, 32 << 20)?)?;
             let clip = look_clip(&clips, &shape).unwrap();
             let hinge = shape
                 .nodes

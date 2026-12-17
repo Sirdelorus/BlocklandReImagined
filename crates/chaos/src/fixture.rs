@@ -143,7 +143,7 @@ pub fn synthetic() -> Result<Fixture> {
     session.set_vehicle_pack(
         vehicles,
         bri_sim::bot_kind::BotPack::from_json(include_bytes!(
-            "../../../packages/blockhead_bot/assets/bots.json"
+            "../../../packages/bot_blockhead/assets/bots.json"
         ))?
         .bots,
     )?;

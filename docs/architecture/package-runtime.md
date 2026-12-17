@@ -56,7 +56,8 @@ locks the map list to it.
 ```
 
 `add_ons` may name only the mode's own package and its direct dependencies
-(`set.mode.add_on`), so turning the mode on turns on what it runs. A `map`
+or optional dependencies (`set.mode.add_on`), so turning the mode on turns
+on what it runs; an optional Add-On runs only while it is enabled. A `map`
 with a `:` must be a world one of those Add-Ons (or their dependencies)
 provides (`set.mode.map`); a plain map name is a base map. Name, 1–48
 characters; description, up to 512; up to 64 Add-Ons.

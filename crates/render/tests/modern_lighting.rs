@@ -52,6 +52,7 @@ fn modern_dynamic_real_maps_without_legacy_preparation() -> Result<()> {
             wgpu::TextureFormat::Rgba8Unorm,
             1,
             Some(settings),
+            false,
         );
         renderer.set_dynamic_lights(&device, &queue, &lights)?;
         let scene = renderer.upload(&device, &queue, &map.scene)?;
@@ -242,12 +243,25 @@ fn modern_loader_requires_neither_baked_images_nor_legacy_preparation() -> Resul
 #[test]
 fn modern_shadows_off_stays_live_and_mode_switches_do_not_leak_residuals() -> Result<()> {
     let (device, queue) = gpu()?;
-    let target = color_target(&device, wgpu::TextureFormat::Rgba8Unorm, 128, 128);
+    for specialize in [false, true] {
+        check_mode_switches(&device, &queue, specialize)?;
+    }
+    Ok(())
+}
+
+fn check_mode_switches(device: &wgpu::Device, queue: &wgpu::Queue, specialize: bool) -> Result<()> {
+    let target = color_target(device, wgpu::TextureFormat::Rgba8Unorm, 128, 128);
     let mut renderer =
-        SceneRenderer::with_settings(&device, wgpu::TextureFormat::Rgba8Unorm, 1, None);
+        SceneRenderer::with_settings(device, wgpu::TextureFormat::Rgba8Unorm, 1, None, specialize);
     let sun = Vec3::NEG_Y;
     let data = floor(sun, 0.);
-    let scene = renderer.upload(&device, &queue, &data)?;
+    let scene = renderer.upload(device, queue, &data)?;
+    if specialize {
+        // Match startup with Soft Shading off. Both live modes need to be
+        // ready for the first draw, before any background worker can help.
+        renderer.prepare_lighting_pipelines(false, false);
+        renderer.set_background_pipelines(true);
+    }
     let mut lighting = lamp_lighting(Vec3::new(0., 12., 0.));
     lighting.lights[0].color = [0.25; 3];
     lighting.lights[0].inner = 20.;
@@ -255,16 +269,20 @@ fn modern_shadows_off_stays_live_and_mode_switches_do_not_leak_residuals() -> Re
     let mut camera = Camera::perspective([0., 22., 0.1], [0.; 3], 1., 1.4, 0.05, 400.);
     camera.sun_color = [0.; 4];
     camera.ambient = [0.1, 0.1, 0.1, 2.];
-    let mut frame = |renderer: &mut SceneRenderer, mode: f32| -> Result<i32> {
-        camera.ambient[3] = mode;
-        renderer.update_camera(&queue, &camera);
-        let pixels = render(&device, &queue, renderer, &target, &[&scene], &[], &[])?;
-        Ok(i32::from(pixels[((64 * 128 + 64) * 4) as usize + 1]))
-    };
-    for _ in 0..2 {
+    // With a neutral sky the floor must keep the same lamp and ambient
+    // through a Soft Shading toggle, including on specialized pipelines.
+    camera.sky_bands = [[[1.0; 4]; 8]; 16];
+    for soft in [false, true, false] {
+        let mut frame = |renderer: &mut SceneRenderer, mode: f32| -> Result<i32> {
+            camera.ambient[3] = mode;
+            camera.set_sky_ambient(soft && mode != 0.);
+            renderer.update_camera(queue, &camera);
+            let pixels = render(device, queue, renderer, &target, &[&scene], &[], &[])?;
+            Ok(i32::from(pixels[((64 * 128 + 64) * 4) as usize + 1]))
+        };
         renderer.set_light_volume(
-            &device,
-            &queue,
+            device,
+            queue,
             Some(&bri_render::light_volume::LightVolume {
                 origin: [-100.; 3],
                 cell: 200.,
@@ -273,15 +291,18 @@ fn modern_shadows_off_stays_live_and_mode_switches_do_not_leak_residuals() -> Re
                 rays: 0,
             }),
         )?;
-        renderer.set_map_lighting(&device, &queue, Some(&lighting), false)?;
+        renderer.set_map_lighting(device, queue, Some(&lighting), false)?;
         assert!(
             (frame(&mut renderer, 2.)? - 77).abs() <= 2,
             "Unified keeps its legacy surface"
         );
-        renderer.set_dynamic_lights(&device, &queue, &lighting.lights)?;
+        renderer.set_dynamic_lights(device, queue, &lighting.lights)?;
         let live = frame(&mut renderer, 3.)?;
-        assert!(live > 80 && live < 130, "live unshadowed lamp {live}");
-        renderer.set_map_light_tints(&queue, &[Vec3::ZERO]);
+        assert!(
+            live > 80 && live < 130,
+            "live unshadowed lamp {live}, specialize={specialize}, soft={soft}"
+        );
+        renderer.set_map_light_tints(queue, &[Vec3::ZERO]);
         assert!(
             (frame(&mut renderer, 3.)? - 26).abs() <= 2,
             "Dynamic retains only explicit ambient, neither map residual nor baked illumination"

@@ -14,7 +14,7 @@ cargo run --release --locked --bin bri-audio-import -- `
   --out-root ..\..\content `
   --evidence ..\..\artifacts\native-audio `
   --coverage ..\..\docs\research\audio\coverage.md
-cargo run --release --locked --bin bri-audio-evidence -- --pack ..\..\content\audio-pack-002 --out ..\..\artifacts\native-audio
+cargo run --release --locked --bin bri-audio-evidence -- --pack ..\..\content\base\data/audio --out ..\..\artifacts\native-audio
 ```
 
 `--out-root` picks the first free `audio-pack-NNN`. An explicit `--out` must not
@@ -63,7 +63,7 @@ renamed into place.
 
 ## Outputs
 
-- `content/audio-pack-NNN/manifest.json` — runtime schema `bri.audio-pack` v1:
+- `content/base/audio-pack-NNN/manifest.json` — runtime schema `bri.audio-pack` v1:
   clips, descriptions, sounds, triggers, defaults, diagnostics.
 - `inventory.json` — schema `bri.audio-inventory` v1, the complete audit trail:
   archives, scripts with hashes, every audio file, every definition, bindings,

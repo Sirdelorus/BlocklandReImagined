@@ -136,6 +136,19 @@ pub(crate) const MUST: [u32; 2] = [Behaviour::Carry as u32, Behaviour::Arm as u3
 /// The same for an armed bot: an upgrade is weighed by the hold rule.
 pub(crate) const MUST_ARMED: [u32; 1] = [Behaviour::Carry as u32];
 
+impl Situation {
+    fn rise_limit(&self) -> f32 {
+        (self.step + RISE_SLACK).max(self.far * RISE_SHARE) + self.reach_up
+    }
+
+    /// The full-score part of the ordinary engagement band. An objective
+    /// can own the decision even when the autonomous score is disabled.
+    pub(super) fn in_band(&self) -> bool {
+        self.enemy
+            .is_some_and(|(distance, rise)| distance <= self.far && rise.abs() <= self.rise_limit())
+    }
+}
+
 /// 1 up to `edge`, falling to 0 over `width` past it.
 fn fade(value: f32, edge: f32, width: f32) -> f32 {
     (1.0 - (value - edge).max(0.0) / width.max(1e-3)).clamp(0.0, 1.0)
@@ -180,11 +193,7 @@ impl Behaviour {
                 let width = (s.far * FIGHT_FADE_SHARE).max(FIGHT_FADE);
                 0.8 * (1.0 - s.spared)
                     * fade(distance, s.far, width)
-                    * fade(
-                        rise.abs(),
-                        (s.step + RISE_SLACK).max(s.far * RISE_SHARE) + s.reach_up,
-                        FIGHT_FADE,
-                    )
+                    * fade(rise.abs(), s.rise_limit(), FIGHT_FADE)
             }),
             // Empty-handed, before going after an enemy or an objective
             // that wants one beaten; armed, an upgrade by its worth.
@@ -558,6 +567,11 @@ mod tests {
             ..above
         };
         assert_eq!(pick(Chase, &ranged), Fight);
+        assert!(!above.in_band());
+        assert!(
+            ranged.in_band(),
+            "the objective approach uses the same vertical reach"
+        );
     }
 
     /// At the band's edge it keeps doing what it does: no flip-flop as the

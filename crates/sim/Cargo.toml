@@ -35,6 +35,7 @@ windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_
 libc = "0.2"
 
 [dev-dependencies]
+bri-bls = { path = "../bls" }
 tempfile.workspace = true
 
 # CLI probes have no unit tests; keep building the actual executables,

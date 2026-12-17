@@ -8,7 +8,10 @@ wind-derived UV velocity. Original formats remain outside the runtime graph.
 The runtime verifies image hashes/dimensions and bounds compressed reads and total
 declared sky image memory before uploading textures.
 
-The current client uses `content/map-bundle-014`, covering all 14 reference maps.
+The current client covers all 14 reference maps through self-contained Add-On
+folders (`content/addons/map_*`), each shipping its own asset index, lighting
+sidecar and baked volumes; the former base bundle `content/base/map-bundle-017`
+is retired.
 Primary geometry and resources come from the new E: reference via maps-pass-006.
 Mission lighting is baked from the reference originals by the converter; see
 content-conversion.md. Remaining lighting gaps are listed there.

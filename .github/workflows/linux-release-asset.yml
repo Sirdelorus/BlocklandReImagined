@@ -1,10 +1,10 @@
 # Builds the Linux zip. It builds the client on the oldest supported Ubuntu
-# (glibc 2.35), takes the content and the bundled original Add-Ons from the
-# same draft releases the Windows build fetches (tools/ci_content.py,
-# tools/addon_bundle.py), packages with tools/package_playtest.sh and keeps
-# the zip as the linux-release artifact. release.yml calls it alongside the
-# Windows build; run on its own with publish on, it adds the zip to an
-# existing release. It never replaces an asset.
+# (glibc 2.35), takes the content — the release's Add-Ons included — from
+# the same draft releases the Windows build fetches (tools/ci_content.py),
+# packages with tools/package_playtest.sh and keeps the zip as the
+# linux-release artifact. release.yml calls it alongside the Windows build;
+# run on its own with publish on, it adds the zip to an existing release.
+# It never replaces an asset.
 name: linux-release-asset
 
 on:
@@ -75,16 +75,11 @@ jobs:
           shared-key: release-linux
       - uses: mozilla-actions/sccache-action@v0.0.9
 
-      # The same private content and credited original Add-Ons the Windows
-      # build fetches; publish_release.py checks the three zips' base content
+      # The same private content the Windows build fetches;
+      # publish_release.py checks the three zips' base content
       # is byte-identical before a release is published.
       - name: Fetch the generated v20 content
         run: python3 tools/ci_content.py fetch
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-
-      - name: Fetch the Add-On bundle
-        run: python3 tools/addon_bundle.py fetch
         env:
           GITHUB_TOKEN: ${{ github.token }}
 

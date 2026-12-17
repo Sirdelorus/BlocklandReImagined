@@ -2,10 +2,9 @@
 
 An Add-On can describe a supported desired gameplay state through
 `bot_objectives(p)`. The host's existing bounded planner combines ordinary
-pickup and movement actions; your real pickup and zone callbacks still perform
-carriage, return, scoring and round completion. The query supplies no commands,
-bot waypoints or replacement AI script. This is the current v0.2.2 alpha seam,
-not a frozen beta API.
+pickup, movement, boarding and driving actions. Your ordinary rules still
+perform carriage, return, scoring and round completion. The query describes
+what the rules accept. The planner owns the controls. This alpha API may change.
 
 Bots must be actual MiniGame participants, alive, and have the `objective`
 behavior enabled in their kind. The supplied Blockhead enables it. Immediate
@@ -157,6 +156,100 @@ claimant capacity releases that assignment; a guard does not wait for death or
 an approach timeout to learn that its post is no longer available. A still-live
 assignment remains useful while the bot fights threats around it.
 
+## Drive a vehicle to a place
+
+A mode can offer a destination to the driver of a particular wheeled
+vehicle. Offer the next useful part of the road. A race with only a finish
+line can use the bends in its road as guidance without making any of them
+a scoring gate. The same declaration works for a delivery.
+
+```rhai
+fn bot_objectives(p) {
+    if !get_player(p, "entered") { return []; }
+    let car = get_player(p, "car");
+    let road = get_player(p, "destination");
+    [#{kind: "drive", id: "course", vehicle: car, at: road,
+       completion: #{scope: "player", key: "progress"}}]
+}
+```
+
+- Declare `bot_objectives: true` and the player state in the behaviour.
+  Supply a live numeric vehicle ID and a finite destination in world
+  coordinates. A mode that creates entrants can use `add_bot` in the
+  MiniGame. Assign an actual car to each driver. `players()` lists humans,
+  `bots()` lists bots and `player(id)` reads either.
+- The driver approaches the control seat on foot. Normal boarding,
+  permissions, seat occupancy and vehicle physics apply. Power the
+  vehicle down during the countdown and restore power at the start.
+  A driver may wait at the controls. Drivers can share the road.
+- Use authoritative events or observations for progress. For example,
+  track the vehicle's driver with `on_object`, verify the driver is
+  in the race and observe their position along the course. A mounted
+  passenger does not identify the driver. Publish the next destination
+  and increment a monotonic player counter in the same update. A lap
+  can wrap its road index while the counter keeps rising. At the finish,
+  run the same rules for all entrants, increment progress and withdraw
+  the offer. A point or an AI prediction never awards a win.
+- For a continuous road, supply `exit` with the position of the following
+  bend. It declares a direct drive to `at` and tells the driver which way
+  the road continues. The driver can turn in early and carry speed through
+  the bend. Use only on a clear stretch of road. Leave it out to let the
+  driver find a path to a destination and brake on arrival. Each offer
+  still needs its own observed progress before the next one takes over.
+- Use optional `lookahead` for up to three more points in order **after**
+  `exit`. The driver works back from the bends using the measured braking
+  distances of this vehicle. A preview can slow the approach. It never
+  skips a direction or earns progress. For example, use
+  `at:[10,0,0], exit:[18,0,0], lookahead:[[18,0,10],[30,0,10]]`
+  to show a pair of close turns before the driver reaches the first.
+- When the leg from `at` to `exit` crosses a gap, set `next_launch` to
+  that leg's takeoff. Set `launch` on the actual crossing offer once the
+  mode observes progress. The preview helps the driver line up early and
+  use extra throttle when behind the required pace. It cannot authorize
+  crossing the edge. Both preview fields require an
+  `exit`. See [drafting directions from a recording](drive-route.md).
+- On these continuous stretches, the bot's existing surprise strength
+  controls how much drivers vary. Faster cruisers brake earlier for bends.
+  Others cruise more slowly and brake later. The variation is stable per
+  bot and drops out on declared jumps. Zero strength gives the common
+  pace. All drivers use the same handling limits for a given vehicle.
+  Following distance and willingness to pass also vary with driving style.
+  Drivers can pass slower moving vehicles on a clear, level straight with
+  room for a supported lane change and a return before the next direction.
+  The driver checks nearby traffic, dry ground and collision clearance.
+  Passing is disabled on jump approaches.
+- A blocked driver can back up when the rear is clear. If it abandons a
+  stalled drive, the planner briefly excludes that same assignment. A
+  new destination, takeoff, vehicle or progress can prompt a fresh attempt.
+  Changing only the offer weight or advisory preview cannot reset a stall.
+- For a straight jump, set `launch: [x, y, z]` at the actual lip. The
+  approach can be an uphill ramp or a level road ending above a lower
+  deck. The driver checks the incline across the wheelbase. For a level
+  takeoff all three ground probes must agree that the road ends there.
+  Wide roads can accommodate parallel drivers. The engine checks each
+  driver's actual lane, including the projected sideways travel.
+  A grounded driver still accelerating on the approach can count the
+  remaining run-up using that vehicle's measured acceleration. The last
+  chassis length requires enough actual speed to clear the gap. Traffic,
+  steering and a blocked landing can still make the driver brake.
+- Place `at` on the receiving road, with room to land and stop. A shallow
+  incline can lead to that point. The driver follows connected ground
+  back from `at` to the predicted landing and checks wheel support,
+  liquid and full hull clearance. Keep the direction close enough to
+  the landing to trace that road within 64 half-lengths of the vehicle.
+  Give another direction after a bend. A single straight jump cannot
+  describe a banked hairpin or an inverted loop.
+- Advance the progress counter when handing off between consecutive
+  jumps. A driver already braking for a drop can proceed while grounded
+  if the next direction identifies a safe crossing. Give drivers a
+  straight run-up. A last-minute turn can still leave too little speed.
+  No objective supplies a launch speed, steering input, transform or force.
+
+See [the headless race](../../crates/chaos/tests/bot_racing.rs) for
+a small mode and [its raised course](../../crates/chaos/tests/support/ramp.rs)
+for the geometry. A legacy finish brick by itself does not describe which
+road, fork or gap a racer should take. Track authors own that information.
+
 ## What each binding means
 
 | Field | Current meaning |
@@ -226,8 +319,8 @@ describe an existing native hold with this `bot` fragment:
 }
 ```
 
-This matches the [Gravity Gun tool](../../packages/showcase/gravity-gun-tool/assets/weapons.json)
-and its [real hold/release policy](../../packages/showcase/gravity-gun/gravity.rhai).
+This matches the [Gravity Gun tool](../../packages/showcase/gravity-gun/content/assets/weapons.json)
+and its [real hold/release policy](../../packages/showcase/gravity-gun/server/gravity.rhai).
 The image must have command-backed mechanics, no projectile or melee, and
 `fire: "hold"`; manipulation requires finite `0 < near < reach <= 2000` and
 positive force. The descriptor must accurately match native acquisition,

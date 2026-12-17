@@ -427,6 +427,133 @@ fn rebound_damping_soaks_a_landing_on_long_springs() {
     );
 }
 
+/// Braking at full lock: v20's brake locks the front tyres, and a locked
+/// tyre spends its friction circle sliding straight, so the nose barely
+/// turns through the stop. `brake_assist` keeps each rolling wheel's spin
+/// above its share of the rolling speed — the tyre keeps slip room to
+/// steer with, the ABS trade — at the cost of some stopping distance.
+#[test]
+fn brake_assist_keeps_a_stopping_vehicle_steering() {
+    const RADIUS: f32 = 0.55; // the buggy's wheel radius
+    let run = |assist: f32| {
+        let pack = warthog(|d| {
+            d.brake_assist = assist;
+            d.steering.keyboard_override = true;
+        });
+        let (mut v, mut w) = spawn(pack, [0., 1.5, 0.]);
+        settle(&mut v, &mut w);
+        board(&mut v, &w);
+        for _ in 0..seconds(5.) {
+            step(&mut v, &mut w, throttle());
+        }
+        let pre = step(&mut v, &mut w, throttle());
+        let start = heading(&pre.transform);
+        let mut brake = throttle();
+        brake.brake = true;
+        brake.strafe = 1.;
+        let mut s = pre;
+        let mut locked = 0;
+        let mut total = 0;
+        for _ in 0..seconds(2.5) {
+            s = step(&mut v, &mut w, brake);
+            let rolling = Vec3::from(s.velocity).length() / RADIUS;
+            for i in 0..2 {
+                if s.wheel_contact[i] && rolling > 5. {
+                    total += 1;
+                    locked += (s.wheel_tire[i].spin.abs() < 1.) as i32;
+                }
+            }
+        }
+        (heading(&s.transform) - start, locked, total)
+    };
+    let (v20_turn, v20_locked, total) = run(0.);
+    let (assisted_turn, assisted_locked, _) = run(0.95);
+    eprintln!(
+        "braking at full lock: v20 turns {v20_turn:.2} rad with {v20_locked}/{total} front ticks \
+locked, brake_assist 0.95 turns {assisted_turn:.2} rad with {assisted_locked} locked"
+    );
+    assert!(v20_locked > 0, "v20's brake locks the front tyres");
+    assert_eq!(assisted_locked, 0, "assist never lets a rolling wheel lock");
+    assert!(
+        assisted_turn > v20_turn + 0.3,
+        "{assisted_turn} turning against {v20_turn}"
+    );
+}
+
+/// The floor is the pedal's alone: a reversed throttle's brake (a
+/// `throttle_brakes` pack) keeps v20's crisp lockup stop, because that
+/// stop is what turns a kart around — the floor's stretch-limited
+/// braking drags it out while a held steer yaws the wrong way (the
+/// speedkart pack's reverse-turn repro measures 0.72 s against 0.26 s
+/// from 6 m/s when the floor reaches the reversed throttle).
+#[test]
+fn brake_assist_leaves_a_pulled_back_stop_crisp() {
+    let back = Controls {
+        throttle: -1.,
+        ..throttle()
+    };
+    let (_, _, v20) = launch_and_stop(warthog(|_| {}), 5., back, 6.);
+    let (_, _, assisted) = launch_and_stop(warthog(|d| d.brake_assist = 0.95), 5., back, 6.);
+    eprintln!("pulling back: v20 stops in {v20} s, brake_assist 0.95 in {assisted} s");
+    assert!(
+        (assisted - v20).abs() < 0.02,
+        "the assist softened the pull-back: {assisted} s against v20's {v20} s"
+    );
+}
+
+/// Full lock at speed: without `downforce` the buggy's tyres spend half
+/// the window past their friction circle and the circle runs wide. The
+/// wing's grip bonus grows with the square of the ground speed, so at
+/// speed the circles grow with it — a tighter line, no slipping — while
+/// the springs, the ride height and the load transfer stay v20's.
+#[test]
+fn downforce_pins_the_tyres_through_a_high_speed_turn() {
+    let circle = |downforce: f32| {
+        let pack = warthog(|d| {
+            d.downforce = downforce;
+            d.steering.keyboard_override = true;
+        });
+        let (mut v, mut w) = spawn(pack, [0., 1.5, 0.]);
+        settle(&mut v, &mut w);
+        board(&mut v, &w);
+        let mut steer = throttle();
+        steer.strafe = 1.;
+        let mut radii = vec![];
+        let mut slipping = 0;
+        let mut total = 0;
+        for i in 0..seconds(6.) {
+            let s = step(&mut v, &mut w, steer);
+            if i >= seconds(4.) {
+                let speed = Vec3::from(s.velocity).length();
+                let yaw = s.angular_velocity[1].abs();
+                if yaw > 0.05 {
+                    radii.push(speed / yaw);
+                }
+                for t in &s.wheel_tire {
+                    total += 1;
+                    slipping += t.slipping as i32;
+                }
+            }
+        }
+        let radius: f32 = radii.iter().sum::<f32>() / radii.len().max(1) as f32;
+        (radius, slipping, total)
+    };
+    let (plain_radius, plain_slip, total) = circle(0.);
+    let (winged_radius, winged_slip, _) = circle(40.);
+    eprintln!(
+        "full-lock circle: plain runs {plain_radius:.1} m with {plain_slip}/{total} slipping tyre \
+ticks, downforce 40 runs {winged_radius:.1} m with {winged_slip} slipping"
+    );
+    assert!(
+        winged_radius < plain_radius * 0.75,
+        "{winged_radius} against {plain_radius}"
+    );
+    assert!(
+        winged_slip < plain_slip,
+        "{winged_slip} against {plain_slip}"
+    );
+}
+
 #[test]
 fn four_wheel_steering_turns_tighter() {
     // At a walking pace, where the rear's steering shows, not the tyres'

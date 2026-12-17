@@ -143,6 +143,7 @@ async fn change_map_runs_the_add_ons_the_host_started_with_and_keeps_their_state
         game_version: None,
         bot_tuning: None,
         bot_overrides: None,
+        world_saves: None,
     });
     // Start Game's path: the first map's session from the same setup.
     let (game, spawn_points) = setup.session(&setup.hosted("fixture")?, map("fixture"))?;
@@ -214,6 +215,7 @@ fn a_session_from_the_setup_has_everything_the_host_installs() -> Result<()> {
         game_version: None,
         bot_tuning: None,
         bot_overrides: None,
+        world_saves: None,
     };
     let (session, spawn_points) = setup.session(&setup.hosted("fixture")?, map("fixture"))?;
     assert_eq!(spawn_points, options().spawn_points);
@@ -231,30 +233,33 @@ fn a_game_runs_only_the_bots_whose_bodies_it_has() -> Result<()> {
     let packages = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages");
     let kinds = bri_net::content_identity::bot_kinds_from_files(&[
         (
-            "blockhead_bot/assets/bots.json".into(),
-            packages.join("blockhead_bot/assets/bots.json"),
+            "bot_blockhead/assets/bots.json".into(),
+            packages.join("bot_blockhead/assets/bots.json"),
         ),
         (
             "playground-stomper/bots.json".into(),
-            packages.join("playground/playground-stomper/bots.json"),
+            packages.join("playground/playground-stomper/content/bots.json"),
         ),
         (
             "playground-fizzer/bots.json".into(),
-            packages.join("playground/playground-fizzer/bots.json"),
+            packages.join("playground/playground-fizzer/content/bots.json"),
         ),
     ])?;
     let set = PackageSet {
         schema_version: 1,
-        packages: ["playground-stomper", "playground-stomper-look"]
-            .into_iter()
-            .map(|id| PackageEntry {
-                id: id.into(),
-                version: "1.0.0".into(),
-                side: Side::Shared,
-                dir: id.into(),
-                role: None,
-            })
-            .collect(),
+        packages: [
+            ("playground-stomper", "playground-stomper/content"),
+            ("playground-stomper-look", "playground-stomper-look"),
+        ]
+        .into_iter()
+        .map(|(id, dir)| PackageEntry {
+            id: id.into(),
+            version: "1.0.0".into(),
+            side: Side::Shared,
+            dir: dir.into(),
+            role: None,
+        })
+        .collect(),
     };
     let catalog = Catalog::load(&packages.join("playground"), &set, true)
         .map_err(|e| anyhow::anyhow!("{e:?}"))?;
@@ -353,6 +358,7 @@ fn cmd_look(p) { set("seen", host_data("vault")); }
         game_version: None,
         bot_tuning: None,
         bot_overrides: None,
+        world_saves: None,
     };
     let send = |session: &mut bri_sim::session::Session, owner, seq, command: &str, args| {
         session
@@ -408,12 +414,12 @@ fn bot_reload_keeps_only_the_bots_the_game_can_run() -> Result<()> {
     let packages = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages");
     let files = [
         (
-            "blockhead_bot/assets/bots.json".to_string(),
-            packages.join("blockhead_bot/assets/bots.json"),
+            "bot_blockhead/assets/bots.json".to_string(),
+            packages.join("bot_blockhead/assets/bots.json"),
         ),
         (
             "playground-fizzer/bots.json".to_string(),
-            packages.join("playground/playground-fizzer/bots.json"),
+            packages.join("playground/playground-fizzer/content/bots.json"),
         ),
     ];
     let mut content = content();
@@ -436,6 +442,7 @@ fn bot_reload_keeps_only_the_bots_the_game_can_run() -> Result<()> {
             overrides: None,
         }),
         bot_overrides: None,
+        world_saves: None,
     };
     let (mut session, spawn_points) = setup.session(&setup.hosted("fixture")?, map("fixture"))?;
     let admin = session.join("Admin".into(), spawn_points[0], true)?;

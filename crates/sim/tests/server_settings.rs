@@ -228,3 +228,116 @@ fn a_restart_setting_waits_for_the_next_start_or_map() {
         "the map load took the host's"
     );
 }
+
+/// The Ragdoll Add-On's `gibbing` toggle, as the Add-On declares it: on
+/// by default, riding `Vitals::gibbing` to every client; the host turns
+/// it off in Add-On Settings and both the replicated toggle and the
+/// killing blow's verdict follow — a body over twice its max health
+/// lies down whole.
+#[test]
+fn the_ragdoll_gibbing_toggle_rides_the_vitals_and_the_verdict() {
+    let root = Root(std::env::temp_dir().join(format!(
+        "bri-server-settings-{}-gibbing",
+        std::process::id()
+    )));
+    // The toggle as the Ragdoll Add-On declares it.
+    let dir = root.0.join("ragdoll-rules");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("package.json"),
+        json!({
+            "schema_version": 1, "id": "ragdoll-rules", "version": "1.0.0", "api": 1,
+            "name": "Ragdoll (host rules)", "license": "CC0-1.0", "capabilities": [],
+            "provides": [
+                { "kind": "behaviour", "id": "ragdoll-rules:behaviour/main", "file": "behaviour.json" },
+                { "kind": "script", "id": "ragdoll-rules:script/main", "file": "main.rhai" }
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("behaviour.json"),
+        json!({
+            "schema_version": 1,
+            "script": "main.rhai",
+            "settings": [
+                { "key": "gibbing", "title": "Ragdoll gibbing", "scope": "server",
+                  "type": "bool", "default": true }
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(dir.join("main.rhai"), "").unwrap();
+    let catalog = Arc::new(
+        Catalog::load(
+            &root.0,
+            &PackageSet {
+                schema_version: 1,
+                packages: vec![PackageEntry {
+                    id: "ragdoll-rules".into(),
+                    version: "1.0.0".into(),
+                    side: Side::Server,
+                    dir: "ragdoll-rules".into(),
+                    role: None,
+                }],
+            },
+            true,
+        )
+        .unwrap_or_else(|e| panic!("{e:#?}")),
+    );
+    let mut s = Session::new(
+        Simulation::new(
+            World::new("Gib".into(), "gib".into(), vec![[1.0; 4]]),
+            Definitions::default(),
+            vec![
+                rapier3d::prelude::ColliderBuilder::cuboid(200.0, 0.5, 200.0)
+                    .translation(rapier3d::prelude::Vector::new(0.0, -0.5, 0.0)),
+            ],
+        )
+        .unwrap(),
+    );
+    s.set_spawn_points(vec![Vec3::new(0.0, 0.05, 0.0)]).unwrap();
+    s.install_packages(catalog, None).unwrap();
+    let a = s
+        .join("Alpha".into(), Vec3::new(0.0, 0.05, 0.0), true)
+        .unwrap();
+    let steps = |s: &mut Session, n: usize| {
+        for _ in 0..n {
+            s.step().unwrap();
+        }
+    };
+    // Past spawn protection.
+    steps(&mut s, 320);
+    let centre = Vec3::new(0.0, 1.05, 0.0);
+    // Declared and untouched: on, and a blow over twice the max takes
+    // the body apart.
+    assert!(s.vitals()[&a].gibbing, "gibbing rides on by default");
+    s.explode(centre, 4.0, 500.0, 0.0, None, 0.0, None, "test", None)
+        .unwrap();
+    assert!(s.vitals()[&a].gib, "500 on 100 takes the body apart");
+    // The host turns it off in Add-On Settings.
+    let mut settings = s.server_settings().clone();
+    settings
+        .addon_settings
+        .insert("ragdoll-rules:gibbing".into(), V::Bool(false));
+    s.command(
+        a,
+        1,
+        Command::Admin(Request::new(Action::HostConfigure { settings })),
+    )
+    .unwrap();
+    assert!(!s.vitals()[&a].gibbing, "the toggle rides off");
+    // A fresh life, and the same blow lies down whole.
+    steps(&mut s, 125);
+    s.command(a, 2, Command::Respawn).unwrap();
+    assert!(s.vitals()[&a].alive);
+    steps(&mut s, 320);
+    s.explode(centre, 4.0, 500.0, 0.0, None, 0.0, None, "test", None)
+        .unwrap();
+    let vitals = s.vitals();
+    assert!(!vitals[&a].alive);
+    assert!(!vitals[&a].gibbing, "still off through the kill");
+    assert!(!vitals[&a].gib, "the toggle-off blow lies down whole");
+}

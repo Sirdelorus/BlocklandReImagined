@@ -30,14 +30,19 @@ impl App {
         }
         let mut listener = bri_audio::Listener::default();
         // `setTimeScale` slows or speeds the whole game, not the interface:
-        // every in-world visual advances by `game_elapsed`; only the UI,
-        // camera easing and audio mixing use wall time.
+        // every in-world visual advances by `game_elapsed`; only the UI and
+        // camera easing use wall time. Audio plays at the world's rate -
+        // pitch and tempo bend with the scale, as V20/V21 did.
         let scale = self
             .net
             .attempt
             .as_ref()
             .and_then(|a| a.view.as_ref())
             .map_or(1.0, |v| v.time_scale);
+        if scale != self.audio_time_scale {
+            self.audio_time_scale = scale;
+            self.audio.set_time_scale(scale);
+        }
         let game_elapsed = elapsed.mul_f32(scale);
         self.avatar.animation_time += game_elapsed.as_secs_f64().min(0.25);
         self.avatar.preview_time += elapsed.as_secs_f64().min(0.25);
@@ -106,6 +111,10 @@ impl App {
         let mouse = self.ui.core.mouse_settings();
         self.controls
             .set_invert_prefs(mouse.invert, mouse.vehicle_invert);
+        // The chase camera toggle: off, the vehicle's chase and orbit cams
+        // ride stiff, locked to the vehicle instead of trailing its turn.
+        self.controls
+            .set_chase_smoothing(prefs.bool_or(bri_ui::screens::options::SMOOTH_CHASE_CAM, true));
         let prefs = &self.ui.core.prefs;
         let steering = steering_prefs(prefs);
         if let Some(a) = self.net.attempt.as_ref().filter(|a| a.entered)
@@ -498,6 +507,16 @@ impl App {
                         orbit.map_or(0.0, |o| o.lag),
                         game_elapsed.as_secs_f32(),
                     );
+                    // A driver's chase camera trails the vehicle's heading
+                    // by `camera.lag`; an orbiting camera trails its pivot
+                    // instead, and every other seat rides rigidly.
+                    let chase = matches!(role, SeatRole::StrafeDriver | SeatRole::MouseDriver)
+                        && orbit.is_none();
+                    self.controls.trail_chase(
+                        chase.then(|| (forward.x.atan2(-forward.z), frame.position)),
+                        if chase { d.camera.lag } else { 0. },
+                        game_elapsed.as_secs_f32(),
+                    );
                     Some((
                         role,
                         forward.x.atan2(-forward.z),
@@ -510,6 +529,7 @@ impl App {
                 });
                 if riding.is_none() {
                     self.controls.trail_orbit(None, 0.0, 0.0);
+                    self.controls.trail_chase(None, 0.0, 0.0);
                     // A passenger on another player (no control object)
                     // turns on its seat like one on a vehicle.
                     let seat = ride.filter(|r| !r.steers).and_then(|r| {
@@ -688,6 +708,41 @@ impl App {
                         };
                         rotation *= glam::Quat::from_rotation_y(-turn);
                         yaw += turn;
+                        // A control-seat driver leans into a turn like v21's
+                        // SpeedKart rider: the body rolls about the seat's
+                        // forward by its steer angle. Positive steer turns
+                        // right (the host yaws it nose-right), so a negative
+                        // local-z roll tips the head over to the right with it.
+                        if vitals.alive
+                            && let Some(d) = self.vehicle_assets.definition(&info.definition)
+                            && !d.is_actor()
+                            && let Some(pose) = view.vehicle_poses.get(&vehicle)
+                        {
+                            // The host's copy of this driver's prefs, echoed in
+                            // the pose: with strafe steering the mouse only looks
+                            // around and never pitches the kart.
+                            let (strafe, _) = steering_in_use(Some(pose), &self.ui.core.prefs);
+                            if matches!(
+                                d.seat_role_for(usize::from(seat), strafe),
+                                SeatRole::MouseDriver | SeatRole::StrafeDriver
+                            ) && let Some(frame) = self.vehicles.frame(vehicle)
+                            {
+                                let limit = d.max_steering.max(0.01);
+                                rotation *= glam::Quat::from_rotation_z(
+                                    -RIDER_LEAN_MAX * (frame.steering / limit).clamped(-1., 1.),
+                                );
+                                // Mouse-steered karts also dip their nose by the
+                                // pitch steer (the host's `pitchForce`), so lean
+                                // forward with it: a positive pitch steer dips the
+                                // nose, which is a positive local-x rotation of the
+                                // rider; strafe-steered karts never pitch.
+                                if !strafe {
+                                    let pitch = (pose.mouse_steering[1] / limit).clamped(-1., 1.);
+                                    rotation *=
+                                        glam::Quat::from_rotation_x(RIDER_PITCH_LEAN_MAX * pitch);
+                                }
+                            }
+                        }
                         self.mounts.rider_rotations.insert(*owner, rotation);
                         let hands =
                             self.vehicles
@@ -829,6 +884,7 @@ impl App {
                 }
                 self.audio.sync_image_loops(&loops);
                 let mut engines = BTreeMap::new();
+                let dt = game_elapsed.as_secs_f32();
                 for (id, info) in &view.vehicles {
                     let (Some(d), Some(frame)) = (
                         self.vehicle_assets.definition(&info.definition),
@@ -836,8 +892,16 @@ impl App {
                     ) else {
                         continue;
                     };
+                    // Effective RPM for the simulated transmission: the
+                    // client tracks revs per vehicle and shifts up at
+                    // redline, so the same looping sound revs and drops
+                    // like a geared engine. One gear (the default) is the
+                    // old straight speed-to-pitch line.
+                    let speed = frame.velocity.length();
+                    let state = self.audio.engine_rpms.entry(*id).or_default();
+                    let rpm = crate::audio::engine_rpm(state, d, speed, dt);
                     // Layer n plays under the key of its vehicle and n.
-                    for (layer, e) in crate::audio::engine_loops(d, info, frame)
+                    for (layer, e) in crate::audio::engine_loops(d, info, frame, Some(rpm))
                         .into_iter()
                         .enumerate()
                     {
@@ -846,6 +910,22 @@ impl App {
                     // The squeal plays beside the engine, keyed apart from it.
                     if let Some(e) = crate::audio::skid_loop(d, info, frame) {
                         engines.insert(*id | 1 << 63, e);
+                    }
+                    // Its stereo (set_vehicle_stereo) loops at its body until
+                    // cleared or wrecked, keyed apart from the engine's.
+                    if let Some(track) = &info.stereo
+                        && !info.destroyed
+                        && frame.position.is_finite()
+                    {
+                        engines.insert(
+                            *id | 1u64 << 62,
+                            crate::audio::EngineLoop {
+                                sound: track.clone(),
+                                position: frame.position.to_array(),
+                                volume: 1.0,
+                                pitch: 1.0,
+                            },
+                        );
                     }
                 }
                 self.audio.sync_engines(&engines);
@@ -1895,6 +1975,8 @@ impl App {
                     ))
                 })
                 .collect();
+            // Slipping tyres streak dark marks on the ground beneath them.
+            self.fx.skid_marks.update(&drawn, &mut self.fx.decals);
             for burst in self
                 .fx
                 .wheel_contacts
@@ -2156,6 +2238,9 @@ impl App {
                     })
                     .cloned()
                     .collect();
+                self.addons
+                    .client_code
+                    .set_audio_listener(Vec3::from(listener.position));
                 let moved = self.addons.client_code.advance_physics(
                     game_elapsed.as_secs_f32().min(0.25),
                     building,
@@ -2163,6 +2248,10 @@ impl App {
                     &shots,
                 );
                 self.cosmetic_faults.absorb("Add-On bodies", moved);
+                for sound in self.addons.client_code.take_audio() {
+                    self.audio
+                        .contact_shaped(&sound.profile, sound.point, sound.seed, sound.voice);
+                }
             }
             self.fx
                 .brick_fades
@@ -2389,6 +2478,13 @@ impl App {
     }
 }
 
+/// How far a control-seat driver's body rolls into a full-steer turn,
+/// radians (v21 leaned the SpeedKart rider this way; its exact amount is
+/// not in the reference scripts, so take a modest tilt).
+const RIDER_LEAN_MAX: f32 = 0.25;
+/// How far the body pitches into a full pitch steer, radians: the kart dips
+/// its nose by `pitchForce` and the rider leans forward with it.
+const RIDER_PITCH_LEAN_MAX: f32 = 0.25;
 /// How near its source a sound's line may be stopped and still count as clear: the surface the source stands in or on.
 const SOUND_LINE_SLACK: f32 = 0.5;
 

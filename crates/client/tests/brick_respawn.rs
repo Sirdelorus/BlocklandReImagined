@@ -302,6 +302,7 @@ async fn knocked_out_and_back(f: &HostContent) -> Result<()> {
             client,
             host: Some(server),
             mods: Default::default(),
+            stream_source: None,
         },
     )
     .await?;
@@ -313,6 +314,7 @@ async fn knocked_out_and_back(f: &HostContent) -> Result<()> {
             client,
             host: None,
             mods: Default::default(),
+            stream_source: None,
         },
     )
     .await?;

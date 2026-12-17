@@ -723,6 +723,7 @@ fn a_thrown_image_hides_without_crashing_the_renderer(f: &ItemFixture) -> Result
         format,
         1,
         Some(bri_render::shadow::ShadowSettings::LOW),
+        false,
     );
     let mut camera =
         bri_render::scene::Camera::perspective([4., 3., 4.], [0.; 3], 1.0, 1.0, 0.05, 100.0);

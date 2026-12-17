@@ -79,7 +79,7 @@ fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let pack_dir = PathBuf::from(
         args.get(1)
-            .map_or("../../content/ui-pack-001", String::as_str),
+            .map_or("../../content/base/client/ui", String::as_str),
     );
     let out = PathBuf::from(
         args.get(2)

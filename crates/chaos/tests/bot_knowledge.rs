@@ -33,7 +33,7 @@ fn session(memory: f32, hitscan: bool) -> Session {
 fn session_with_home_radius(memory: f32, hitscan: bool, radius: f32) -> Session {
     let mut s = fixture::synthetic().unwrap().session;
     let mut kinds = BotPack::from_json(include_bytes!(
-        "../../../packages/blockhead_bot/assets/bots.json"
+        "../../../packages/bot_blockhead/assets/bots.json"
     ))
     .unwrap()
     .bots;
@@ -254,7 +254,7 @@ fn a_hole_bot_pursues_past_home_bounds_then_returns_when_the_fight_is_lost() {
     for radius in [8.0, 12.0] {
         let mut s = session_with_home_radius(1.0, false, radius);
         let mut kinds = BotPack::from_json(include_bytes!(
-            "../../../packages/blockhead_bot/assets/bots.json"
+            "../../../packages/bot_blockhead/assets/bots.json"
         ))
         .unwrap()
         .bots;
@@ -691,7 +691,7 @@ fn removing_a_rules_bot_releases_its_reservation_before_the_lease_expires() {
     const CART: &str = "test:vehicle/reservation-cart";
     let mut s = session(8.0, false);
     let mut kinds = BotPack::from_json(include_bytes!(
-        "../../../packages/blockhead_bot/assets/bots.json"
+        "../../../packages/bot_blockhead/assets/bots.json"
     ))
     .unwrap()
     .bots;
@@ -880,7 +880,7 @@ fn hook_removes_bots(mode: i64) -> (Game, Vec<OwnerId>) {
     // its hook run, in the hitter's own turn.
     let mut s = session(8.0, false);
     let mut kinds = BotPack::from_json(include_bytes!(
-        "../../../packages/blockhead_bot/assets/bots.json"
+        "../../../packages/bot_blockhead/assets/bots.json"
     ))
     .unwrap()
     .bots;

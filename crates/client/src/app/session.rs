@@ -34,6 +34,10 @@ pub(super) struct SessionState {
     /// for chat until they enter the game. It outlives the join attempt
     /// across an Add-On reload, so the player is not announced twice.
     pub(super) arrival: Option<HeldArrival>,
+    /// The streamed music feeds open with the host, by lower-case track:
+    /// each task writes the track's bytes into its pump as they arrive. A
+    /// feed ends when its bytes all arrive (or the session ends).
+    pub(super) stream_fetch: BTreeMap<String, tokio::task::JoinHandle<()>>,
 }
 /// A join's loading connection ([`bri_net::client::Arrival`]).
 pub(super) struct HeldArrival {
@@ -134,6 +138,13 @@ impl App {
         self.clear_gameplay();
     }
     pub(super) fn clear_gameplay(&mut self) {
+        // The streamed feeds belong to this session's music; the next one
+        // streams whatever its own rules ask.
+        for fetching in self.net.stream_fetch.values() {
+            fetching.abort();
+        }
+        self.net.stream_fetch.clear();
+        self.audio.drop_streams();
         self.net.invite = None;
         self.ui.core.name_tags.clear();
         self.scene.scene_map = None;
@@ -337,6 +348,40 @@ impl App {
                 .request(REPORT_REQUEST, Command::SetClan(clan(prefs)));
         }
     }
+    /// Force the Tutorial's required Add-Ons onto `set` when `map` is the
+    /// Tutorial. The lessons hand out an Add-On's gun, horse and projectile;
+    /// a player who turned one off would soft-lock the walkthrough. Like a
+    /// game mode's Add-Ons, they run for the hosted game only — the saved
+    /// lists keep whatever they say. Whether the list changed: a host whose
+    /// loaded content already holds them need not reload.
+    pub(super) fn force_tutorial_add_ons(
+        &self,
+        set: &mut bri_package::packages::PackageSet,
+        map: &str,
+    ) -> Result<bool> {
+        if !bri_sim::tutorial::is_map(map) {
+            return Ok(false);
+        }
+        let before = set.packages.len();
+        let missing = crate::packages::forced_rows(
+            set,
+            &self.content.paths.root,
+            bri_sim::tutorial::REQUIRED_ADD_ONS,
+        )?;
+        for id in missing {
+            bri_console::warn(format!(
+                "The Tutorial needs Add-On {id}, which is not installed"
+            ));
+        }
+        Ok(set.packages.len() != before)
+    }
+    /// The Add-On list a host of `map` runs: the saved list, plus the
+    /// Tutorial's required Add-Ons when `map` is the Tutorial.
+    pub(super) fn host_addon_set(&self, map: &str) -> Result<bri_package::packages::PackageSet> {
+        let mut set = bri_package::packages::PackageSet::load_root(&self.content.paths.root)?;
+        self.force_tutorial_add_ons(&mut set, map)?;
+        Ok(set)
+    }
     #[allow(clippy::too_many_arguments)]
     pub(super) fn host(
         &mut self,
@@ -377,8 +422,17 @@ impl App {
         // may have loaded another server's.
         self.disconnect();
         if !self.addons.packages_from_tools {
-            let set = bri_package::packages::PackageSet::load_root(&self.content.paths.root)?;
+            let set = self.host_addon_set(&map)?;
             self.apply_packages(&set)?;
+        } else if bri_sim::tutorial::is_map(&map) {
+            // Startup loaded the saved list as it stands and the first host
+            // reuses it. The Tutorial's lessons need their Add-Ons on even
+            // when the player turned them off: only a forced addition means
+            // the loaded content is not the list to host.
+            let mut set = bri_package::packages::PackageSet::load_root(&self.content.paths.root)?;
+            if self.force_tutorial_add_ons(&mut set, &map)? {
+                self.apply_packages(&set)?;
+            }
         }
         // What runs: the chosen game mode's Add-Ons, or (Custom) every
         // enabled Add-On that fits the map. A package world stands on its
@@ -388,6 +442,27 @@ impl App {
             &map,
             game_mode.as_deref(),
         )?;
+        // A mode's own map or a package world's environment may still
+        // name a vanilla map by its v20 mission id; the loaders, the save
+        // and the protocol know it by the catalog's id. Ids outside the
+        // catalog (a package world's own) pass through unchanged.
+        let hosted = bri_net::host_setup::Hosted {
+            map: self
+                .content
+                .paths
+                .maps
+                .canonical_id(&hosted.map)
+                .map(str::to_owned)
+                .unwrap_or_else(|| hosted.map.clone()),
+            base_map: self
+                .content
+                .paths
+                .maps
+                .canonical_id(&hosted.base_map)
+                .map(str::to_owned)
+                .unwrap_or_else(|| hosted.base_map.clone()),
+            ..hosted
+        };
         let map = hosted.map.clone();
         ensure!(
             self.content.maps.iter().any(|m| m.id == map),
@@ -442,6 +517,20 @@ impl App {
             .map(|(id, _)| id.as_str())
             .collect();
         catalog.sounds.retain(|id| !off.contains(id.as_str()));
+        // Their display names ride along for the wrench and scripts; the
+        // Add-On loops' names read from their profile ids.
+        catalog.sound_names = self
+            .content
+            .music
+            .iter()
+            .filter(|(id, _)| catalog.sounds.contains(id))
+            .map(|(id, name)| (id.clone(), name.clone()))
+            .collect();
+        for (id, name) in self.content.weapons.pack.music_loops() {
+            if catalog.sounds.contains(&id) {
+                catalog.sound_names.entry(id).or_insert(name);
+            }
+        }
         let player = self.join_name();
         let local_name = if name.trim().is_empty() {
             "Blockland ReImagined".into()
@@ -556,6 +645,9 @@ impl App {
             let permit = load_limit.acquire_owned().await?;
             let preparation_progress = reporting.clone();
             let animation_avatar = avatar_catalog.clone();
+            // The worker below takes `paths`; keep the content root for
+            // rules' `load_world_save`.
+            let world_saves_root = paths.root.clone();
             let (
                 loaded,
                 visual,
@@ -646,6 +738,10 @@ impl App {
                 mirror.attach_terrain(loaded.terrain.clone())?;
                 mirror.set_breakables(&loaded.breakables);
                 mirror.set_movers(&loaded.movers);
+                // The mirror resolves wheel rays' surface kinds exactly as
+                // the host's simulation does, so both weigh a tyre's grip
+                // by the same kind.
+                mirror.set_map_surfaces(loaded.simulation.map_surfaces().clone());
                 let mut building = crate::building::Building::new(
                     loaded.simulation.definitions.clone(),
                     loaded.query_colliders.clone(),
@@ -780,10 +876,14 @@ impl App {
                             .into_session())
                     })
                 }),
+                // Rules' `load_world_save` reads from the installed content.
+                world_saves: Some(world_saves_root),
             });
             let package_save = setup.package_save(&hosted)?;
-            let (session, spawn_points) =
+            let (mut session, spawn_points) =
                 setup.session_with(&hosted, loaded.into_session(), package_save.as_deref())?;
+            // A player's own machine still has to load the world it was sent (shaders, first frame); v20-V21 spawned them only once their game had loaded. Hold each entry until the client reports its load finished (`Command::LoadComplete`).
+            session.hold_entries();
             // A recording that cannot start leaves the game unrecorded.
             let recording = if let Some((start_world, map_palette)) = recipe_start {
                 let dir = state_dir.join(bri_net::replay::RECORDINGS_DIR);
@@ -889,6 +989,7 @@ impl App {
                 client,
                 host: Some(host),
                 mods: Default::default(),
+                stream_source: None,
             })
         });
         // This game runs the Add-Ons as they are now; edits made while it
@@ -905,6 +1006,7 @@ impl App {
             single,
             ready: false,
             entered: false,
+            load_reported: false,
             view: None,
             last_chat: 0,
             talking: Vec::new(),
@@ -922,6 +1024,7 @@ impl App {
             add_ons: Default::default(),
             joined: Default::default(),
             arrival: Default::default(),
+            stream_source: None,
         });
         Ok(())
     }
@@ -1339,10 +1442,14 @@ impl App {
                 }
             };
             scene_tx.send(visual).context("Loading cancelled")?;
+            // Streamed files come from the host this client joined,
+            // pinned to the certificate it presented.
+            let stream_source = Some((address, HostPin::Certificate(client.certificate.clone())));
             Ok(Connected {
                 client,
                 host: None,
                 mods,
+                stream_source,
             })
         });
         self.net.attempt = Some(Attempt {
@@ -1356,6 +1463,7 @@ impl App {
             single: false,
             ready: false,
             entered: false,
+            load_reported: false,
             view: None,
             last_chat: 0,
             talking: Vec::new(),
@@ -1373,6 +1481,9 @@ impl App {
             add_ons,
             joined: joined_list,
             arrival: arrival_slot,
+            // The connection reports where streamed files can be fetched
+            // from once it is up (`Event::StreamSource`).
+            stream_source: None,
         });
         Ok(())
     }

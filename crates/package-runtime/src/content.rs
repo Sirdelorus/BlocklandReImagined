@@ -532,6 +532,13 @@ pub struct Behaviour {
     /// them to outputs on their bricks like the engine's own inputs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub brick_inputs: Vec<BrickInputDef>,
+    /// Names of the host event catalog's own inputs these rules may fire with
+    /// `fire_brick_input` - V21 core events maps wire rows to (Bot_Hole's
+    /// `onBotReachBrick`). They are never registered in the catalog, so they
+    /// cannot collide with an input the engine already has; firing one still
+    /// requires it to exist in the running catalog.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub core_brick_inputs: Vec<String>,
     /// Wrench event outputs these rules carry out (`registerOutputEvent`;
     /// Slayer's `setTeamControl`): builders pick them like the engine's
     /// own, and a row that runs one calls
@@ -602,6 +609,15 @@ pub struct Behaviour {
     /// Heard at the next tick (Slayer's `slayerPrepareBrick`, `onRemove`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub on_brick: Vec<String>,
+    /// Brick kinds (`namespace:brick/name`, `v20/brick/<datablock>`, or
+    /// `*` for every brick) whose activation these rules hear with
+    /// `on_brick_activate(player, brick, info)`: a click within reach
+    /// stopped on the brick. `info.brick` is the brick as it is. Return
+    /// `true` to take the activation: the brick's native special handling
+    /// and its `onActivate` event rows are then skipped, as a game's
+    /// `OnActivate` override took them (the treasure chest's).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub on_brick_activate: Vec<String>,
     /// `on_ride(player, info)` as a player is about to board a vehicle the
     /// mini-game rules let them use: `info` is `#{ vehicle, owner,
     /// spawn_brick }`. Return `()` or `true` to let them, `false` or a
@@ -1295,6 +1311,18 @@ impl Behaviour {
             );
         }
         ensure!(
+            self.on_brick_activate.len() <= 64,
+            "on_brick_activate lists at most 64 brick kinds"
+        );
+        for kind in &self.on_brick_activate {
+            ensure!(
+                kind == "*"
+                    || bri_package::id::is_content_ref(kind, Some("brick"))
+                    || kind.starts_with("v20/brick/"),
+                "on_brick_activate: `{kind}` is not a brick kind or *"
+            );
+        }
+        ensure!(
             self.command_cooldown_ticks <= 120 * 60,
             "command_cooldown_ticks is at most a minute"
         );
@@ -1400,6 +1428,29 @@ impl Behaviour {
             );
         }
         ensure!(
+            self.core_brick_inputs.len() <= MAX_BRICK_INPUTS,
+            "at most {MAX_BRICK_INPUTS} core_brick_inputs"
+        );
+        for (i, name) in self.core_brick_inputs.iter().enumerate() {
+            ensure!(
+                !name.is_empty() && name.len() <= 48 && !name.chars().any(char::is_control),
+                "core_brick_inputs holds short event input names"
+            );
+            ensure!(
+                !self.core_brick_inputs[..i]
+                    .iter()
+                    .any(|o| o.eq_ignore_ascii_case(name)),
+                "core brick input `{name}` declared twice"
+            );
+            ensure!(
+                !self
+                    .brick_inputs
+                    .iter()
+                    .any(|o| o.name.eq_ignore_ascii_case(name)),
+                "core brick input `{name}` is already this Add-On's own brick_input"
+            );
+        }
+        ensure!(
             self.brick_outputs.len() <= MAX_BRICK_OUTPUTS,
             "at most {MAX_BRICK_OUTPUTS} brick_outputs"
         );
@@ -1491,7 +1542,8 @@ pub struct GameMode {
     #[serde(default)]
     pub map: Option<String>,
     /// Package ids that run: the mode's own package or its dependencies,
-    /// so turning the mode on turns them on.
+    /// so turning the mode on turns them on. An optional dependency runs
+    /// only while it is enabled.
     pub add_ons: Vec<String>,
     /// The mode's own mini-game, as v21 gamemodes had: the server runs it,
     /// every player is in it from joining, and nobody can start, join or

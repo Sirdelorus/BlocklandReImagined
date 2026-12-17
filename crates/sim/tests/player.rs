@@ -16,6 +16,7 @@ fn native_water_buoyancy_drag_and_exit_share_the_player_motor() {
     let image = Image {
         file: "fixture.png".into(),
         source: "fixture".into(),
+        package: None,
         sha256: "0".repeat(64),
         width: 1,
         height: 1,

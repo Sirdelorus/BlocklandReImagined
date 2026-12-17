@@ -142,7 +142,8 @@ fn load_from_directory_and_undecodable_clip() {
     )
     .unwrap();
     let bank = SoundBank::load(&dir, &BankOptions::default()).unwrap();
-    assert_eq!(bank.ready_count(), 6);
+    // Eight synthetic sounds, all ready but `MissingSound`.
+    assert_eq!(bank.ready_count(), 7);
 
     // Replace a clip with garbage and fix up its hash: decoding must fail cleanly.
     let mut m2 = m;
@@ -169,6 +170,76 @@ fn load_from_directory_and_undecodable_clip() {
         SoundBank::load(&dir, &BankOptions::default()),
         Err(AudioError::Io { .. })
     ));
+}
+
+/// A clip whose manifest entry carries `addon_dir` lives in an Add-On folder
+/// under the content root instead of the pack directory; loading without the
+/// root (or with an unsafe one) fails cleanly.
+#[test]
+fn addon_stored_clips_resolve_under_the_content_root() {
+    let tmp = std::env::temp_dir().join(format!("bri-audio-addon-test-{}", std::process::id()));
+    std::fs::remove_dir_all(&tmp).ok();
+    let pack_dir = tmp.join("content/base/audio");
+    std::fs::create_dir_all(&pack_dir).unwrap();
+
+    let (mut m, mut files) = synthetic();
+    // Move one clip out of the pack into its Add-On folder.
+    let bytes = files.remove("blobs/tone.wav").unwrap();
+    let clip = m
+        .clips
+        .iter_mut()
+        .find(|c| c.file == "blobs/tone.wav")
+        .unwrap();
+    clip.addon_dir = Some("addons/test_pack/test-addon/assets/sounds".into());
+    clip.file = "tone.wav".into();
+    for (name, bytes) in &files {
+        let p = pack_dir.join(name);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, bytes).unwrap();
+    }
+    let addon_sounds = tmp.join("content/addons/test_pack/test-addon/assets/sounds");
+    std::fs::create_dir_all(&addon_sounds).unwrap();
+    std::fs::write(addon_sounds.join("tone.wav"), &bytes).unwrap();
+    std::fs::write(
+        pack_dir.join("manifest.json"),
+        serde_json::to_string(&m).unwrap(),
+    )
+    .unwrap();
+
+    let opts = BankOptions {
+        content_root: Some(tmp.join("content")),
+        ..Default::default()
+    };
+    let bank = SoundBank::load(&pack_dir, &opts).expect("Add-On-stored clip resolves");
+    assert!(bank.resolve("test/sound/loop").is_ok());
+
+    // No content root: a clean manifest error, naming the clip's Add-On dir.
+    let err = SoundBank::load(&pack_dir, &BankOptions::default()).unwrap_err();
+    match err {
+        AudioError::Manifest { message, .. } => {
+            assert!(message.contains("test_pack"), "{message}");
+        }
+        other => panic!("expected a manifest error, got {other:?}"),
+    }
+
+    // An Add-On dir that escapes the root never reaches the filesystem.
+    let mut bad = m;
+    bad.clips
+        .iter_mut()
+        .find(|c| c.file == "tone.wav")
+        .unwrap()
+        .addon_dir = Some("../escape".into());
+    std::fs::write(
+        pack_dir.join("manifest.json"),
+        serde_json::to_string(&bad).unwrap(),
+    )
+    .unwrap();
+    assert!(matches!(
+        SoundBank::load(&pack_dir, &opts),
+        Err(AudioError::Manifest { .. })
+    ));
+
+    std::fs::remove_dir_all(&tmp).ok();
 }
 
 /// An Add-On sound runs at most 30 seconds; a music track (the music bus)

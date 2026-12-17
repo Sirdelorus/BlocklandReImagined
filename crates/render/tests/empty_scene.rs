@@ -19,7 +19,8 @@ fn an_empty_posed_scene_draws_nothing_instead_of_panicking() -> Result<()> {
         anyhow::Ok(adapter.request_device(&Default::default()).await?)
     })?;
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
-    let mut renderer = SceneRenderer::with_settings(&device, format, 1, Some(ShadowSettings::LOW));
+    let mut renderer =
+        SceneRenderer::with_settings(&device, format, 1, Some(ShadowSettings::LOW), false);
     let mut camera = Camera::perspective([4., 3., 4.], [0.; 3], 1.0, 1.0, 0.05, 100.0);
     camera.sun_direction = [0.3, -1.0, 0.0, 0.0];
     renderer.update_camera(&queue, &camera);

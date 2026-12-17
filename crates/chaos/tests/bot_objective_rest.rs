@@ -92,7 +92,7 @@ fn cmd_rest(p, b, on) { rest_bot(b, on); }
 const KIND: &str = "objective-rest-kind:bot/recovery";
 fn kind_pack() -> bri_sim::bot_kind::BotPack {
     let mut pack = bri_sim::bot_kind::BotPack::from_json(include_bytes!(
-        "../../../packages/blockhead_bot/assets/bots.json"
+        "../../../packages/bot_blockhead/assets/bots.json"
     ))
     .unwrap();
     pack.bots[0].id = KIND.into();

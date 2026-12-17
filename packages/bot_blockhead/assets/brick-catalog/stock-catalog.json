@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "bricks": [
+    {
+      "id": "bot_blockhead:brick/brickblockheadbot_holespawndata",
+      "display_name": "Blockhead Hole",
+      "category": "Special",
+      "subcategory": "Holes",
+      "mesh_id": "bot_blockhead:brick_geometry/add-ons/bot_hole/4xspawn.blb",
+      "collision_source": null,
+      "icon_source": "add-ons/bot_blockhead/icon_blockhead",
+      "print_aspect_ratio": null,
+      "orientation_fix": 1,
+      "can_cover": false,
+      "indestructible": true,
+      "special_kind": null,
+      "other_properties": {
+        "bricktype": "2",
+        "holebot": "\"BlockheadHoleBot\"",
+        "isbothole": "1"
+      },
+      "bot": "bot_blockhead:bot/blockheadholebot"
+    }
+  ]
+}

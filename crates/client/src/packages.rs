@@ -51,6 +51,40 @@ pub fn load_set(
     }
 }
 
+/// Turn `ids` on for the game being hosted without touching the saved
+/// lists: every installed Add-On they name that `set` does not list yet,
+/// appended after the list's own, sides following their manifests. The
+/// Tutorial's lessons hand out content from Add-Ons a player may have
+/// turned off (`bri_sim::tutorial::REQUIRED_ADD_ONS`); a lesson whose
+/// Add-On stays off would soft-lock the walkthrough, and a game mode's
+/// Add-Ons run the same way while the mode is chosen. An id the library
+/// does not hold is reported, not forced — a host cannot turn on what is
+/// not installed.
+pub fn forced_rows(
+    set: &mut bri_package::packages::PackageSet,
+    root: &Path,
+    ids: &[&str],
+) -> Result<Vec<String>> {
+    let library = bri_package::library::Library::scan(root)?;
+    let mut added = Vec::new();
+    let mut missing = Vec::new();
+    for id in ids {
+        if set.packages.iter().any(|p| p.id == *id) {
+            continue;
+        }
+        match library.get(id) {
+            Some(entry) => added.push(entry.package.clone()),
+            None => missing.push((*id).to_string()),
+        }
+    }
+    if !added.is_empty() {
+        set.packages.extend(added);
+        bri_package::library::follow_manifest_sides(root, set);
+        bri_package::library::follow_companions(root, set);
+    }
+    Ok(missing)
+}
+
 fn rgba(c: [f32; 4]) -> [u8; 4] {
     c.map(|v| (v.clamped(0.0, 1.0) * 255.0).round() as u8)
 }
@@ -67,8 +101,22 @@ fn show(value: Option<&serde_json::Value>) -> String {
     }
 }
 pub use bri_net::host_setup::{Hosted, hosted};
+/// The map a mode names, as the catalog knows it. A mode may name a
+/// vanilla map by its v20 mission id; hosting resolves those, so the mode
+/// list resolves them the same way - Start Game matches map rows by the
+/// catalog's id, and an unresolved row would grey out the mode's own map
+/// and leave another selected. An id outside the catalog (a package
+/// world's own) passes through unchanged.
+fn mode_map(map: Option<&String>, maps: &bri_sim::map_catalog::MapCatalog) -> Option<String> {
+    map.and_then(|map| maps.canonical_id(map))
+        .map(str::to_owned)
+        .or_else(|| map.cloned())
+}
 /// Start Game's game modes: every mode an enabled Add-On declares.
-pub fn modes(server: Option<&Arc<Catalog>>) -> Vec<bri_ui::api::GameModeInfo> {
+pub fn modes(
+    server: Option<&Arc<Catalog>>,
+    maps: &bri_sim::map_catalog::MapCatalog,
+) -> Vec<bri_ui::api::GameModeInfo> {
     let Some(server) = server else {
         return Vec::new();
     };
@@ -78,7 +126,10 @@ pub fn modes(server: Option<&Arc<Catalog>>) -> Vec<bri_ui::api::GameModeInfo> {
             id: id.clone(),
             name: m.name.clone(),
             description: m.description.clone(),
-            map: m.map.clone(),
+            map: mode_map(m.map.as_ref(), maps),
+            // What hosting the mode would run, so the Add-Ons screen can
+            // show those rows on and locked while the mode is chosen.
+            add_ons: server.mode_add_ons(id),
         })
         .collect();
     out.sort_by_key(|m| m.name.to_ascii_lowercase());
@@ -553,6 +604,7 @@ impl PackageModels {
 mod tests {
     use super::*;
     use bri_package::packages::{PackageEntry, PackageSet, Side};
+    use bri_sim::map_catalog::{MapCatalog, MapProvider};
 
     fn catalog() -> Catalog {
         load(false)
@@ -600,7 +652,7 @@ mod tests {
     fn hosting_runs_the_chosen_mode_or_the_plain_base_game() {
         let server = Arc::new(load(true));
         let strata = "stresslab-world:world/strata";
-        let infos = modes(Some(&server));
+        let infos = modes(Some(&server), &MapCatalog::default());
         assert_eq!(infos.len(), 1);
         assert_eq!(
             (infos[0].name.as_str(), infos[0].map.as_deref()),
@@ -630,6 +682,100 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(off.contains("not turned on in Add-Ons"), "{off}");
+    }
+
+    #[test]
+    fn a_modes_vanilla_map_resolves_to_its_catalog_id() {
+        // Speedkart names Slate by its v20 mission id; Start Game matches
+        // map rows by the catalog's id, so the mode list resolves it the
+        // way hosting does instead of greying out every row.
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            temp.path().join("bundle.json"),
+            r#"{"schema_version": 1, "maps": [{"id": "map_slate:map/map_slate", "name": "Slate"}]}"#,
+        )
+        .unwrap();
+        let maps = MapCatalog::without_base(&[MapProvider {
+            package: "map_slate".into(),
+            id: "map_slate:map/map_slate".into(),
+            bundle: temp.path().join("bundle.json"),
+        }])
+        .unwrap();
+        let owned = |map: &str| map.to_string();
+        assert_eq!(
+            mode_map(Some(&owned("v20/add-ons/map_slate/slate.mis")), &maps).as_deref(),
+            Some("map_slate:map/map_slate")
+        );
+        // The catalog's own id matches as-is.
+        assert_eq!(
+            mode_map(Some(&owned("map_slate:map/map_slate")), &maps).as_deref(),
+            Some("map_slate:map/map_slate")
+        );
+        // An id outside the catalog passes through unchanged.
+        assert_eq!(
+            mode_map(Some(&owned("speedkart:world/descent")), &maps).as_deref(),
+            Some("speedkart:world/descent")
+        );
+        assert_eq!(mode_map(None, &maps), None);
+    }
+
+    #[test]
+    fn forced_rows_append_installed_add_ons_and_report_what_is_missing() {
+        // A host forces the Tutorial's Add-Ons on for one game without
+        // touching the saved lists: an installed Add-On joins the set even
+        // when it is off, an unlisted one is discovered, an uninstalled id
+        // is reported instead of forced.
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let addon = |dir: &str, id: &str| {
+            let path = root.join(dir);
+            std::fs::create_dir_all(&path).unwrap();
+            std::fs::write(
+                path.join("package.json"),
+                serde_json::json!({
+                    "schema_version": 1, "id": id, "version": "1.0.0", "api": 1,
+                    "name": format!("The {id}"), "license": "CC0-1.0",
+                    "provenance": { "source": "original" },
+                    "dependencies": {}, "capabilities": [],
+                    "provides": [{ "kind": "weapons", "id": format!("{id}:weapons/main"), "file": "x.json" }],
+                })
+                .to_string(),
+            )
+            .unwrap();
+        };
+        addon("addons/alpha", "alpha");
+        addon("addons/gamma", "gamma");
+        addon("addons/beta", "beta");
+        std::fs::write(
+            root.join("packages.json"),
+            serde_json::json!({"schema_version": 1, "packages": [
+                {"id": "alpha", "version": "1.0.0", "side": "shared", "dir": "addons/alpha"},
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("packages-disabled.json"),
+            serde_json::json!({"schema_version": 1, "packages": [
+                {"id": "gamma", "version": "1.0.0", "side": "shared", "dir": "addons/gamma"},
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+        let mut set = PackageSet::load_root(root).unwrap();
+        let missing = forced_rows(&mut set, root, &["beta", "gamma", "delta"]).unwrap();
+        let ids: Vec<&str> = set.packages.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, ["alpha", "beta", "gamma"]);
+        assert_eq!(missing, ["delta"]);
+        // The appended rows' sides follow their manifests, like listed rows'.
+        assert_eq!(
+            set.packages.iter().find(|p| p.id == "beta").map(|p| p.side),
+            Some(Side::Shared)
+        );
+        // Forcing again changes nothing: no duplicate, no new missing.
+        let again = forced_rows(&mut set, root, &["beta", "gamma"]).unwrap();
+        assert!(again.is_empty());
+        assert_eq!(set.packages.len(), 3);
     }
 
     #[test]

@@ -19,24 +19,50 @@ pub enum BotOp {
 
 pub fn catalog(base: &Catalog) -> Result<Catalog> {
     let mut out = base.clone();
-    for name in ["onBotSpawn", "onBotDeath"] {
-        if out.input(name).is_none() {
-            let mut targets = vec![
+    // The bot lifecycle inputs the maps wire rows to, and the slots each may
+    // fire toward as (slot, class): `Bot` is the hole's own bot (a Player),
+    // `Self` its brick, plus the wider set V21 offered.
+    let input_targets = |name: &str| -> Vec<(String, String)> {
+        match name {
+            "onBotSpawn" => vec![
                 ("Self".into(), "fxDTSBrick".into()),
                 ("Bot".into(), "Player".into()),
-            ];
-            if name == "onBotDeath" {
-                targets.extend([
-                    ("Player".into(), "Player".into()),
-                    ("Client".into(), "GameConnection".into()),
-                    ("MiniGame".into(), "MiniGame".into()),
-                ]);
-            }
+            ],
+            "onBotDeath" => vec![
+                ("Self".into(), "fxDTSBrick".into()),
+                ("Bot".into(), "Player".into()),
+                ("Player".into(), "Player".into()),
+                ("Client".into(), "GameConnection".into()),
+                ("MiniGame".into(), "MiniGame".into()),
+            ],
+            // V21's `onBotActivated`: a player's Use click reached the bot.
+            "onBotActivated" => vec![
+                ("Self".into(), "fxDTSBrick".into()),
+                ("Bot".into(), "Player".into()),
+                ("Client".into(), "GameConnection".into()),
+                ("MiniGame".into(), "MiniGame".into()),
+            ],
+            // V21's `onBotReachBrick`: the bot arrived at its GoTo target.
+            "onBotReachBrick" => vec![
+                ("Self".into(), "fxDTSBrick".into()),
+                ("Bot".into(), "Player".into()),
+                ("MiniGame".into(), "MiniGame".into()),
+            ],
+            _ => Vec::new(),
+        }
+    };
+    for name in [
+        "onBotSpawn",
+        "onBotDeath",
+        "onBotActivated",
+        "onBotReachBrick",
+    ] {
+        if out.input(name).is_none() {
             out.inputs.push(InputDef {
                 id: format!("core:bots/{name}"),
                 class_name: "fxDTSBrick".into(),
                 name: name.into(),
-                targets,
+                targets: input_targets(name),
                 source: "core:bots".into(),
                 source_line: 0,
             });

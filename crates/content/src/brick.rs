@@ -24,6 +24,12 @@ pub struct CatalogEntry {
     pub orientation_fix: u8,
     pub can_cover: bool,
     pub indestructible: bool,
+    /// v21's ModTer class (the large cubes and modular terrain): these
+    /// pieces tile over one another and regular bricks are planted into
+    /// them, so they never count as an overlap. Not in v20; an Add-On or
+    /// the base catalog sets it.
+    #[serde(default)]
+    pub terrain: bool,
     pub special_kind: Option<String>,
     /// Declarative source expressions retained for later feature adaptation.
     pub other_properties: std::collections::BTreeMap<String, String>,

@@ -5,7 +5,7 @@ use bri_client_sandbox::world::{Bounds, Rig as NodeTree, Skeleton};
 use bri_console::Clamp;
 use bri_content::{
     animation::{Channels, Layer, sample_layers_with_transition, sample_layers_with_transitions},
-    avatar::{Appearance, Dress, Outfit, Package, Rig},
+    avatar::{Appearance, Dress, Outfit, Package, Rig, Texture},
     body::{Animations, CrouchComposition, Role, RoleClips, Sockets},
     body_pose::{
         BodyFitInput, BodyFits as Fits, BodyFittingInput, BodyHolds, BodySocketInput, HandHold,
@@ -248,6 +248,30 @@ fn lower_names(rig: &Rig) -> Vec<String> {
         .map(|o| o.name.to_ascii_lowercase())
         .collect()
 }
+/// One catalog texture read from an Add-On's folder, checked the same way
+/// as the avatar pack's own: its checksum and its size.
+fn addon_image(dir: &Path, id: &str, texture: &Texture) -> Result<SceneImage> {
+    let bytes = crate::materials::read_resource(dir, &texture.file, 16 * 1024 * 1024)?;
+    ensure!(
+        format!("{:x}", Sha256::digest(&bytes)) == texture.sha256,
+        "Avatar texture checksum mismatch: {id}"
+    );
+    let dimensions =
+        image::ImageReader::with_format(std::io::Cursor::new(&bytes), image::ImageFormat::Png)
+            .into_dimensions()?;
+    ensure!(
+        dimensions == (texture.width, texture.height),
+        "Avatar image dimensions changed"
+    );
+    let pixels = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)?.to_rgba8();
+    Ok(SceneImage {
+        label: id.to_owned(),
+        width: texture.width,
+        height: texture.height,
+        rgba: pixels.into_raw(),
+        srgb: false,
+    })
+}
 impl AvatarAssets {
     pub fn load(root: &Path) -> Result<Self> {
         let root = root.canonicalize()?;
@@ -272,6 +296,12 @@ impl AvatarAssets {
         );
         let mut images = BTreeMap::new();
         for (id, texture) in &package.textures {
+            // An entry that names an Add-On folder is loaded by
+            // `load_addon_textures` once the package set is known; the pack
+            // directory holds no such file.
+            if texture.package.is_some() {
+                continue;
+            }
             let bytes = read(&texture.file, 16 * 1024 * 1024)?;
             ensure!(
                 format!("{:x}", Sha256::digest(&bytes)) == texture.sha256,
@@ -329,11 +359,20 @@ impl AvatarAssets {
         })
     }
     /// Load `HorseArmor`'s shape, sequence aliases and paint textures from
-    /// the vehicle pack, so a player of that datablock draws as a horse.
-    pub fn load_horse(&mut self, vehicles: &Path) -> Result<()> {
+    /// the merged vehicle pack, so a player of that datablock draws as a
+    /// horse. Each asset reads against the root of the package that
+    /// declared it ([`bri_vehicles::asset_root`]); `base` is the base
+    /// vehicles pack's directory for assets no Add-On merged in, `None`
+    /// when no package fills the role — the merged pack's every asset then
+    /// carries its package's stamped `dir`, and `content_root` serves as
+    /// the never-consulted base root.
+    pub fn load_horse(
+        &mut self,
+        pack: &bri_vehicles::Pack,
+        content_root: &Path,
+        base: Option<&Path>,
+    ) -> Result<()> {
         const HORSE: &str = "v20.vehicle.horsearmor";
-        let root = vehicles.canonicalize()?;
-        let pack = bri_vehicles::Pack::load(root.join("vehicles.json"))?;
         let definition = pack
             .definitions
             .iter()
@@ -345,22 +384,23 @@ impl AvatarAssets {
                 .find(|a| a.path == path)
                 .with_context(|| format!("Undeclared vehicle asset {path}"))
         };
+        let read = |a: &bri_vehicles::schema::Asset, limit: u64| {
+            crate::items::checked_read(
+                &bri_vehicles::asset_root(content_root, base.unwrap_or(content_root), a),
+                &a.path,
+                &a.sha256,
+                limit,
+            )
+        };
         let model = asset(&definition.model)?;
-        let shape: bri_content::shape::Shape = bri_gltf::read_model(&crate::items::checked_read(
-            &root,
-            &model.path,
-            &model.sha256,
-            32 << 20,
-        )?)?;
+        let shape: bri_content::shape::Shape = bri_gltf::read_model(&read(model, 32 << 20)?)?;
         let mut sequences = BTreeMap::new();
         for (key, clips) in &pack.animation_aliases {
             let Some(alias) = key.strip_prefix(&format!("{HORSE}::")) else {
                 continue;
             };
             let clips = asset(clips)?;
-            let set: bri_content::shape::ClipSet = serde_json::from_slice(
-                &crate::items::checked_read(&root, &clips.path, &clips.sha256, 8 << 20)?,
-            )?;
+            let set: bri_content::shape::ClipSet = serde_json::from_slice(&read(clips, 8 << 20)?)?;
             // Each alias names one authored `.dsq`, holding its one sequence.
             let mut clip = set
                 .animations
@@ -390,8 +430,7 @@ impl AvatarAssets {
                         .ends_with(&format!("/{name}.png"))
                 })
                 .with_context(|| format!("Missing horse texture {name}"))?;
-            let bytes =
-                crate::items::checked_read(&root, &texture.path, &texture.sha256, 16 << 20)?;
+            let bytes = read(texture, 16 << 20)?;
             let pixels = image::load_from_memory(&bytes)?.to_rgba8();
             images.insert(
                 name.clone(),
@@ -471,6 +510,57 @@ impl AvatarAssets {
                     }
                     Err(error) => {
                         crate::cosmetic::add_on_fault(&entry.id, &model, format!("{error:#}"));
+                    }
+                }
+            }
+        }
+    }
+    /// Face and decal textures whose catalog entry names an Add-On folder
+    /// (`package`): resolved from that package's directory, not the avatar
+    /// pack's. An entry whose package is missing, whose folder cannot be
+    /// found, or whose bytes fail their checks is dropped with a report —
+    /// the avatar draws without it, as with any broken Add-On.
+    pub fn load_addon_textures(
+        &mut self,
+        root: &Path,
+        packages: &bri_package::packages::PackageSet,
+    ) {
+        let mut by_package: BTreeMap<&str, Vec<(&String, &Texture)>> = BTreeMap::new();
+        for (id, texture) in &self.package.textures {
+            if let Some(pkg) = texture.package.as_deref() {
+                by_package.entry(pkg).or_default().push((id, texture));
+            }
+        }
+        for (pkg, entries) in by_package {
+            let Some(entry) = packages.packages.iter().find(|p| p.id == pkg) else {
+                for (id, _) in &entries {
+                    bri_console::fallback::report(
+                        bri_console::fallback::kind::DROPPED_ITEM,
+                        id,
+                        "avatar texture",
+                        &format!("its Add-On `{pkg}` is not in the package list"),
+                    );
+                }
+                continue;
+            };
+            let Ok(dir) = bri_package::packages::package_dir(root, entry) else {
+                for (id, _) in &entries {
+                    bri_console::fallback::report(
+                        bri_console::fallback::kind::DROPPED_ITEM,
+                        id,
+                        "avatar texture",
+                        "its Add-On folder cannot be found",
+                    );
+                }
+                continue;
+            };
+            for (id, texture) in &entries {
+                match addon_image(&dir, id, texture) {
+                    Ok(image) => {
+                        self.images.insert((*id).clone(), image);
+                    }
+                    Err(error) => {
+                        crate::cosmetic::add_on_fault(pkg, id, format!("{error:#}"));
                     }
                 }
             }
@@ -717,6 +807,8 @@ impl AvatarAssets {
             face: String::new(),
             decal: String::new(),
             head_up: false,
+            // An archetype's own body wears no avatar hat.
+            hat: None,
         };
         let mut data = SceneData {
             name: if model == HORSE_SHAPE {
@@ -859,9 +951,56 @@ impl AvatarAssets {
                     .get(&name)
                     .with_context(|| format!("Unbound avatar material {name}"))?,
             };
+            // A resolved face/decal can name a texture whose Add-On is not
+            // enabled: `load_addon_textures` drops those images, while the
+            // outfit validated against the package's lists, which still name
+            // every face and decal. The package default (always a base
+            // texture) stands in, named in the fallback report, instead of
+            // panicking on the first frame that draws the avatar.
+            let scene_image = match self.images.get(id.as_str()) {
+                Some(image) => image.clone(),
+                None => {
+                    let default = match name.as_str() {
+                        "face" => self.package.defaults.face.as_str(),
+                        "decal" => self.package.defaults.decal.as_str(),
+                        _ => "",
+                    };
+                    let list: &[String] = match name.as_str() {
+                        "face" => &self.package.faces,
+                        "decal" => &self.package.decals,
+                        _ => &[],
+                    };
+                    let image = list
+                        .iter()
+                        .filter(|candidate| {
+                            candidate.eq_ignore_ascii_case(default)
+                                || (!default.contains('/')
+                                    && candidate
+                                        .rsplit('/')
+                                        .next()
+                                        .is_some_and(|n| n.eq_ignore_ascii_case(default)))
+                        })
+                        .find_map(|candidate| self.images.get(candidate).cloned())
+                        .with_context(|| {
+                            format!(
+                                "Avatar material {name} has no loaded image: {id} (its default {default} is not loaded either)"
+                            )
+                        })?;
+                    let kind = if name == "face" { "face" } else { "decal" };
+                    bri_console::fallback::report(
+                        bri_console::fallback::kind::DROPPED_ITEM,
+                        id.strip_prefix("add-ons/")
+                            .and_then(|rest| rest.split('/').next())
+                            .unwrap_or("avatar"),
+                        id,
+                        &format!("its Add-On is not enabled, so the default {kind} stands in"),
+                    );
+                    image
+                }
+            };
             let image = *images.entry(id.clone()).or_insert_with(|| {
                 let index = data.images.len();
-                data.images.push(self.images[id].clone());
+                data.images.push(scene_image.clone());
                 index
             });
             let mut material = Material::brick_overlay(format!("avatar/{name}"), image);
@@ -944,6 +1083,8 @@ impl AvatarAssets {
             body_threads: [None, None],
             stood_at: None,
             crouch: CrouchThread::default(),
+            jump_flight: false,
+            jump_started_at: None,
             body: None,
             dead: false,
             drawn_offset: None,
@@ -960,6 +1101,7 @@ impl AvatarAssets {
             roles: None,
             fits: None,
             held: ([false; 2], 0.0),
+            head_side: None,
             skipped: Vec::new(),
             draw_scale,
             opacity: 1.0,
@@ -1072,6 +1214,10 @@ pub struct AvatarMesh {
     /// When the body last left the [`SIT`] pose.
     stood_at: Option<f64>,
     crouch: CrouchThread,
+    /// Whether an accepted, non-jet jump owns the current airborne motion.
+    jump_flight: bool,
+    /// Start time of the authored additive jump layer, in pose time.
+    jump_started_at: Option<f64>,
     /// The spawn this mesh animates (`Vitals::spawn_tick`).
     body: Option<u64>,
     /// Whether the drawn body lies dead (`drawn_life`), for Add-On code.
@@ -1092,6 +1238,9 @@ pub struct AvatarMesh {
     /// The hands the last pose held something up in, and its aim's pitch:
     /// a fitted body's held hand points along the aim.
     held: ([bool; 2], f32),
+    /// The head's side turn's phase the last pose played, eased toward the
+    /// look's phase instead of jumping to it (`head_side_position`).
+    head_side: Option<f32>,
     /// Clips the last pose asked for that the body lacks, left out.
     skipped: Vec<String>,
     /// How much bigger the body is drawn than it is (`Dress::scale`); only
@@ -1104,6 +1253,10 @@ pub struct AvatarMesh {
 /// Steps a fading body's opacity is drawn in: each one lays the mesh out
 /// afresh, so a fade of seconds costs this many rebuilds, not one a frame.
 const FADE_STEPS: f32 = 16.0;
+/// Phases of the head's side clip per second its phase travels at most: a
+/// look flipping through straight behind sweeps the head from one end of
+/// the clip to the other over a sixth of a second, not at once.
+const HEAD_SIDE_RATE: f32 = 6.0;
 
 /// How a player's archetype fits the mesh drawn for it: where its sockets
 /// are, which clips play each animation role, and whether the mesh is the
@@ -1297,6 +1450,15 @@ fn look_position(pitch: f32, limits: Option<[f32; 2]>) -> f32 {
         Some([down, up]) if down <= up => position.clamped(down, up),
         _ => position,
     }
+}
+/// The head's side turn's phase in its clip: straight ahead at the clip's
+/// middle, the profile at either end, and past the profile the head holds
+/// at its end. A third person's whole-circle look wraps through straight
+/// behind, where the phase flips from one end to the other at once —
+/// [`AvatarMesh`] eases across the flip rather than snapping it
+/// (`HEAD_SIDE_RATE`).
+fn head_side_position(head_yaw: f32) -> f32 {
+    (0.5 + head_yaw / std::f32::consts::PI).clamped(0.0, 1.0)
 }
 
 /// An active original avatar-thread animation. `started_at` is in the same
@@ -1572,6 +1734,65 @@ const JUMP_TRANSITION_TIME: f64 = 0.15;
 pub use bri_sim::gait::{
     LocomotionAction, locomotion, own_prone_action, own_right_strafe, ue2_four_way,
 };
+
+/// The directional gait family of a sequence: its run, back and side clips
+/// for one posture. `None` for every other action; a switch between families
+/// (standing to crouched) is never held.
+fn directional_family(sequence: &str) -> Option<(&'static str, &'static str, &'static str)> {
+    match sequence {
+        "run" | "back" | "side" => Some(("run", "back", "side")),
+        "crouchrun" | "crouchback" | "crouchside" => {
+            Some(("crouchrun", "crouchback", "crouchside"))
+        }
+        _ => None,
+    }
+}
+
+/// How large a share of the body's horizontal speed a candidate gait's
+/// dominant object-space component must beat the held one by before the
+/// switch commits. At full run speed this is about four degrees past the
+/// diagonal: real mouse steps swing the object-space margin far wider than
+/// any tie band in the picker could hold, while a genuine direction change
+/// sweeps tens of degrees within a fraction of a second and still commits
+/// promptly.
+const DIRECTIONAL_COMMIT_SHARE: f32 = 0.12;
+
+/// Whether a pick for `action` may replace the directional gait held in
+/// `mode`: within one posture family, the candidate's dominant object-space
+/// velocity component must beat the held gait's by `DIRECTIONAL_COMMIT_SHARE`
+/// of horizontal speed. v20 flickered across these boundaries frame to frame;
+/// holding W+A while easing the view swings the forward and side components
+/// through each other many times a second, alternating two clips (the walk /
+/// strafe spaz). A committed gait keeps playing until another decisively
+/// dominates it. Everything else — a different family, no held directional
+/// gait, or a non-directional pick such as root, swim or a jump — commits at
+/// once.
+fn commits_directional(mode: &str, action: &LocomotionAction, movement: &PlayerState) -> bool {
+    let (Some(held), Some(candidate)) = (
+        directional_family(mode),
+        directional_family(action.sequence),
+    ) else {
+        return true;
+    };
+    if held != candidate || action.sequence == mode {
+        return true;
+    }
+    let velocity = Vec3::new(movement.velocity[0], 0.0, movement.velocity[2]);
+    let speed = velocity.length();
+    if speed < 0.4 {
+        // The picker's own root gate: never hold a gait for a stopped body.
+        return true;
+    }
+    let facing = Vec3::new(movement.yaw.sin(), 0.0, -movement.yaw.cos());
+    let right = Vec3::new(movement.yaw.cos(), 0.0, movement.yaw.sin());
+    let (forward, side) = (velocity.dot(facing), velocity.dot(right).abs());
+    let score = |sequence: &str| match sequence {
+        "back" | "crouchback" => -forward,
+        "side" | "crouchside" => side,
+        _ => forward,
+    };
+    score(action.sequence) >= score(mode) + DIRECTIONAL_COMMIT_SHARE * speed
+}
 impl AvatarMesh {
     /// The same sampled node matrices used by this frame's visible character.
     /// Missing nodes remain missing; attachments must not invent a hand offset.
@@ -1751,6 +1972,16 @@ impl AvatarMesh {
             .node_bounds
             .get_or_insert_with(|| Arc::new(node_bounds(assets, &self.outfit)))
             .clone();
+        // The node the worn hat is drawn on: the part the outfit names,
+        // where this body's rig hangs it.
+        let hat = self.outfit.hat.as_deref().and_then(|name| {
+            assets
+                .tree
+                .parts
+                .iter()
+                .find(|(part, _)| part.eq_ignore_ascii_case(name))
+                .map(|(_, node)| *node as usize)
+        });
         Skeleton {
             rig: assets.tree.clone(),
             nodes: self
@@ -1759,6 +1990,7 @@ impl AvatarMesh {
                 .map(|node| (self.model_transform * *node).to_cols_array())
                 .collect(),
             bounds,
+            hat,
         }
     }
     /// The drawn body's node tree and world poses, with the index of each
@@ -1899,6 +2131,8 @@ impl AvatarMesh {
             self.kind = kind;
             self.roles = None;
             self.fits = None;
+            self.jump_flight = false;
+            self.jump_started_at = None;
         }
     }
     pub fn body_kind(&self) -> &BodyKind {
@@ -2313,25 +2547,93 @@ impl AvatarMesh {
         // v20 picks every client frame: it kept `delayTicks` but dropped the
         // test that would hold an action for `sNewAnimationTickTime`.
         let player_prone_authored = movement.posture.prone && roles.has_own(Role::Prone);
+        let swimming = self.model.is_some()
+            && animation_input.water_coverage > 0.0
+            && role(Role::Swim).is_some();
+        let intent = animation_input
+            .intent_clip
+            .as_deref()
+            .filter(|clip| assets.rig.sequence(clip).is_some());
+        let jump_clip = if roles.has_own(Role::Jump) {
+            role(Role::Jump).map(|(clip, _)| clip)
+        } else {
+            None
+        };
+        let jump_in_air = movement.jump.jump_flight
+            && !movement.grounded
+            && !movement.jetting
+            && !movement.jump.jet_flight;
+        if jump_in_air && !self.jump_flight {
+            self.jump_started_at = Some(time);
+        } else if !jump_in_air {
+            self.jump_started_at = None;
+        }
+        self.jump_flight = jump_in_air;
+        // The Blockhead jump is authored additive. Keep the moving gait as
+        // the absolute base and layer the jump on top; only bodies whose jump
+        // is authored as a full-body clip replace locomotion.
+        let compose_additive_jump = jump_in_air
+            && movement.velocity[1] > -1.0
+            && !movement.posture.climbing
+            && !swimming
+            && intent.is_none()
+            && scripted.is_none()
+            && animation_input.water_coverage <= 0.01
+            && jump_clip.is_some_and(|clip| clip.additive);
         let next = Some(scripted.map_or_else(
             || {
-                if self.model.is_some()
-                    && animation_input.water_coverage > 0.0
-                    && role(Role::Swim).is_some()
-                {
+                if swimming {
                     LocomotionAction {
                         sequence: "swim",
                         forward: true,
                     }
-                } else if let Some(clip) = animation_input
-                    .intent_clip
-                    .as_deref()
-                    .filter(|clip| assets.rig.sequence(clip).is_some())
-                {
+                } else if let Some(clip) = intent {
                     LocomotionAction {
                         sequence: interned(&clip.to_ascii_lowercase()),
                         forward: true,
                     }
+                } else if jump_in_air
+                    && movement.velocity[1] > 0.5
+                    && !movement.posture.climbing
+                    && !swimming
+                    && animation_input.water_coverage <= 0.01
+                    && jump_clip.is_some_and(|clip| !clip.additive)
+                {
+                    LocomotionAction {
+                        sequence: Role::Jump.blockhead_clip(),
+                        forward: true,
+                    }
+                } else if jump_in_air && jump_clip.is_some_and(|clip| !clip.additive) {
+                    // A custom body with a full-body jump keeps the legacy
+                    // jump/root/fall sequence selection. The horizontal gait
+                    // remains underneath only when the jump clip itself is
+                    // authored additive.
+                    bri_sim::gait::ground_action(
+                        movement,
+                        animation_input.water_coverage,
+                        self.kind.locomotion_pick,
+                        &roles,
+                        player_prone_authored,
+                    )
+                } else if !movement.grounded
+                    && !jump_in_air
+                    && movement.velocity[1] >= -10.0
+                    && !movement.jump.jet_flight
+                {
+                    // A ramp seam can briefly lose run contact without a
+                    // jump impulse. Keep choosing the directional base gait
+                    // from horizontal motion until a real fall begins. An
+                    // accepted jump is not a seam: v20's contact timer roots
+                    // the body in the air (a real fall below -10 still plays
+                    // `fall`), so an additive jump composites over the root
+                    // stance, never a walking gait.
+                    bri_sim::gait::ground_movement_action(
+                        movement,
+                        animation_input.water_coverage,
+                        self.kind.locomotion_pick,
+                        &roles,
+                        player_prone_authored,
+                    )
                 } else {
                     bri_sim::gait::ground_action(
                         movement,
@@ -2348,8 +2650,12 @@ impl AvatarMesh {
             },
         ));
         // `Player::setActionThread` ignores a request for the running action,
-        // even in the other play direction.
-        let next = next.filter(|action| action.sequence != self.mode);
+        // even in the other play direction. A directional gait already being
+        // played is additionally held unless another decisively dominates it
+        // ([`commits_directional`]).
+        let next = next.filter(|action| {
+            action.sequence != self.mode && commits_directional(self.mode, action, movement)
+        });
         let movement_role =
             |sequence: &str| Role::from_blockhead_clip(sequence).unwrap_or(Role::Idle);
         // The body's clip for the movement; one standing in for walking
@@ -2417,14 +2723,37 @@ impl AvatarMesh {
             } else if self.mode == SIT {
                 self.stood_at = Some(time);
             }
+            // Standing out of a crouch gait needs no frozen-pose transition:
+            // the stand-up overlay owns the body across the switch and its
+            // fade hands the pose to the run clip, while freezing the sunk
+            // channels here drags the hips back down for the blend's length —
+            // the rise reads as a sink replaying right after it completes.
+            let is_crouch_gait = |sequence: &str| {
+                matches!(
+                    Role::from_blockhead_clip(sequence),
+                    Some(
+                        Role::Crouch
+                            | Role::CrouchRun
+                            | Role::CrouchBack
+                            | Role::CrouchSide
+                            | Role::CrouchSideRight
+                    )
+                )
+            };
+            let standing_out_of_crouch = is_crouch_gait(self.mode)
+                && !is_crouch_gait(action.sequence)
+                && (self.kind.stand_in
+                    || self.kind.crouch_composition == CrouchComposition::Overlay)
+                && role(Role::Crouch).is_some();
             // A direction boundary may be crossed every frame. Let an active
             // ground blend finish instead of continually freezing a new source
             // pose and postponing its completion.
-            if continued.is_none()
-                || self
-                    .transition
-                    .as_ref()
-                    .is_none_or(|(_, start)| time - start >= TRANSITION_TIME)
+            if !standing_out_of_crouch
+                && (continued.is_none()
+                    || self
+                        .transition
+                        .as_ref()
+                        .is_none_or(|(_, start)| time - start >= TRANSITION_TIME))
             {
                 self.transition = self
                     .channels
@@ -2434,11 +2763,25 @@ impl AvatarMesh {
             }
             self.mode = action.sequence;
             self.forward = action.forward != reversed;
-            self.phase = continued
-                .as_ref()
-                .map_or(if self.forward { 0.0 } else { duration }, |(phase, _)| {
-                    *phase
-                });
+            // A body the crouch overlay already holds sunk enters the
+            // non-looping crouch stance at the pose its thread holds, never
+            // replaying the sink from standing: a crouch held through an
+            // accepted jump (the old rooted-crouch case), or pressed in a
+            // fall that ends at landing, read as the begin-crouch animation
+            // playing again under a body that is already crouched. A body
+            // whose thread is parked (standing, or a Locomotion-composed
+            // archetype with no overlay) still sinks from its stance entry.
+            let held_crouch = self.crouch.time();
+            self.phase = continued.as_ref().map_or(
+                if action.sequence == "crouch" && held_crouch.is_some() {
+                    held_crouch.unwrap_or(duration)
+                } else if !self.forward {
+                    duration
+                } else {
+                    0.0
+                },
+                |(phase, _)| *phase,
+            );
         }
         let phase_before = self.phase;
         if !restart && continued.is_none() {
@@ -2477,6 +2820,12 @@ impl AvatarMesh {
             }
             (_, new) => new,
         };
+        // Ground contact gates footstep events, not the locomotion clock. The
+        // latter continues through short airborne ramp gaps so it rejoins the
+        // same phase when contact returns.
+        if !movement.grounded {
+            self.clip_span = None;
+        }
         if clip.is_some_and(|c| c.looping) && duration > 0.0 {
             self.phase = self.phase.rem_euclid(duration);
         } else {
@@ -2496,11 +2845,14 @@ impl AvatarMesh {
             && let Some((crouch, _)) = role(Role::Crouch)
         {
             self.crouch
-                .update(player.crouched, elapsed, crouch.duration);
+                .update(movement.crouched, elapsed, crouch.duration);
+            // Fade the overlay out across the last ~30% of the clip while
+            // standing up: a hard cut at park exposes the base gait mid-swing,
+            // which read as the sink replaying at the end of the rise.
             self.crouch.time().map(|time| Layer {
                 animation: crouch,
                 time,
-                weight: 1.,
+                weight: self.crouch.layer_weight(crouch.duration * 0.3),
             })
         } else {
             None
@@ -2527,6 +2879,16 @@ impl AvatarMesh {
                 phase: *phase,
             })
             .collect();
+        // The head's side turn eases toward the look instead of jumping to
+        // it: a third person's whole-circle look wraps through straight
+        // behind, where the clip's phase flips from one end to the other at
+        // once — the head's snap the playtest saw. Eased, the head swings
+        // across the clip in a sixth of a second.
+        let head_side = head_side_position(player.head_yaw);
+        let head_side = self.head_side.map_or(head_side, |from| {
+            from + (head_side - from).clamped(-HEAD_SIDE_RATE * elapsed, HEAD_SIDE_RATE * elapsed)
+        });
+        self.head_side = Some(head_side);
         let bri_content::body_pose::BodyLayerPlan {
             mut layers,
             unacted,
@@ -2552,11 +2914,37 @@ impl AvatarMesh {
                 seat_aim: animation_input.seat_aim,
                 seat_overlays: &seat_overlays,
                 look_phase: look_position(player.pitch, animation_input.look_limits),
-                head_yaw: player.head_yaw,
-                crouched: player.crouched,
-                prone: player.posture.prone,
+                head_side_phase: head_side,
+                crouched: movement.crouched,
+                prone: movement.posture.prone,
             },
         )?;
+        if compose_additive_jump
+            && let Some(clip) = jump_clip
+            && let Some(started_at) = self.jump_started_at
+        {
+            let age = (time - started_at).max(0.0) as f32;
+            let at = if clip.looping && clip.duration > 0.0 {
+                age.rem_euclid(clip.duration)
+            } else {
+                age.clamped(0.0, clip.duration)
+            };
+            let index = layers
+                .iter()
+                .position(|layer| layer.animation.additive)
+                .unwrap_or(layers.len());
+            layers.insert(
+                index,
+                Layer {
+                    animation: clip,
+                    time: at,
+                    // Fade the short jump pose near the apex, rather than
+                    // dropping the additive contribution at once when upward
+                    // speed falls through the action-selection threshold.
+                    weight: ((movement.velocity[1] + 1.0) / 1.5).clamped(0.0, 1.0),
+                },
+            );
+        }
         // Voice activity composes the stock additive talk clip over locomotion
         // and any other thread. Cycling this short one-shot is important: the
         // authored Blockhead clip is non-looping, and should be held only while
@@ -2899,6 +3287,8 @@ impl AvatarMesh {
         self.body_threads.clone_from(&old.body_threads);
         self.stood_at = old.stood_at;
         self.crouch = old.crouch;
+        self.jump_flight = old.jump_flight;
+        self.jump_started_at = old.jump_started_at;
         self.body = old.body;
     }
     /// Follows the replicated body. A respawn is a new v20 `Player` object
@@ -2916,6 +3306,8 @@ impl AvatarMesh {
             self.transition = None;
             self.stood_at = None;
             self.crouch = CrouchThread::default();
+            self.jump_flight = false;
+            self.jump_started_at = None;
             self.drawn_offset = None;
         }
         renewed
@@ -3637,6 +4029,61 @@ mod tests {
         Ok(())
     }
 
+    /// Face and decal textures whose catalog entry names an Add-On folder
+    /// load from that folder; one whose package is missing, or whose bytes
+    /// do not match their checksum, is dropped and the rest still load.
+    #[test]
+    fn an_add_on_s_face_and_decal_textures_load_from_its_folder() -> Result<()> {
+        let mut assets = crate::testing::avatar::assets()?;
+        let root = crate::testing::ScratchDir::new("addon-textures")?;
+        let dir = root.path().join("addons/fish");
+        std::fs::create_dir_all(dir.join("textures"))?;
+        let bytes = crate::testing::png(4, 4, |_, _| [255, 0, 0, 255])?;
+        let sha = crate::testing::sha256(&bytes);
+        std::fs::write(dir.join("textures/red.png"), &bytes)?;
+        let texture = |file: &str, package: &str, sha256: String| Texture {
+            file: file.into(),
+            package: Some(package.into()),
+            sha256,
+            source: "made up".into(),
+            width: 4,
+            height: 4,
+        };
+        assets.package.textures.insert(
+            "faces/red".into(),
+            texture("textures/red.png", "fish", sha.clone()),
+        );
+        assets.package.textures.insert(
+            "decals/gone".into(),
+            texture("textures/gone.png", "nowhere", sha.clone()),
+        );
+        assets.package.textures.insert(
+            "decals/bad".into(),
+            texture(
+                "textures/red.png",
+                "fish",
+                format!("{:x}", Sha256::digest(b"not the file")),
+            ),
+        );
+        let packages: bri_package::packages::PackageSet =
+            serde_json::from_value(serde_json::json!({ "schema_version": 1, "packages": [
+                { "id": "fish", "version": "1.0.0", "side": "shared", "dir": "addons/fish" }]}))?;
+        assets.load_addon_textures(root.path(), &packages);
+        assert!(
+            assets.images.contains_key("faces/red"),
+            "the Add-On's texture loaded"
+        );
+        assert!(
+            !assets.images.contains_key("decals/gone"),
+            "a missing package drops its entries"
+        );
+        assert!(
+            !assets.images.contains_key("decals/bad"),
+            "a checksum mismatch drops the entry"
+        );
+        Ok(())
+    }
+
     /// A pack with two hats, each with its own accent.
     fn hats_pack() -> Package {
         serde_json::from_value(serde_json::json!({
@@ -3710,13 +4157,19 @@ mod tests {
                 content: false,
             })
         }
-        /// `content/avatar-pack-002` (`BRI_CONTENT` names another content
-        /// folder).
+        /// `content/base/client/avatar` (`BRI_CONTENT` names another content
+        /// folder), with the Add-On face and decal textures its package set
+        /// provides, resolved as the game resolves them.
         pub fn content() -> Result<Self> {
             let content = std::env::var_os("BRI_CONTENT")
                 .map_or_else(|| repo().join("content"), std::path::PathBuf::from);
+            let mut assets =
+                AvatarAssets::load(&bri_package::testing::pack_dir(&content, "avatar"))?;
+            let packages: bri_package::packages::PackageSet =
+                serde_json::from_slice(&std::fs::read(content.join("packages.json"))?)?;
+            assets.load_addon_textures(&content, &packages);
             Ok(Self {
-                assets: AvatarAssets::load(&bri_package::testing::pack_dir(&content, "avatar"))?,
+                assets,
                 content: true,
             })
         }
@@ -3739,11 +4192,16 @@ mod tests {
         an_aim_lock_wrist_settles_on_the_view,
         an_aim_lock_hand_keeps_up_with_the_walking_body,
         getting_up_eases_out_of_the_sit_over_one_transition,
+        ramp_contact_gaps_keep_the_directional_gait_phase,
+        crouching_does_not_restart_when_a_crouched_player_lands,
+        an_accepted_jump_is_additive_over_the_root_stance,
+        an_accepted_jump_roots_the_gait_until_landing,
         a_rule_started_thread_blends_in_over_the_bodys_action_blend,
         jet_release_keeps_the_root_pose_until_landing,
         jets_interrupt_a_jump_without_restarting_it_on_release,
         jet_history_survives_skipped_poses_and_first_remote_observation,
         free_look_turns_only_the_head_toward_the_camera,
+        the_head_eases_across_the_looks_flip_instead_of_snapping,
         original_outfits_materials_and_customization_rules,
         ragdoll_on_the_real_blockhead,
         ragdoll_keeps_accessories_on,
@@ -4590,6 +5048,275 @@ mod tests {
         Ok(())
     }
 
+    /// Holding W+A while easing the view swings the object-space velocity
+    /// through the 45 degree run/side boundary many times a second — far past
+    /// any tie band in the picker. The committed gait must hold instead of
+    /// alternating between the two clips (the walk/strafe spaz).
+    #[test]
+    fn easing_the_view_near_the_diagonal_holds_one_gait() -> Result<()> {
+        let assets = crate::testing::avatar::assets()?;
+        for crouched in [false, true] {
+            let mut mesh = assets.mesh(assets.package.defaults.clone())?;
+            let mut p = player();
+            p.crouched = crouched;
+            // W+A at full run speed: the velocity sits on the diagonal.
+            p.velocity = [-4.95, 0.0, -4.95];
+            mesh.pose(&assets, &p, 0.0)?;
+            let held = if crouched { "crouchrun" } else { "run" };
+            assert_eq!(mesh.mode, held);
+            // Ten seconds of mouse-like easing: small steps and jitters that
+            // keep wobbling the object-space margin across the boundary. Each
+            // swing here would flip a bare picker dozens of times.
+            let mut last = mesh.mode;
+            let mut flips = 0;
+            for frame in 1..=600 {
+                let t = frame as f32 / 60.0;
+                p.yaw = (t * 7.0).sin() * 0.02 + (t * 23.0).sin() * 0.008;
+                mesh.pose(&assets, &p, t.into())?;
+                if mesh.mode != last {
+                    flips += 1;
+                    last = mesh.mode;
+                }
+            }
+            assert_eq!(flips, 0, "crouched={crouched}: the gait alternated");
+        }
+        Ok(())
+    }
+
+    /// A genuine turn past the diagonal still commits — exactly once — and
+    /// the committed side-step holds through jitter for the rest of the turn.
+    #[test]
+    fn turning_past_the_diagonal_commits_to_the_side_gait_once() -> Result<()> {
+        let assets = crate::testing::avatar::assets()?;
+        let mut mesh = assets.mesh(assets.package.defaults.clone())?;
+        let mut p = player();
+        // W+A at full run speed on the diagonal.
+        p.velocity = [-4.95, 0.0, -4.95];
+        mesh.pose(&assets, &p, 0.0)?;
+        assert_eq!(mesh.mode, "run");
+        let mut last = mesh.mode;
+        let mut switches: Vec<(u32, &'static str)> = Vec::new();
+        for frame in 1..=600 {
+            let t = frame as f32 / 60.0;
+            // A slow steady turn of about 40 degrees over ten seconds across
+            // the diagonal, with mouse-like jitter on top.
+            p.yaw = 0.07 * t + (t * 19.0).sin() * 0.01;
+            mesh.pose(&assets, &p, t.into())?;
+            if mesh.mode != last {
+                switches.push((frame, mesh.mode));
+                last = mesh.mode;
+            }
+        }
+        assert_eq!(switches.len(), 1, "the gait alternated: {switches:?}");
+        let (frame, mode) = switches[0];
+        assert_eq!(mode, "side", "a turn past the diagonal strafes");
+        assert!(
+            (20..=200).contains(&frame),
+            "the commitment lagged or jumped: frame {frame}"
+        );
+        Ok(())
+    }
+
+    /// v20's contact timer roots an airborne body, but a crouched body is
+    /// already fully sunk: the rooted crouch stance must hold its pose for
+    /// the whole flight instead of replaying the begin-crouch sink from
+    /// standing under the jump.
+    #[test]
+    fn a_crouched_jump_holds_the_sunk_pose_instead_of_replaying_the_sink() -> Result<()> {
+        let assets = crate::testing::avatar::assets()?;
+        let duration = assets
+            .rig
+            .sequence("crouch")
+            .context("crouch clip")?
+            .duration;
+        let mut mesh = assets.mesh(assets.package.defaults.clone())?;
+        mesh.defer_mesh = true;
+        let mut p = player();
+        p.crouched = true;
+        // Crouch-running along -Z.
+        p.velocity = [0.0, 0.0, -3.0];
+        for frame in 0..10 {
+            mesh.pose(&assets, &p, frame as f64 / 60.0)?;
+        }
+        assert_eq!(mesh.mode, "crouchrun");
+        // The accepted jump roots the body into the crouch stance, entered
+        // at its held pose: the sink never replays under the jump.
+        p.grounded = false;
+        p.velocity[1] = 8.0;
+        p.jump.jump_flight = true;
+        for step in 0..30 {
+            mesh.pose(&assets, &p, (10 + step) as f64 / 60.0)?;
+            assert_eq!(mesh.mode, "crouch", "the flight roots the crouch stance");
+            assert!(
+                (mesh.phase - duration).abs() < 1e-4,
+                "the rooted stance holds its sunk pose, never the sink: {}",
+                mesh.phase
+            );
+        }
+        // Landing resumes the crouch stride.
+        p.grounded = true;
+        p.velocity[1] = 0.0;
+        p.jump.jump_flight = false;
+        mesh.pose(&assets, &p, 41.0 / 60.0)?;
+        assert_eq!(
+            mesh.mode, "crouchrun",
+            "landing walks the crouch stride again"
+        );
+        Ok(())
+    }
+
+    /// A crouch pressed in a fall ends at landing with the body already
+    /// sunk: the overlay thread holds the pose through the flight, so the
+    /// grounded crouch stance enters at that held pose. Re-entering it at
+    /// its first frame replayed the begin-crouch sink under a body that is
+    /// visibly still crouched.
+    #[test]
+    fn a_crouch_pressed_in_a_fall_holds_its_sunk_pose_at_landing() -> Result<()> {
+        let assets = crate::testing::avatar::assets()?;
+        let duration = assets.rig.sequence("crouch").context("crouch")?.duration;
+        let mut mesh = assets.mesh(assets.package.defaults.clone())?;
+        mesh.defer_mesh = true;
+        let mut p = player();
+        // A standing jump on a real gravity arc.
+        for f in 0..6 {
+            mesh.pose(&assets, &p, f as f64 / 60.0)?;
+        }
+        p.grounded = false;
+        p.velocity[1] = 8.0;
+        p.jump.jump_flight = true;
+        let mut t = 6.0f64;
+        for _ in 0..12 {
+            t += 1.0 / 60.0;
+            mesh.pose(&assets, &p, t)?;
+            p.velocity[1] -= 0.8;
+        }
+        // Shift pressed mid-air: the overlay thread sinks through the
+        // flight and is fully sunk well before touchdown.
+        p.crouched = true;
+        for _ in 0..30 {
+            t += 1.0 / 60.0;
+            mesh.pose(&assets, &p, t)?;
+            p.velocity[1] -= 0.8;
+        }
+        assert_eq!(mesh.crouch.time(), Some(duration), "sunk before touchdown");
+        // Landing standing still keeps the held pose: no sink replay.
+        p.grounded = true;
+        p.velocity[1] = 0.0;
+        p.jump.jump_flight = false;
+        let before = mesh.posed_nodes.clone();
+        for _ in 0..24 {
+            t += 1.0 / 60.0;
+            mesh.pose(&assets, &p, t)?;
+            assert_eq!(
+                mesh.mode, "crouch",
+                "the crouch stance holds through the fall and landing"
+            );
+            assert!(
+                (mesh.phase - duration).abs() < 1e-4,
+                "the stance holds its sunk pose at landing: {}",
+                mesh.phase
+            );
+        }
+        for (a, b) in before.iter().zip(&mesh.posed_nodes) {
+            assert!(
+                (b.w_axis.truncate() - a.w_axis.truncate()).length() < 1e-3,
+                "landing moves no node: the sink never replays"
+            );
+        }
+        // Releasing crouch on the ground still rises, and pressing it again
+        // from standing still sinks from the top.
+        p.crouched = false;
+        for _ in 0..24 {
+            t += 1.0 / 60.0;
+            mesh.pose(&assets, &p, t)?;
+        }
+        assert_eq!(mesh.crouch.time(), None, "the thread parks standing");
+        p.crouched = true;
+        t += 1.0 / 60.0;
+        mesh.pose(&assets, &p, t)?;
+        assert!(
+            mesh.phase < duration,
+            "a fresh crouch sinks from its stance entry: {}",
+            mesh.phase
+        );
+        Ok(())
+    }
+
+    // A diagnostic trace tool, not a check: it prints frame-by-frame pose
+    // data while crouch is released mid-run. It needs the generated v20
+    // content tree, which CI runners do not have.
+    #[test]
+    #[ignore = "requires generated v20 content"]
+    fn trace_crouch_release_while_running() -> Result<()> {
+        for (label, fx) in [
+            ("synthetic", Avatar::synthetic()?),
+            ("content", Avatar::content()?),
+        ] {
+            let assets = &fx.assets;
+            let duration = assets.rig.sequence("crouch").context("crouch")?.duration;
+            let mut mesh = assets.mesh(assets.package.defaults.clone())?;
+            mesh.defer_mesh = true;
+            let moving = std::env::var("TRACE_MOVING").map_or(true, |v| v != "0");
+            let mut p = player();
+            // Crouch-running along -Z.
+            p.crouched = true;
+            if moving {
+                p.velocity = [0.0, 0.0, -3.0];
+            }
+            let mut t = 0.0f64;
+            for _frame in 0..20 {
+                mesh.pose(assets, &p, t)?;
+                t += 1.0 / 60.0;
+            }
+            eprintln!(
+                "== [{label}] before release: mode={} phase={:.3} thread={:?}",
+                mesh.mode,
+                mesh.phase,
+                mesh.crouch.time()
+            );
+            // Release crouch while still running forward.
+            p.crouched = false;
+            let mut prev: Option<Vec<glam::Mat4>> = None;
+            for frame in 0..40 {
+                mesh.pose(assets, &p, t)?;
+                let (move_max, top_idx) = match &prev {
+                    Some(old) => {
+                        let mut best = (0.0f32, usize::MAX);
+                        for (i, (a, b)) in old.iter().zip(mesh.posed_nodes.iter()).enumerate() {
+                            let d = (b.w_axis.truncate() - a.w_axis.truncate()).length();
+                            if d > best.0 {
+                                best = (d, i);
+                            }
+                        }
+                        best
+                    }
+                    None => (0.0, usize::MAX),
+                };
+                let top_y = mesh
+                    .posed_nodes
+                    .get(top_idx)
+                    .map(|m| m.w_axis.w)
+                    .unwrap_or(0.0);
+                prev = Some(mesh.posed_nodes.clone());
+                eprintln!(
+                    "frame {:2}: mode={} phase={:.3} thread={:?} transition={} eye={:.3} move_max={:.4} top_node={} y={:.3}",
+                    frame,
+                    mesh.mode,
+                    mesh.phase,
+                    mesh.crouch.time(),
+                    mesh.transition.is_some(),
+                    mesh.crouch.eye_fraction(duration),
+                    move_max,
+                    top_idx,
+                    top_y
+                );
+                t += 1.0 / 60.0;
+            }
+            let _ = duration;
+        } // next fx
+        Ok(())
+    }
+
     /// v20 plays the run, back and side clips at the speed the body covers
     /// the ground (`maxTimeScale` 1.5 at most): by the clip's own ground
     /// motion, or by the speed an archetype gives a clip that has none.
@@ -5026,6 +5753,8 @@ mod tests {
             spawn_tick,
             died_tick,
             death: None,
+            gib: false,
+            gibbing: true,
             firing: false,
             fired_tick: None,
             score: 0,
@@ -5041,6 +5770,7 @@ mod tests {
             control: Default::default(),
             camera_path: None,
             camera_point: None,
+            camera_lock: None,
             talking: false,
             sitting: false,
             nametag_hidden: false,
@@ -5105,11 +5835,29 @@ mod tests {
         assert_eq!(locomotion(&p, 0.0).sequence, "crouch");
         p.grounded = false;
         p.velocity[1] = 4.0;
-        assert_eq!(locomotion(&p, 0.0).sequence, "jump");
+        assert_eq!(locomotion(&p, 0.0).sequence, "crouch");
+        // Airborne without a real fall keeps the stance clip too: the jump
+        // overlay comes from accepted motor jumps, and a crouched body holds
+        // its crouch root through the whole flight. v20's dedicated crouch
+        // thread carries across the descent, so even a fast fall never takes
+        // a crouched body out of its stance: switching to `fall` mid-air and
+        // back at landing replayed the begin-crouch sink under a body that
+        // never stood up.
         p.velocity[1] = -4.0;
-        assert_eq!(locomotion(&p, 0.0).sequence, "root");
+        assert_eq!(locomotion(&p, 0.0).sequence, "crouch");
         p.velocity[1] = -12.0;
-        assert_eq!(locomotion(&p, 0.0).sequence, "fall");
+        assert_eq!(
+            locomotion(&p, 0.0).sequence,
+            "crouch",
+            "a crouch holds through a fast fall"
+        );
+        p.crouched = false;
+        assert_eq!(
+            locomotion(&p, 0.0).sequence,
+            "fall",
+            "a standing body still plays the fall"
+        );
+        p.crouched = true;
         p.jetting = true;
         assert_eq!(locomotion(&p, 0.0).sequence, "root");
         p.velocity[1] = 4.0;
@@ -6122,6 +6870,7 @@ mod tests {
             0.032,
         )?;
         assert!(event.jumped && !motor.state().jump.jet_flight);
+        assert!(motor.state().jump.jump_flight);
         let wire = bri_net::protocol::RemotePose::of(100, motor.state())
             .into_pose()
             .player;
@@ -6131,8 +6880,178 @@ mod tests {
             (&mut first_seen, &wire),
         ] {
             mesh.pose(assets, state, 4.0)?;
-            assert_eq!(mesh.mode, "jump", "a hidden landing re-arms ordinary jumps");
+            assert_eq!(mesh.mode, "root", "an additive jump keeps the idle base");
+            assert!(mesh.jump_flight, "the accepted jump layer is active");
         }
+        Ok(())
+    }
+
+    fn ramp_contact_gaps_keep_the_directional_gait_phase(fx: &Avatar) -> Result<()> {
+        let assets = &fx.assets;
+        let mut mesh = assets.mesh(assets.package.defaults.clone())?;
+        mesh.defer_mesh = true;
+        let mut p = player();
+        p.velocity = [0.0, 0.0, -4.0];
+        mesh.pose(assets, &p, 0.0)?;
+        assert_eq!(mesh.mode, "run");
+        let before_gap = mesh.phase;
+
+        // The motor can briefly lose run-surface contact on a ramp while
+        // horizontal travel continues. That is not an accepted jump.
+        p.grounded = false;
+        p.velocity[1] = 4.0;
+        mesh.pose(assets, &p, 0.032)?;
+        assert_eq!(mesh.mode, "run");
+        assert!(mesh.phase > before_gap, "the stride clock keeps advancing");
+        assert!(!mesh.jump_flight);
+
+        p.grounded = true;
+        p.velocity[1] = 0.0;
+        mesh.pose(assets, &p, 0.064)?;
+        assert_eq!(mesh.mode, "run");
+        assert!(mesh.phase > before_gap, "landing keeps the same stride");
+        Ok(())
+    }
+
+    fn crouching_does_not_restart_when_a_crouched_player_lands(fx: &Avatar) -> Result<()> {
+        let assets = &fx.assets;
+        let mut mesh = assets.mesh(assets.package.defaults.clone())?;
+        mesh.defer_mesh = true;
+        let presented = player();
+        mesh.pose(assets, &presented, 0.0)?;
+
+        // The interpolated render pose can still be standing while the latest
+        // simulation tick has accepted crouch. The thread must follow that
+        // discrete controller state, not flicker with interpolation.
+        let mut movement = presented.clone();
+        movement.crouched = true;
+        let input = AvatarAnimationInput {
+            tick_state: Some(movement.clone()),
+            ..Default::default()
+        };
+        mesh.pose_with_animation(assets, &presented, 0.05, &input)?;
+        mesh.pose_with_animation(assets, &presented, 0.25, &input)?;
+        let crouched_at = mesh.crouch.time().context("crouch thread remains active")?;
+        assert!(crouched_at > 0.19, "the crouch pose has visibly sunk");
+
+        movement.grounded = false;
+        movement.velocity[1] = -4.0;
+        mesh.pose_with_animation(
+            assets,
+            &presented,
+            0.282,
+            &AvatarAnimationInput {
+                tick_state: Some(movement.clone()),
+                ..Default::default()
+            },
+        )?;
+        // Falling does not release a held crouch: the thread keeps sinking
+        // through airborne frames instead of restarting or reversing.
+        let falling_at = mesh
+            .crouch
+            .time()
+            .context("crouch thread stays active in air")?;
+        assert!(
+            falling_at > crouched_at,
+            "the sink continues while airborne"
+        );
+
+        movement.grounded = true;
+        movement.velocity[1] = 0.0;
+        mesh.pose_with_animation(
+            assets,
+            &presented,
+            0.314,
+            &AvatarAnimationInput {
+                tick_state: Some(movement),
+                ..Default::default()
+            },
+        )?;
+        let duration = assets
+            .rig
+            .sequence("crouch")
+            .context("crouch clip")?
+            .duration;
+        assert!(
+            mesh.crouch
+                .time()
+                .is_some_and(|t| (t - duration).abs() < 1e-6),
+            "landing with crouch held must keep the full crouch pose, never restart it"
+        );
+        Ok(())
+    }
+
+    fn an_accepted_jump_is_additive_over_the_root_stance(fx: &Avatar) -> Result<()> {
+        let assets = &fx.assets;
+        let jump = assets
+            .rig
+            .sequence("jump")
+            .context("the Blockhead jump role")?;
+        assert!(jump.additive, "the native jump must be authored additive");
+
+        let mut p = player();
+        p.grounded = false;
+        p.velocity = [0.0, 8.0, -4.0];
+        p.jump.jump_flight = true;
+        let mut jumping = assets.mesh(assets.package.defaults.clone())?;
+        // A grounded body in the same root stance carries no jump layer.
+        let mut standing = p.clone();
+        standing.grounded = true;
+        standing.velocity = [0.0, 0.0, 0.0];
+        let mut base = assets.mesh(assets.package.defaults.clone())?;
+        jumping.defer_mesh = true;
+        base.defer_mesh = true;
+
+        for time in [0.0, 0.5] {
+            jumping.pose(assets, &p, time)?;
+            base.pose(assets, &standing, time)?;
+        }
+        // v20's contact timer roots an airborne body: the walk gait stops with
+        // ground contact and the additive jump composites over the root pose.
+        assert_eq!(jumping.mode, "root", "an accepted jump roots the body");
+        assert_eq!(base.mode, "root");
+        assert!(jumping.jump_flight);
+        for name in ["RightLeg", "LeftLeg"] {
+            let node = assets.node_index[&name.to_ascii_lowercase()];
+            assert!(
+                !jumping.posed_nodes[node].abs_diff_eq(base.posed_nodes[node], 1e-5),
+                "the additive jump contributes to {name}"
+            );
+        }
+        Ok(())
+    }
+
+    /// v20's contact timer roots an airborne body: an accepted jump ends the
+    /// walk gait for the whole flight, and landing resumes the stride.
+    fn an_accepted_jump_roots_the_gait_until_landing(fx: &Avatar) -> Result<()> {
+        let assets = &fx.assets;
+        let mut mesh = assets.mesh(assets.package.defaults.clone())?;
+        mesh.defer_mesh = true;
+        let mut p = player();
+        p.velocity = [0.0, 0.0, -4.0];
+        mesh.pose(assets, &p, 0.0)?;
+        for step in 1..=5 {
+            mesh.pose(assets, &p, (step as f32 * 0.1).into())?;
+        }
+        assert_eq!(mesh.mode, "run");
+        assert!(mesh.phase > 0.0, "the grounded stride advances");
+
+        // The accepted jump ends the gait: the body poses its root stance for
+        // the whole flight instead of walking on under the jump.
+        p.grounded = false;
+        p.velocity[1] = 6.0;
+        p.jump.jump_flight = true;
+        for step in 1..=40 {
+            mesh.pose(assets, &p, (0.5 + step as f32 * 0.1).into())?;
+            assert_eq!(mesh.mode, "root", "the flight never walks");
+        }
+
+        // Landing resumes the stride.
+        p.grounded = true;
+        p.velocity[1] = 0.0;
+        p.jump.jump_flight = false;
+        mesh.pose(assets, &p, 4.6)?;
+        assert_eq!(mesh.mode, "run", "landing walks again");
         Ok(())
     }
 
@@ -6247,6 +7166,7 @@ mod tests {
                 0.032,
             )?;
             assert!(event.jumped, "ordinary jump after landing");
+            assert!(motor.state().jump.jump_flight);
             local.pose_with_animation(
                 assets,
                 motor.state(),
@@ -6256,7 +7176,8 @@ mod tests {
                     ..Default::default()
                 },
             )?;
-            assert_eq!(local.mode, "jump", "landing restores normal jumps");
+            assert_eq!(local.mode, "root", "the additive jump keeps the idle base");
+            assert!(local.jump_flight, "landing re-arms normal jump animation");
         }
         Ok(())
     }
@@ -6269,10 +7190,13 @@ mod tests {
         mesh.pose(assets, &p, 0.0)?;
         p.grounded = false;
         p.velocity[1] = 12.0;
+        p.jump.jump_flight = true;
         mesh.pose(assets, &p, 0.032)?;
-        assert_eq!(mesh.mode, "jump", "ordinary floor jump");
+        assert_eq!(mesh.mode, "root", "the additive jump keeps the idle base");
+        assert!(mesh.jump_flight);
         p.jetting = true;
         p.jump.jet_flight = true;
+        p.jump.jump_flight = false;
         let presented = PlayerState {
             jetting: false,
             ..p.clone()
@@ -6309,7 +7233,8 @@ mod tests {
         assert!(mesh.set_body(2));
         p.jump.jet_flight = false;
         mesh.pose(assets, &p, 1.0)?;
-        assert_eq!(mesh.mode, "jump", "respawn forgets the previous flight");
+        assert_eq!(mesh.mode, "root", "upward speed alone cannot invent a jump");
+        assert!(!mesh.jump_flight);
         Ok(())
     }
 
@@ -6461,6 +7386,66 @@ mod tests {
         assert!(look.x > 0.5, "head turns toward the camera: {look}");
         assert!(look.y.abs() < 0.1, "free look turns, not tilts: {look}");
         assert_eq!(mesh.world_node(assets, "Torso"), Some(torso));
+        Ok(())
+    }
+    /// The playtest's head snap: looking round through straight behind in
+    /// the third person's whole circle, the character's head snapped from
+    /// one end of its clip to the other at once, left or right by which
+    /// side of behind the look stood. Eased, the flip sweeps the head
+    /// across the clip over a sixth of a second, and a turn inside the rate
+    /// still tracks the look one to one.
+    fn the_head_eases_across_the_looks_flip_instead_of_snapping(fx: &Avatar) -> Result<()> {
+        let assets = &fx.assets;
+        let mut mesh = assets.mesh(assets.package.defaults.clone())?;
+        let mut p = player();
+        // Straight behind on the right: the look holds the clip's right end.
+        p.head_yaw = std::f32::consts::PI;
+        mesh.pose(assets, &p, 0.0)?;
+        assert!(
+            (mesh.head_side.unwrap() - 1.0).abs() < 1e-6,
+            "the first pose sets the phase where the look holds it"
+        );
+        // The look wraps through straight behind to the left: the phase's
+        // target flips to the clip's other end at once, and the head takes
+        // a frame's step toward it, not the whole clip.
+        p.head_yaw = -std::f32::consts::PI;
+        let dt = 1.0 / 60.0;
+        mesh.pose(assets, &p, dt)?;
+        assert!(
+            (mesh.head_side.unwrap() - (1.0 - HEAD_SIDE_RATE / 60.0)).abs() < 1e-5,
+            "a frame's step, not the snap: {}",
+            mesh.head_side.unwrap()
+        );
+        // A sixth of a second later the head has arrived at the clip's left
+        // end.
+        mesh.pose(assets, &p, dt + 1.0 / f64::from(HEAD_SIDE_RATE))?;
+        assert!(
+            mesh.head_side.unwrap().abs() < 1e-6,
+            "arrived at the far end: {}",
+            mesh.head_side.unwrap()
+        );
+        // Ahead again the head settles at the clip's middle...
+        p.head_yaw = 0.0;
+        for i in 1..=30 {
+            mesh.pose(
+                assets,
+                &p,
+                dt + 1.0 / f64::from(HEAD_SIDE_RATE) + i as f64 * dt,
+            )?;
+        }
+        assert!(
+            (mesh.head_side.unwrap() - 0.5).abs() < 1e-6,
+            "settled ahead at the clip's middle: {}",
+            mesh.head_side.unwrap()
+        );
+        // ...and a turn smaller than the rate's step tracks one to one.
+        p.head_yaw = 0.1;
+        mesh.pose(assets, &p, dt + 1.0 / f64::from(HEAD_SIDE_RATE) + 31.0 * dt)?;
+        assert!(
+            (mesh.head_side.unwrap() - head_side_position(0.1)).abs() < 1e-5,
+            "a small turn tracks one to one: {}",
+            mesh.head_side.unwrap()
+        );
         Ok(())
     }
 
@@ -6663,7 +7648,7 @@ mod tests {
         Ok(())
     }
 
-    /// The Ragdoll Add-On (`packages/showcase/ragdoll`) on the real
+    /// The Ragdoll Add-On (`packages/showcase/ragdoll/content`) on the real
     /// Blockhead: each part's box sits on the geometry drawn for that part,
     /// posing the body from the fresh ragdoll draws it where it stood, and
     /// the ragdoll falls to a floor in one piece. Prints every box. Run on
@@ -6696,7 +7681,8 @@ mod tests {
         ensure!(drawn.len() > 100, "{} vertices drawn", drawn.len());
 
         // The player dies where they stand.
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/showcase/ragdoll");
+        let dir =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/showcase/ragdoll/content");
         let code = AddOnCode::load(&dir)
             .map_err(|e| anyhow::anyhow!("{e:?}"))?
             .context("the Ragdoll has client code")?;
@@ -6916,7 +7902,8 @@ mod tests {
         /// well past the head box standing up, and rightly stays there.
         const DRIFT: f32 = 0.01;
         let assets = &fx.assets;
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/showcase/ragdoll");
+        let dir =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/showcase/ragdoll/content");
         let code = AddOnCode::load(&dir)
             .map_err(|e| anyhow::anyhow!("{e:?}"))?
             .context("the Ragdoll has client code")?;

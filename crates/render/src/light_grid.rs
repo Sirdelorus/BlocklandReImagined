@@ -27,6 +27,59 @@ pub struct LightGrid {
     pub words: Vec<u32>,
 }
 
+/// The renderer's last successful upload. Colour and cone animation change
+/// the uniform only. Moving a lamp or resizing a body affects cell membership.
+#[derive(Default)]
+pub(crate) struct UploadedLights {
+    lights: Vec<PointLight>,
+    body: f32,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Upload {
+    pub lights: bool,
+    pub grid: bool,
+}
+
+impl UploadedLights {
+    pub fn update(&mut self, lights: &[PointLight], body: f32) -> anyhow::Result<Upload> {
+        anyhow::ensure!(
+            lights.len() <= crate::scene::MAX_POINT_LIGHTS,
+            "Point light budget exceeded"
+        );
+        let changed = self.lights != lights;
+        let mut grid = self.lights.len() != lights.len() || self.body != body && !lights.is_empty();
+        if changed {
+            // Reject the entire update before mutating the last good state.
+            for (index, light) in lights.iter().enumerate() {
+                anyhow::ensure!(
+                    light
+                        .position_radius
+                        .iter()
+                        .chain(&light.color)
+                        .chain(&light.cone)
+                        .all(|v| v.is_finite())
+                        && light.position_radius[3] >= 0.
+                        && light.color.iter().all(|v| *v >= 0.),
+                    "Invalid point light"
+                );
+                grid = grid
+                    || self
+                        .lights
+                        .get(index)
+                        .is_none_or(|old| old.position_radius != light.position_radius);
+            }
+            self.lights.clear();
+            self.lights.extend_from_slice(lights);
+        }
+        self.body = body;
+        Ok(Upload {
+            lights: changed && !lights.is_empty(),
+            grid,
+        })
+    }
+}
+
 /// A light's box, widened by `body` (a lit body's radius adds to the light's when the body is ranked and reached).
 fn reach(light: &PointLight, body: f32) -> Option<(Vec3, Vec3)> {
     let [x, y, z, radius] = light.position_radius;
@@ -67,47 +120,51 @@ impl LightGrid {
                 (a.min(top), b.min(top))
             };
             let cells = (dims[0] * dims[1] * dims[2]) as usize;
-            let listed: usize = reaches
+            let mut listed = 0usize;
+            let spans: Vec<_> = reaches
                 .iter()
-                .flatten()
-                .map(|&(lo, hi)| {
+                .enumerate()
+                .filter_map(|(light, reach)| {
+                    let (lo, hi) = (*reach)?;
                     let (a, b) = span(lo, hi);
-                    ((b - a + 1).element_product()) as usize
+                    listed += (b - a + 1).element_product() as usize;
+                    Some((light as u32, a, b))
                 })
-                .sum();
+                .collect();
             if cells + listed > CAPACITY {
                 cell *= 1.25;
                 continue;
             }
             let index = |x: u32, y: u32, z: u32| (x + dims[0] * (y + dims[1] * z)) as usize;
-            let mut counts = vec![0u32; cells];
-            for &(lo, hi) in reaches.iter().flatten() {
-                let (a, b) = span(lo, hi);
+            let mut words = vec![0u32; cells + listed];
+            // Count whole X runs by their endpoints. The prefix sum below
+            // turns the differences into counts in the final table itself.
+            for &(_, a, b) in &spans {
                 for z in a.z..=b.z {
                     for y in a.y..=b.y {
-                        for x in a.x..=b.x {
-                            counts[index(x, y, z)] += 1;
-                        }
+                        let first = index(a.x, y, z);
+                        let end = index(b.x, y, z) + 1;
+                        words[first] = words[first].wrapping_add(1);
+                        words[end] = words[end].wrapping_sub(1);
                     }
                 }
             }
-            let mut words = vec![0u32; cells + listed];
+            let mut count = 0u32;
             let mut next = cells as u32;
-            let mut fill = vec![0u32; cells];
-            for (i, &count) in counts.iter().enumerate() {
-                words[i] = next << COUNT_BITS | count;
-                fill[i] = next;
+            for entry in &mut words[..cells] {
+                count = count.wrapping_add(*entry);
                 next += count;
+                *entry = next << COUNT_BITS | count;
             }
-            for (light, reach) in reaches.iter().enumerate() {
-                let Some((lo, hi)) = *reach else { continue };
-                let (a, b) = span(lo, hi);
+            // Use the encoded offsets as backwards cursors. Filling in
+            // reverse preserves the original light order, including ties.
+            for &(light, a, b) in spans.iter().rev() {
                 for z in a.z..=b.z {
                     for y in a.y..=b.y {
-                        for x in a.x..=b.x {
-                            let c = index(x, y, z);
-                            words[fill[c] as usize] = light as u32;
-                            fill[c] += 1;
+                        for c in index(a.x, y, z)..=index(b.x, y, z) {
+                            words[c] -= 1 << COUNT_BITS;
+                            let at = (words[c] >> COUNT_BITS) as usize;
+                            words[at] = light;
                         }
                     }
                 }
@@ -178,6 +235,58 @@ mod tests {
             position_radius: [x, y, z, radius],
             color: [1.; 4],
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn grid_uploads_follow_reach_and_keep_the_last_valid_frame() {
+        let mut cache = UploadedLights::default();
+        let mut lamp = light(0., 0., 0., 1.);
+        let full = Upload {
+            lights: true,
+            grid: true,
+        };
+        let unchanged = Upload {
+            lights: false,
+            grid: false,
+        };
+        let grid_only = Upload {
+            lights: false,
+            grid: true,
+        };
+        assert_eq!(cache.update(&[lamp], 0.).unwrap(), full);
+        assert_eq!(cache.update(&[lamp], 0.).unwrap(), unchanged);
+        lamp.color[1] = 0.25;
+        lamp.cone[2] = 1.;
+        assert_eq!(
+            cache.update(&[lamp], 0.).unwrap(),
+            Upload {
+                lights: true,
+                grid: false
+            }
+        );
+        let bad = PointLight {
+            cone: [f32::NAN; 4],
+            ..lamp
+        };
+        assert!(cache.update(&[lamp, bad], 3.).is_err());
+        assert_eq!(cache.update(&[lamp], 0.).unwrap(), unchanged);
+        assert_eq!(cache.update(&[lamp], 2.).unwrap(), grid_only);
+        lamp.position_radius[0] = 3.;
+        assert_eq!(cache.update(&[lamp], 2.).unwrap(), full);
+        assert_eq!(cache.update(&[], 2.).unwrap(), grid_only);
+        assert_eq!(cache.update(&[], 0.).unwrap(), unchanged);
+    }
+
+    #[test]
+    fn overlapping_lists_keep_input_order_across_rows_and_zero_radius_holes() {
+        let lights: Vec<_> = (0..256)
+            .map(|i| light(0., 0., 0., if i % 5 == 1 { 0. } else { 20. }))
+            .collect();
+        let grid = LightGrid::build_for_bodies(&lights, 2.);
+        let expected: Vec<u32> = (0..256).filter(|i| i % 5 != 1).collect();
+        for p in [Vec3::splat(-21.), Vec3::ZERO, Vec3::splat(21.)] {
+            assert_eq!(grid.lights_at(p), expected);
         }
     }
 

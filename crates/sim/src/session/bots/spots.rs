@@ -118,17 +118,20 @@ impl Session {
             let shoots = self
                 .bot_capability(threat, false)
                 .filter(|cap| (cap.near..=cap.reach).contains(&from.distance(to)));
+            // A missed scan grants no cover discount against a known
+            // threat. Only a completed, blocked query establishes cover.
             if let Some(cap) = shoots
-                && self
-                    .bot_sees(
+                && !matches!(
+                    self.sight_query(
                         threat,
                         Some(subject),
                         from,
                         to,
                         reach,
                         sightlines::Urgency::Ordinary,
-                    )
-                    .is_some()
+                    ),
+                    Ok(None)
+                )
             {
                 rate += tactics::rate(cap, health);
             }
@@ -158,7 +161,7 @@ impl Session {
         let mut length = 0.0;
         let mut from = feet;
         for w in brain.plan.iter().take(open + 2) {
-            length += flat(w.feet - from).length();
+            length += flat(w.through.unwrap_or(w.feet) - from).length();
             from = w.feet;
         }
         let seconds = length / peer.player.tuning().forward.max(1.0);
@@ -173,15 +176,23 @@ impl Session {
         // Crossing together splits a defender's fire between the bodies in
         // its lane, so each takes its share: the allies on foot beside it
         // cross with it, and a bot alone at a covered door waits for them.
+        if rate == 0.0 {
+            return 0.0;
+        }
+        let (lo, hi) = peer.player.world_bounds();
         let beside = self
             .peers
             .iter()
             .filter(|(o, p)| {
                 **o != bot
                     && p.combat.alive
+                    && flat(Vec3::from(p.player.state().feet) - feet).length() < team::CROWD
+                    && {
+                        let (other_lo, other_hi) = p.player.world_bounds();
+                        other_lo[1] < hi[1] && other_hi[1] > lo[1]
+                    }
                     && !self.seated(**o)
                     && self.bot_allies(bot, **o)
-                    && flat(Vec3::from(p.player.state().feet) - feet).length() < team::CROWD
             })
             .count();
         (rate * seconds / health / (1 + beside) as f32).min(1.0)
@@ -424,22 +435,29 @@ impl Session {
                 .filter(|to| ground.walkable(body, feet, *to))
                 .map(|to| (to, flat(to - feet).length() / walk_speed));
         }
-        // Up ahead: the grid finds a floor within more than a step of the
-        // height it is asked at (`Nav::node_at`), so asking a step and
-        // again two steps higher at a time misses no height: up to the
-        // height a jump lands for the hop, and from there as far as one
-        // jump above the enemy's own floor for the jets.
+        // Never probe more finely than the grid's vertical resolution.
+        // A legal zero-step body could otherwise search the same band forever.
         let ahead = feet + toward * body.width;
         let mut ledge = |from: f32, to: f32, takes: &dyn Fn(Vec3) -> Option<f32>| {
+            let spacing = (2.0 * body.step).max(crate::nav::HINT_BAND);
             let mut height = feet.y + from + body.step;
             while height - body.step <= feet.y + to {
-                if let Some(at) = floor(ahead.with_y(height))
-                    .filter(|at| at.y - feet.y > from && at.y - feet.y <= to)
-                    && let Some(seconds) = takes(at)
-                {
-                    return Some((at, seconds));
+                // A missing floor may have one above. An exhausted budget
+                // cannot sample another floor until the next tick.
+                if let Some(node) = nav.node_at(&ground, body, ahead.with_y(height))? {
+                    let at = node.feet();
+                    if at.y - feet.y > from
+                        && at.y - feet.y <= to
+                        && let Some(seconds) = takes(at)
+                    {
+                        return Some((at, seconds));
+                    }
                 }
-                height += 2.0 * body.step;
+                let next = height + spacing;
+                if next <= height {
+                    break;
+                }
+                height = next;
             }
             None
         };
@@ -661,6 +679,19 @@ mod tests {
                 .find(|d| d.domain == "spot")
                 .expect("a spot decision");
             assert_eq!(spot.chosen, SPOTS[anchor.option as usize]);
+        }
+    }
+
+    #[test]
+    fn no_step_height_still_finishes_a_level_floor_scan() {
+        let (mut s, bot, seen) = fixture(None, bri_weapons::testing::GUN_ITEM, 12., 0);
+        let feet = Vec3::from(s.peers[&bot].player.state().feet);
+        for step in [0., f32::MIN_POSITIVE] {
+            let mut body = Body::of(s.peers[&bot].player.tuning(), 1.);
+            body.step = step;
+            let places = s.bot_places(bot, seen, feet, &body, &Default::default(), 1., (0., 20.));
+            assert!(places[HOP as usize].is_none());
+            assert!(places[HERE as usize].is_some());
         }
     }
 

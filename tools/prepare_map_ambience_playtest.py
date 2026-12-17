@@ -28,7 +28,7 @@ def stage(seed,output,generated,importer,originals,settings):
         raise ValueError('preview needs a new separate output directory')
     bad=build_map_ambience.problems(REPO,generated)
     if bad: raise ValueError('; '.join(bad))
-    generated_receipt=json.loads((generated/'map-ambience-generated.json').read_text())
+    generated_receipt=json.loads((generated/'content'/'map-ambience-generated.json').read_text())
     source_hashes={r['input_sha256'] for r in generated_receipt['clips']}
     manifest=json.loads((seed/'MANIFEST.json').read_text())
     if manifest['version']!='v0.4.1': raise ValueError('use the clean published v041 seed')
@@ -43,9 +43,13 @@ def stage(seed,output,generated,importer,originals,settings):
         if sha(source)!=row['sha256']: raise ValueError('seed differs from published manifest: '+row['path'])
         target=output/relative;target.parent.mkdir(parents=True,exist_ok=True)
         shutil.copy2(source,target);copied.append(row)
-    for name in ['map_ambience','map_ambience_rules']:
-        shutil.copytree(generated.parent/name,output/'content/addons'/name)
+    # The generated palette Add-On is co-located (addon.json + content/ +
+    # server/); the one folder copies as one.
+    shutil.copytree(generated,output/'content/addons'/'map_ambience')
     refreshed=[]
+    # The pinned map-audio importer and original_policy.py (bytes importer_hash()
+    # pins) write flat {id}_ambience_rules siblings; the private preview keeps
+    # that world until the deferred bundle/import pass lands.
     for name,archive in [('map_creek','Map_Creek.zip'),('map_forest','Map_Forest.zip')]:
         target=output/'content/addons'/name
         subprocess.run([str(importer),'map-audio',str(originals/archive),str(target)],check=True)
@@ -59,12 +63,16 @@ def stage(seed,output,generated,importer,originals,settings):
             raise ValueError('original emitter inventory differs from approved4')
         refreshed.append(json.loads((target/'map-audio-refresh.json').read_text()))
     list_path=output/'content/packages.json';packages=json.loads(list_path.read_text())
-    additions=[('map_ambience','shared'),('map_ambience_rules','server'),
-               ('map_creek_ambience_rules','server'),('map_forest_ambience_rules','server')]
-    for name,side in additions:
+    # The co-located components register beside each other; the preview's flat
+    # importer siblings register as the pinned importer leaves them.
+    additions=[('map_ambience','shared','addons/map_ambience/content'),
+               ('map_ambience_rules','server','addons/map_ambience/server'),
+               ('map_creek_ambience_rules','server','addons/map_creek_ambience_rules'),
+               ('map_forest_ambience_rules','server','addons/map_forest_ambience_rules')]
+    for name,side,directory in additions:
         if any(p['id']==name for p in packages['packages']): raise ValueError('duplicate preview package')
-        m=json.loads((output/'content/addons'/name/'package.json').read_text())
-        packages['packages'].append({'id':name,'version':m['version'],'side':side,'dir':'addons/'+name})
+        m=json.loads((output/'content'/directory/'package.json').read_text())
+        packages['packages'].append({'id':name,'version':m['version'],'side':side,'dir':directory})
     list_path.write_text(json.dumps(packages,indent=2)+'\n')
     state=output/'state';state.mkdir()
     if settings.is_file(): shutil.copy2(settings,state/'settings.json')
@@ -79,13 +87,13 @@ def stage(seed,output,generated,importer,originals,settings):
         'Waterfall retains its original loud level initially: specifically report masking near the waterfall.\n'
         'State/settings are isolated here; only a copy of existing settings was used.\n')
     with (output/'CREDITS.md').open('a',encoding='utf-8') as f:
-        f.write('\nPrivate ambience additions: content/addons/map_ambience/map-ambience-generated.json. '
+        f.write('\nPrivate ambience additions: content/addons/map_ambience/content/map-ambience-generated.json. '
                 'Original Creek/Forest audio retains map author provenance; see map-audio-provenance.json in those packages.\n')
     receipt={'schema_version':1,'seed':'v0.4.1','seed_manifest_sha256':sha(seed/'MANIFEST.json'),
              'tool_source':subprocess.check_output(['git','rev-parse','HEAD'],cwd=REPO,text=True).strip(),
              'approved_recordings':len(source_hashes),'palette_maps':21,
              'palette_profiles':len(generated_receipt['clips']),'seed_files_verified':len(copied),
-             'original_refreshes':refreshed,'generated_receipt_sha256':sha(generated/'map-ambience-generated.json'),
+             'original_refreshes':refreshed,'generated_receipt_sha256':sha(generated/'content'/'map-ambience-generated.json'),
              'mix_acceptance':'two user bases and full prepared loop seams approved; combined in-game listening and release blessing pending',
              'note':'Whole-import geometry generation identity retained; private audio overlays are separately receipted.'}
     (output/'ambience-preview.json').write_text(json.dumps(receipt,indent=2)+'\n')
@@ -105,7 +113,9 @@ def finalize(output,expected_version):
     version=subprocess.check_output([str(output/'bri-client.exe'),'--version'],text=True).strip()
     if expected_version not in version: raise ValueError('wrong warm client version: '+version)
     receipt['client_version']=version;receipt['executables']={n:sha(output/n) for n in exes}
-    for name in ['map_ambience','map_ambience_rules','map_creek_ambience_rules','map_forest_ambience_rules']:
+    # Co-located roots check both components; the preview's flat creek/forest
+    # packages check as the pinned importer leaves them.
+    for name in ['map_ambience','map_creek','map_forest']:
         subprocess.run([str(output/'bri-addon-check.exe'),str(output/'content/addons'/name),'--json'],check=True)
     subprocess.run([str(output/'bri-client.exe'),'--check',str(output/'content'),str(output/'state')],check=True)
     receipt['packaged_headless_startup']='passed; no window/audio device opened'

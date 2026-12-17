@@ -25,6 +25,52 @@ impl App {
         Ok(platform)
     }
 
+    /// Music Files' Rescan: re-scan the content root's `addons/music` folder and
+    /// carry what it found into everything that lists or plays music. A
+    /// game already hosted keeps the lists it started with, as Add-On
+    /// changes do; the next hosting and this machine's own playback pick
+    /// the new tracks up.
+    fn rescan_music_folder(&mut self) {
+        let tracks =
+            crate::content::dropin_music(&self.content.paths.root, &self.content.paths.audio);
+        // Replace exactly what the last scan listed: the audio pack's
+        // tracks and the Add-On loops are not the folder's to remove.
+        let listed: BTreeSet<String> = self
+            .content
+            .music_folder
+            .iter()
+            .map(|t| t.id.clone())
+            .collect();
+        self.content
+            .music
+            .retain(|(id, _)| !listed.contains(id.as_str()));
+        for track in &tracks {
+            if !self.content.music.iter().any(|(id, _)| id == &track.id) {
+                self.content
+                    .music
+                    .push((track.id.clone(), track.name.clone()));
+            }
+        }
+        self.content.music_folder = tracks;
+        self.audio.install_music_folder(&self.content.music_folder);
+        if let Err(error) = self.build.tool_ui.install_music(self.content.music.clone()) {
+            bri_console::warn(format!("Music folder rescan: {error}"));
+        }
+        self.ui.core.music_tracks = self
+            .content
+            .music
+            .iter()
+            .map(|(_, name)| name.clone())
+            .collect();
+        // The Music Files screen lists the tracks: rebuild it so the new
+        // ones show. Its toggles are already saved to the prefs by the
+        // button, which the rebuilt screen reads back.
+        if self.ui.stack().contains(&ScreenId::MusicFiles) {
+            self.ui.core.pop(ScreenId::MusicFiles);
+            self.ui.core.push(ScreenId::MusicFiles);
+        }
+    }
+
     /// Actions that never reach `dispatch_action`: a spectator's buttons,
     /// a dead player's clicks, recorded macros and building actions.
     /// True when `action` was handled here.
@@ -98,10 +144,12 @@ impl App {
             )
         {
             if matches!(action, UiAction::Game(GameAction::Held { down: true, .. })) {
+                // Nothing to click for a held body: no prompt printed, no
+                // respawn sent -- the rule holding it decides when (#472).
                 let ready = self.network_view().is_some_and(|view| {
                     view.vitals
                         .get(&view.owner)
-                        .is_some_and(|v| !v.respawn_held && view.tick >= v.respawn_tick)
+                        .is_some_and(|v| !v.respawn_held && !v.held && view.tick >= v.respawn_tick)
                 });
                 if ready {
                     if let Err(error) = self.command(id, Command::Respawn, action.clone()) {
@@ -119,8 +167,12 @@ impl App {
         // In an Add-On's orbit whose body acts the click is the
         // player's empty-hand trigger, for the Add-On
         // (`Observer::onTrigger` in its mode); a frozen one's keys went
-        // to the rules above.
-        if let Some(observer) = self.controls.observer()
+        // to the rules above. A locked view keeps its body free, so its
+        // click fires as an on-foot one.
+        if let Some(observer) = self
+            .controls
+            .observer()
+            .filter(|o| !matches!(o.mode, crate::controls::ObserverMode::Locked(..)))
             && let UiAction::Game(GameAction::Held {
                 control: HeldControl::Fire,
                 down,
@@ -155,14 +207,15 @@ impl App {
             }
             return true;
         }
-        if self.local_weapon_seat()
+        if (self.local_weapon_seat() || self.local_driver_seat())
             && let UiAction::Game(GameAction::Held {
                 control: HeldControl::Fire,
                 down,
             }) = action
         {
-            // A gunner's fire drives the vehicle weapon (tank, cannon);
-            // every other rider uses their tools as on foot.
+            // A gunner's fire drives the vehicle weapon (tank, cannon); a
+            // driver's is the vehicle trigger even with an empty hand (v21's
+            // SpeedKart honk), so it never reaches the building input.
             if let Err(error) =
                 self.command(id, Command::WeaponTrigger { down: *down }, action.clone())
             {
@@ -265,7 +318,14 @@ impl App {
                 return Ok(());
             }
             self.disconnect();
-            let result = bri_package::packages::PackageSet::load_root(&self.content.paths.root)
+            // The Tutorial's map hosts with its required Add-Ons forced on
+            // for this game, exactly as a direct host run does.
+            let result = self
+                .host_addon_set(match &action {
+                    UiAction::HostGame { map, .. } => map,
+                    UiAction::StartTutorial => bri_sim::tutorial::MAP_ID,
+                    _ => "",
+                })
                 .and_then(|set| {
                     self.queue_package_reload(
                         set,
@@ -402,6 +462,10 @@ impl App {
                         &self.state_dir,
                         &self.content.paint,
                     )));
+                Ok(())
+            }
+            UiAction::RescanMusicFolder => {
+                self.rescan_music_folder();
                 Ok(())
             }
             UiAction::ColorsetsFolder => {
@@ -633,6 +697,26 @@ impl App {
             }
             UiAction::Game(GameAction::UseLight) => {
                 let result = self.command(id, Command::ToggleLight, action.clone());
+                if result.is_ok() {
+                    return Ok(());
+                }
+                result
+            }
+            UiAction::MusicPick {
+                ref track,
+                ref package,
+                ref command,
+            } => {
+                // An Add-On's stereo picker: its command takes the chosen
+                // profile id, NONE as an empty string.
+                let request = Command::Package(bri_sim::session::PackageCommand {
+                    package: package.clone(),
+                    command: command.clone(),
+                    args: vec![bri_sim::session::PackageArg::String(
+                        track.clone().unwrap_or_default(),
+                    )],
+                });
+                let result = self.command(id, request, action.clone());
                 if result.is_ok() {
                     return Ok(());
                 }

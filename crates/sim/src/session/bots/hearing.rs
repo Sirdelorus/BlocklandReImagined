@@ -33,7 +33,7 @@ impl Session {
                     heard.push((owner, feet, volume));
                 }
             }
-            if !state.grounded || sounds.steps.is_empty() || sounds.step_noise.is_none() {
+            if sounds.steps.is_empty() || sounds.step_noise.is_none() {
                 continue;
             }
             let model = &archetype.look.model;
@@ -42,14 +42,18 @@ impl Session {
             }) else {
                 continue;
             };
-            let loudest = sounds
-                .steps
-                .get(&span.clip)
-                .into_iter()
-                .flatten()
-                .filter(|e| sounds.step_time(e).is_some_and(|at| span.passes(at)))
-                .filter_map(|e| e.noise.or(sounds.step_noise))
-                .fold(0.0_f32, f32::max);
+            let loudest = if state.grounded {
+                sounds
+                    .steps
+                    .get(&span.clip)
+                    .into_iter()
+                    .flatten()
+                    .filter(|e| sounds.step_time(e).is_some_and(|at| span.passes(at)))
+                    .filter_map(|e| e.noise.or(sounds.step_noise))
+                    .fold(0.0_f32, f32::max)
+            } else {
+                0.0
+            };
             if loudest > 0.0 {
                 heard.push((owner, feet, loudest));
             }
@@ -89,8 +93,10 @@ impl Session {
                 .memory
                 .or_else(|| brain.evidence_search.retained(tick))
                 .is_none_or(|old| old.observed < k.observed)
+            && tick < k.expires
+            && self.bot_enemy(bot, &self.bots.brains[&bot].kind, k.subject)
         {
-            brain.memory = Some(k);
+            self.bots.brains.get_mut(&bot).unwrap().memory = Some(k);
         }
         let hurt = self.bots.hurt.remove(&bot);
         let hurt_by = hurt.filter(|k| {

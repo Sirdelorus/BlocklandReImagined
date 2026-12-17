@@ -59,7 +59,9 @@ impl Brain {
             return None;
         };
         let mut at = Vec3::from(points[held.next % points.len()]);
-        if flat(at - feet).length() <= PATROL_REACHED {
+        if flat(at - feet).length() <= PATROL_REACHED
+            && (at.y - feet.y).abs() <= crate::nav::ARRIVAL_HEIGHT
+        {
             held.next = (held.next + 1) % points.len();
             at = Vec3::from(points[held.next]);
         }
@@ -199,5 +201,31 @@ impl Session {
                 .map(|p| Vec3::from(p.player.state().feet))
         });
         named.or(seen).or(known.map(|k| k.at))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn patrol_stops_above_one_another_require_reaching_each_deck() {
+        let mut brain = Brain::new(None, BotKind::default(), Vec3::ZERO, 1, 0);
+        let upper = Vec3::Y * 8.;
+        brain.intent = Some(Held {
+            intent: BotIntent::Patrol {
+                points: vec![[0.; 3], upper.to_array()],
+                radius: 24.,
+            },
+            next: 0,
+            until: 0,
+        });
+        brain.goal = Some(Goal::Wander(Vec3::ZERO));
+        for tick in 1..=3 {
+            brain.wander(Vec3::ZERO, tick, false);
+            assert!(matches!(brain.goal, Some(Goal::Wander(p)) if p == upper));
+        }
+        brain.wander(upper - Vec3::Y * 1.6, 4, false);
+        assert!(matches!(brain.goal, Some(Goal::Wander(p)) if p == Vec3::ZERO));
     }
 }

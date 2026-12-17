@@ -450,6 +450,7 @@ impl Session {
             bot,
             discovered.works,
             discovered.guards,
+            discovered.drives,
             (game, round, team, spawn_tick, feet),
         ));
         Ok(Discovery {

@@ -1,7 +1,7 @@
 //! Bounded asynchronous transport bridge. The main thread never waits on QUIC.
 use anyhow::{Context, Result};
 use bri_net::{
-    client::{Client, ClientEvent},
+    client::{Client, ClientEvent, HostPin},
     protocol::{Pose, PublicWorld},
     server::ServerHandle,
 };
@@ -18,6 +18,10 @@ pub struct Connected {
     pub host: Option<ServerHandle>,
     /// Add-On packages downloaded from this server and loaded for it.
     pub mods: Arc<bri_package_runtime::Catalog>,
+    /// Where streamed files can be fetched from: a remote host's address
+    /// and the certificate it presented. None for a game this computer
+    /// hosts, whose files are all local already.
+    pub stream_source: Option<(std::net::SocketAddr, HostPin)>,
 }
 #[derive(Clone)]
 pub struct View {
@@ -176,6 +180,9 @@ pub enum Event {
     Failed(String),
     /// The host changed to this map.
     MapChanged(String),
+    /// Where streamed files can be fetched from ([`Connected::stream_source`]),
+    /// sent once the connection is up and before any notice could ask for one.
+    StreamSource(Option<(std::net::SocketAddr, HostPin)>),
 }
 /// Room in the UI event queue. Replies (at most `MAX_PENDING` in flight) and
 /// a failure always fit: presentation cues and notices use only what is left.
@@ -280,6 +287,10 @@ impl Worker {
             let result=match connected {
                 Ok(mut connection)=>{
                     let _=probes_tx.set(Probes{link:connection.client.link_probe(),host:connection.host.as_ref().map(|h|h.perf.clone()),host_port:connection.host.as_ref().map(|h|h.address.port()),host_problems:connection.host.as_ref().map(|h|h.package_problems.clone()),voice:connection.client.voice_link()});
+                    // Before any notice can ask for a streamed file, say
+                    // where it can be fetched from (a full queue drops it;
+                    // streamed music then fails like any missing sound).
+                    let _=events_tx.try_send(Event::StreamSource(connection.stream_source.clone()));
                     let result=tokio::select! {
                         _=&mut stopped=>Ok(()),
                         result=run(&mut connection.client,connection.mods.clone(),rx,movement_rx,&view_tx,&events_tx)=>result,
@@ -493,8 +504,6 @@ async fn run(
         .context("UI event queue closed")?;
     let mut pending = InFlight::default();
     let mut cue_drops = client.replica.dropped_cues;
-    // Cues dropped here because the UI fell behind.
-    let mut local_drops = 0_u64;
     let mut clock = tokio::time::interval(Duration::from_millis(250));
     clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     // Inputs held until MOVEMENT_GAP has passed since the last datagram.
@@ -516,6 +525,24 @@ async fn run(
         client.movement(newest, &inputs, camera, seat)
     };
     loop {
+        // Leave presentation in the replica's bounded queue until the UI
+        // has room. It preserves section barriers and a seed under pressure.
+        if events.capacity() > RESERVED_EVENTS {
+            let cues = client.replica.take_cues();
+            let dropped = client
+                .replica
+                .dropped_cues
+                .saturating_add(client.replica.local_dropped_cues);
+            if !cues.is_empty() || dropped != cue_drops {
+                cue_drops = dropped;
+                if std::mem::take(&mut stale) {
+                    publish(client, &host_key, &world, checkpoint_cue_cursor, view);
+                }
+                events
+                    .try_send(Event::Presentation { cues, dropped })
+                    .context("Client presentation queue is full or closed")?;
+            }
+        }
         let release = last_movement + bri_net::protocol::MOVEMENT_GAP;
         tokio::select! {
             _=clock.tick()=>{
@@ -569,20 +596,8 @@ async fn run(
                         events.try_send(Event::Reply{request,result,revision:world.revision,tick:client.replica.tick}).context("UI reply queue is full or closed")?;
                     }
                     ClientEvent::Updated {world_changed,changed_bricks,palette_changed}=>{
-                        let cues=client.replica.take_cues();
-                        let dropped=client.replica.dropped_cues.saturating_add(local_drops);
-                        if !cues.is_empty() || dropped!=cue_drops {
-                            // Effects the UI has no room for are dropped and
-                            // counted, as the host drops its own excess; they
-                            // never take the room replies need.
-                            if events.capacity()>RESERVED_EVENTS {
-                                cue_drops=dropped;
-                                if std::mem::take(&mut stale) { publish(client,&host_key,&world,checkpoint_cue_cursor,view); }
-                                events.try_send(Event::Presentation{cues,dropped}).context("Client presentation queue is full or closed")?;
-                            } else {
-                                local_drops=local_drops.saturating_add(cues.len() as u64);
-                            }
-                        }
+                        // A presentation barrier is meaningful only with the
+                        // world from the same update (or a newer one).
                         if world_changed {
                             world.revision+=1;
                             world.log.push(world.revision,changed_bricks,palette_changed);

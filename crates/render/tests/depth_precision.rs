@@ -69,7 +69,7 @@ fn a_surface_a_millimetre_above_another_covers_it_far_away() -> Result<()> {
     })?;
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
     let (width, height) = (128u32, 128u32);
-    let mut renderer = SceneRenderer::with_settings(&device, format, 1, None);
+    let mut renderer = SceneRenderer::with_settings(&device, format, 1, None, false);
     // Red below, green a millimetre above, drawn red last so a tie or a
     // lost millimetre shows red.
     let green = renderer.upload(&device, &queue, &floor(0.001, 400.0, [0.0, 1.0, 0.0, 1.0]))?;

@@ -35,6 +35,13 @@ struct Hit {
     normal: Vec3,
     surface_velocity: Vec3,
 }
+fn swept_bounds(shape: &SharedShape, pose: &Pose, delta: Vec3) -> Aabb {
+    let at = shape.compute_aabb(pose);
+    Aabb::new(
+        at.mins + Vector::from_array(delta.min(Vec3::ZERO).to_array()),
+        at.maxs + Vector::from_array(delta.max(Vec3::ZERO).to_array()),
+    )
+}
 impl RubbleScene {
     pub(super) fn new(debris: &BrickDebris) -> Self {
         let mut shapes = Vec::new();
@@ -102,11 +109,7 @@ impl RubbleScene {
         elapsed: f32,
         duration: f32,
     ) -> Result<Option<Hit>> {
-        let box_at = shape.compute_aabb(pose);
-        let bounds = Aabb::new(
-            box_at.mins + Vector::from_array(delta.min(Vec3::ZERO).to_array()),
-            box_at.maxs + Vector::from_array(delta.max(Vec3::ZERO).to_array()),
-        );
+        let bounds = swept_bounds(shape, pose, delta);
         let mut nearest: Option<Hit> = None;
         for i in self.bvh.intersect_aabb(&bounds) {
             let other = &self.shapes[i as usize];
@@ -183,6 +186,7 @@ impl Chunk {
                     .any()
             })
             .collect();
+        let no_actors = near.is_empty();
         let cost = crate::local_physics::COLLISION_QUERY_COST;
         // Reserve enough for a completed step, returning unused work to the
         // shared pool naturally. Never pause midway over a moving snapshot.
@@ -264,14 +268,34 @@ impl Chunk {
         let mut elapsed = 0.0;
         let mut duration = step;
         let mut delta = velocity * step + separation;
-        for _ in 0..=SLIDES {
-            *work -= cost;
+        for slide in 0..=SLIDES {
             let pose = Pose::from_parts(
                 Vector::from_array(at.to_array()),
                 Rotation::from_array(self.turn.to_array()),
             );
+            let solids = QueryFilter::only_fixed().exclude_sensors();
+            // This step only translates. If both broad phases certify the
+            // entire sweep is empty, charge two lookups, not two shape casts.
+            // Any potential contact follows the normal collision path.
+            if slide == 0 && no_actors {
+                let bounds = swept_bounds(shape, &pose, delta);
+                if world
+                    .intersect_aabb_conservative(bounds, solids)
+                    .next()
+                    .is_none()
+                    && !scene
+                        .bvh
+                        .intersect_aabb(&bounds)
+                        .any(|i| scene.shapes[i as usize].owner != Some(owner))
+                {
+                    *work -= 2;
+                    at += delta;
+                    break;
+                }
+            }
+            *work -= cost;
             let mut nearest = world
-                .query_pipeline_with_filter(QueryFilter::only_fixed().exclude_sensors())
+                .query_pipeline_with_filter(solids)
                 .cast_shape(
                     &pose,
                     Vector::from_array(delta.to_array()),

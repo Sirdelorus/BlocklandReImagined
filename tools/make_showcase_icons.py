@@ -2,7 +2,7 @@
 carries no one else's rights (it is not a render of any game model).
 
 Outputs 128x128 RGBA PNG:
-  packages/showcase/gravity-gun-tool/assets/icons/gravity_gun.png
+  packages/showcase/gravity-gun/content/assets/icons/gravity_gun.png
     the Gravity Gun drawn like the game's other item icons: a small solid
     model, lit and shaded, seen from above and to one side, on a clear
     background (no outline or glow), pointing up and to the right as the
@@ -193,6 +193,6 @@ def png(pixels, width=SIZE, height=SIZE):
 
 
 if __name__ == '__main__':
-    out = ROOT / 'gravity-gun-tool' / 'assets' / 'icons' / 'gravity_gun.png'
+    out = ROOT / 'gravity-gun' / 'content' / 'assets' / 'icons' / 'gravity_gun.png'
     out.write_bytes(png(render()))
     print(out.relative_to(ROOT), out.stat().st_size)

@@ -38,7 +38,7 @@ fn tower_flag(flag: Vec3) {
     let mut packages = PackageSet::load_root(&root).unwrap();
     packages.packages.retain(|p| p.role.is_some());
     for id in [
-        "blockhead_bot",
+        "bot_blockhead",
         "bot_hole",
         "gamemode_slayer",
         "gamemode_slayer_ctf",

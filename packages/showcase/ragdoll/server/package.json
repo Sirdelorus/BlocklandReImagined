@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "id": "ragdoll-rules",
+  "version": "1.0.0",
+  "api": 1,
+  "name": "Ragdoll (host rules)",
+  "description": "The Ragdoll's policy: the admin's gibbing toggle, whether a killing blow over twice the body's max health pulls it apart at the joints. Only the host runs it; it is turned on and off with the Ragdoll.",
+  "authors": [
+    "Blockland ReImagined"
+  ],
+  "license": "CC0-1.0",
+  "provenance": {
+    "source": "original"
+  },
+  "dependencies": {
+    "ragdoll": "=1.0.0"
+  },
+  "provides": [
+    {
+      "kind": "behaviour",
+      "id": "ragdoll-rules:behaviour/main",
+      "file": "behaviour.json"
+    },
+    {
+      "kind": "script",
+      "id": "ragdoll-rules:script/main",
+      "file": "rules.rhai"
+    }
+  ]
+}

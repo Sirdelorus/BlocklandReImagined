@@ -9,7 +9,9 @@
 //!   `packages-disabled.json`, so turning one back on restores it unchanged.
 //! - **Discovered** packages are directories under the root holding a
 //!   `package.json` manifest that neither file lists yet (an Add-On someone
-//!   imported or copied in). They start disabled.
+//!   imported or copied in), and co-located Add-On folders — an `addon.json`
+//!   naming its component folders — whose component manifests the lists
+//!   would name by their nested dirs. They start disabled.
 //!
 //! Changes are planned first ([`Library::plan`]) so a caller can show what
 //! else must change (dependencies enabled, dependents disabled) and why a
@@ -36,8 +38,10 @@ pub const MANIFEST_FILE: &str = "package.json";
 /// provided files has a manifest well over a few hundred KiB.
 pub const MAX_MANIFEST_BYTES: u64 = 8 * 1024 * 1024;
 /// How deep under the content root discovery looks for manifests
-/// (`packages/stresslab/stresslab-hud` is three levels).
-pub const MAX_SCAN_DEPTH: usize = 3;
+/// (`packages/stresslab/stresslab-hud` is three levels, and an imported
+/// bundle keeps its Add-Ons one pack level deeper —
+/// `addons/extra-pack/brick-pack/brick_tiles` is four).
+pub const MAX_SCAN_DEPTH: usize = 4;
 /// Directories discovery visits at most, so a huge tree stays cheap.
 pub const MAX_SCAN_DIRS: usize = 4096;
 /// Content kinds that only the server reads. A discovered package that
@@ -1468,10 +1472,35 @@ fn discover(
         let manifest = child.join(MANIFEST_FILE);
         if manifest.is_file() {
             out.push((rel, read_info(&manifest)));
+        } else if let Some(layout) = co_located(&child) {
+            // A co-located Add-On folder: each component it names is the
+            // package, dir and all, exactly as the lists name them.
+            for component in std::iter::once(layout.content.as_str())
+                .chain(layout.server.iter().map(String::as_str))
+            {
+                let component_manifest = child.join(component).join(MANIFEST_FILE);
+                if !component_manifest.is_file() {
+                    continue;
+                }
+                let component_dir = format!("{rel}/{component}");
+                if listed.contains(&component_dir.to_ascii_lowercase()) {
+                    continue;
+                }
+                out.push((component_dir, read_info(&component_manifest)));
+            }
         } else {
             discover(root, &child, depth + 1, listed, visited, out);
         }
     }
+}
+
+/// The co-located layout an Add-On folder declares, when it declares one:
+/// `addon.json` names its content and server component folders, each holding
+/// the `package.json` the lists name. An absent, unreadable or invalid
+/// `addon.json` is no layout, and the folder scans as any other.
+fn co_located(dir: &Path) -> Option<crate::addon::Layout> {
+    let bytes = std::fs::read(dir.join(crate::addon::FILE)).ok()?;
+    crate::addon::Layout::parse(&bytes).ok()
 }
 
 /// Zips and folders in [`DROP_DIR`], each matched to the package imported
@@ -1795,6 +1824,114 @@ mod tests {
         let orphan = lib.get("orphan").unwrap();
         assert!(!orphan.has_errors());
         assert_eq!(orphan.problems[0].code, "library.dependency");
+    }
+
+    /// An imported bundle keeps its Add-Ons one pack level deeper than the
+    /// stock folders: discovery reaches a flat one as itself, and a
+    /// co-located one as the components the lists would name.
+    #[test]
+    fn discovery_reaches_bundle_add_ons_and_co_located_components() {
+        let r = root("bundle-depth");
+        list(&r.0, json!([]));
+        manifest(
+            &r.0,
+            "addons/extra-pack/brick-pack/brick_tiles",
+            "brick_tiles",
+            json!({}),
+            &["bricks"],
+        );
+        manifest(
+            &r.0,
+            "addons/extra-pack/weapon-pack/weapon_demo/content",
+            "weapon_demo",
+            json!({}),
+            &["weapons"],
+        );
+        manifest(
+            &r.0,
+            "addons/extra-pack/weapon-pack/weapon_demo/server",
+            "weapon_demo-rules",
+            json!({}),
+            &["behaviour"],
+        );
+        std::fs::write(
+            r.0.join("addons/extra-pack/weapon-pack/weapon_demo/addon.json"),
+            json!({ "schema_version": 1, "content": "content", "server": "server" }).to_string(),
+        )
+        .unwrap();
+        let lib = Library::scan(&r.0).unwrap();
+        let tiles = lib.get("brick_tiles").unwrap();
+        assert!(tiles.discovered && !tiles.enabled);
+        assert_eq!(
+            tiles.package.dir,
+            "addons/extra-pack/brick-pack/brick_tiles"
+        );
+        let demo = lib.get("weapon_demo").unwrap();
+        assert!(demo.discovered && !demo.enabled);
+        assert_eq!(
+            demo.package.dir,
+            "addons/extra-pack/weapon-pack/weapon_demo/content"
+        );
+        let rules = lib.get("weapon_demo-rules").unwrap();
+        assert!(rules.discovered && !rules.enabled);
+        assert_eq!(
+            rules.package.dir,
+            "addons/extra-pack/weapon-pack/weapon_demo/server"
+        );
+        assert_eq!(rules.package.side, Side::Server);
+    }
+
+    /// One pack past the bundle depth stays invisible rather than the scan
+    /// wandering further down the tree.
+    #[test]
+    fn discovery_stops_one_pack_past_the_bundle_depth() {
+        let r = root("bundle-too-deep");
+        list(&r.0, json!([]));
+        manifest(
+            &r.0,
+            "addons/outer/inner/pack/brick_tiles",
+            "brick_tiles",
+            json!({}),
+            &["bricks"],
+        );
+        let lib = Library::scan(&r.0).unwrap();
+        assert!(lib.get("brick_tiles").is_none());
+    }
+
+    /// A co-located Add-On the lists already name by its components is not
+    /// discovered beside them: the folder is listed, once per component.
+    #[test]
+    fn a_listed_co_located_add_on_is_not_discovered_twice() {
+        let r = root("listed-colocated");
+        manifest(
+            &r.0,
+            "addons/pack/demo/content",
+            "demo",
+            json!({}),
+            &["weapons"],
+        );
+        manifest(
+            &r.0,
+            "addons/pack/demo/server",
+            "demo-rules",
+            json!({}),
+            &["behaviour"],
+        );
+        std::fs::write(
+            r.0.join("addons/pack/demo/addon.json"),
+            json!({ "schema_version": 1, "content": "content", "server": "server" }).to_string(),
+        )
+        .unwrap();
+        list(
+            &r.0,
+            json!([
+                { "id": "demo", "version": "1.0.0", "side": "client", "dir": "addons/pack/demo/content" },
+                { "id": "demo-rules", "version": "1.0.0", "side": "server", "dir": "addons/pack/demo/server" },
+            ]),
+        );
+        let lib = Library::scan(&r.0).unwrap();
+        assert_eq!(lib.entries.len(), 2);
+        assert!(lib.entries.iter().all(|e| e.enabled && !e.discovered));
     }
 
     #[test]

@@ -747,8 +747,8 @@ pub fn upright(rotation: [f32; 4]) -> bool {
 
 /// Seconds getting into a seat takes once beside it.
 pub const BOARD_SECONDS: f32 = 1.0;
-/// The most throttle a driver gives: it eases off from there for its
-/// heading error (`reach::Handling` is measured at it).
+/// Normal throttle, also used to measure `reach::Handling`. Drivers can
+/// use the reserve to catch up on a planned run-up.
 pub const DRIVE_THROTTLE: f32 = 0.8;
 /// The share of its top speed a driver cruises at.
 pub const CRUISE: f32 = 0.6;

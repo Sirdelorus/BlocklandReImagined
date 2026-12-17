@@ -3,6 +3,7 @@
 use crate::app::App;
 use bri_console::{CommandInfo, Output, Registry, Store};
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::time::Duration;
 
 /// Recent frame times for `stats`.
@@ -147,8 +148,8 @@ fn stats(app: &App, out: &mut Output) {
     }
     let audio = app.audio_stats();
     out.echo(format!(
-        "Audio: {} real, {} virtual voice(s)",
-        audio.real_voices, audio.virtual_voices
+        "Audio: {} real ({} demoted), {} virtual voice(s)",
+        audio.real_voices, audio.demoted_voices, audio.virtual_voices
     ));
     let (sources, particles) = {
         let (_, sources, particles, _) = app.effect_counts();
@@ -171,20 +172,24 @@ fn version(app: &App, out: &mut Output) {
     ));
     out.echo(format!("Protocol {}", bri_net::protocol::VERSION));
     let p = &app.content.paths;
-    let packages = [
-        &p.map_bundle,
-        &p.brick_catalog,
-        &p.geometry,
-        &p.worlds,
-        &p.ui_pack,
-        &p.audio,
-        &p.vehicles,
-        &p.weapons,
-        &p.events,
+    let packages: Vec<Option<&PathBuf>> = vec![
+        p.map_bundle.as_ref(),
+        Some(&p.brick_catalog),
+        Some(&p.geometry),
+        Some(&p.worlds),
+        Some(&p.ui_pack),
+        Some(&p.audio),
+        p.vehicles.as_ref(),
+        Some(&p.weapons),
+        Some(&p.events),
     ];
     let names: Vec<String> = packages
         .iter()
-        .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .filter_map(|p| {
+            p.as_ref()
+                .and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy().into_owned())
+        })
         .collect();
     out.echo(format!("Content: {}", names.join(", ")));
 }

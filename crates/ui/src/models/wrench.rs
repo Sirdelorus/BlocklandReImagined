@@ -73,6 +73,20 @@ pub struct OpenWrench {
     /// A fill wrench (a duplicator's) on this many bricks: the ticked
     /// settings go on every one of them.
     pub fill: Option<u32>,
+    /// An Add-On's track picker (`music_menu`) opened this Sound dialog:
+    /// its heading reads the route's title and a pick routes to its command.
+    pub stereo: Option<StereoRoute>,
+}
+
+/// Where an Add-On's track picker (the wrench Sound dialog opened by
+/// `music_menu`, V21's Script_VehicleStereo) sends its choice: that
+/// package's command, with the chosen profile id or an empty string for
+/// NONE.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StereoRoute {
+    pub title: String,
+    pub package: String,
+    pub command: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -211,6 +225,27 @@ impl WrenchState {
             admin_override,
             events_allowed,
             fill: None,
+            stereo: None,
+        });
+    }
+
+    /// An Add-On's track picker (`music_menu`) opened the Sound dialog:
+    /// no brick behind it, its own heading, and picks route to that
+    /// package's command. The Sound values (last pick) persist like any
+    /// wrench's, preselecting it next time.
+    pub fn open_music_menu(&mut self, title: String, package: String, command: String) {
+        self.open = Some(OpenWrench {
+            brick: 0,
+            variant: WrenchVariant::Sound,
+            owner: String::new(),
+            admin_override: false,
+            events_allowed: false,
+            fill: None,
+            stereo: Some(StereoRoute {
+                title,
+                package,
+                command,
+            }),
         });
     }
 
@@ -225,6 +260,7 @@ impl WrenchState {
             admin_override: false,
             events_allowed: false,
             fill: Some(bricks),
+            stereo: None,
         });
     }
 

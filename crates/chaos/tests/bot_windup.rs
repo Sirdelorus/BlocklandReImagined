@@ -139,7 +139,7 @@ fn duel(pack: bri_weapons::Pack, item: &str, pace: f32) {
     let armed = image.states[charge].timeout.unwrap();
     let fire = image.states[armed].up.unwrap();
     let kind = bri_sim::bot_kind::BotPack::from_json(include_bytes!(
-        "../../../packages/blockhead_bot/assets/bots.json"
+        "../../../packages/bot_blockhead/assets/bots.json"
     ))
     .unwrap()
     .bots
@@ -359,7 +359,7 @@ fn an_idle_bot_never_clicks_a_wind_up_knife_at_a_teammate_it_could_hurt() {
     s.install_packages(one_team_rules(), None).unwrap();
     // A kind whose idle goofs are all the tool click, so the run sees them.
     let mut kinds = bri_sim::bot_kind::BotPack::from_json(include_bytes!(
-        "../../../packages/blockhead_bot/assets/bots.json"
+        "../../../packages/bot_blockhead/assets/bots.json"
     ))
     .unwrap()
     .bots;

@@ -8,7 +8,7 @@
 use super::*;
 use bri_content::{atmosphere::Settings, scene::Plate, water::Water};
 use bri_render::{
-    environment_choices::Choices as Offered,
+    environment_choices::{Addons, Choices as Offered},
     environment_planes::{self, Planes},
     scene::{MaterialKind, MeshBatch, SceneImage},
 };
@@ -98,8 +98,14 @@ impl App {
             let (tx, rx) = mpsc::channel();
             let root = self.content.paths.map_bundle.clone();
             let pack = self.content.paths.environments.clone();
+            // Pictures whose entries name an Add-On resolve from the
+            // content root's folders and package list.
+            let addons = bri_render::environment_choices::Addons::new(
+                self.content.paths.root.clone(),
+                self.content.paths.packages.clone(),
+            );
             self.runtime.spawn_blocking(move || {
-                let _ = tx.send(load(&root, pack.as_deref()));
+                let _ = tx.send(load(root.as_deref(), pack.as_deref(), Some(addons)));
             });
             scenery.loading = Some(rx);
         }
@@ -279,8 +285,8 @@ impl App {
 }
 
 /// The pickers' choices, with their pictures as UI textures.
-fn load(root: &Path, pack: Option<&Path>) -> Result<Loaded> {
-    let offered = Offered::load(root, pack)?;
+fn load(root: Option<&Path>, pack: Option<&Path>, addons: Option<Addons>) -> Result<Loaded> {
+    let offered = Offered::load(root, pack, addons)?;
     let mut pictures = Vec::new();
     for (i, sky) in offered.skies.iter().enumerate() {
         match offered.sky_thumbnail(sky) {

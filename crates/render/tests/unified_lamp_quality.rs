@@ -37,7 +37,7 @@ fn map_lamps_cast_live_shadows_in_unified_modes_by_shadow_quality() -> Result<()
     // The slab as a moving caster (drawn into the lamp every frame), or as
     // a brick chunk (kept lamp faces), over three frames.
     let mut run_as = |settings: ShadowSettings, mode: f32, chunk: bool| -> Result<[i32; 2]> {
-        let mut renderer = SceneRenderer::with_settings(&device, format, 1, Some(settings));
+        let mut renderer = SceneRenderer::with_settings(&device, format, 1, Some(settings), false);
         renderer.set_map_lighting(&device, &queue, Some(&lamp_lighting(lamp)), false)?;
         let floor = renderer.upload(&device, &queue, &floor)?;
         let slab = if chunk {

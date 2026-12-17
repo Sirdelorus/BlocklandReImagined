@@ -65,6 +65,7 @@ pub fn simulation_with(world: World) -> Simulation {
                 collision,
                 shape,
                 indestructible: false,
+                terrain: false,
                 special: Default::default(),
                 reflection: None,
                 link: None,

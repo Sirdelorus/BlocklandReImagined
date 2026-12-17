@@ -48,6 +48,7 @@ async fn ui_transport_pipelines_replies_while_motion_advances_and_cancel_stops_h
                     client,
                     host: Some(host),
                     mods: Default::default(),
+                    stream_source: None,
                 })
             },
         );
@@ -88,6 +89,7 @@ async fn ui_transport_pipelines_replies_while_motion_advances_and_cancel_stops_h
                 Event::Ready => anyhow::bail!("Duplicate ready"),
                 Event::MapChanged(map) => anyhow::bail!("Unexpected map change to {map}"),
                 Event::Notice(_) => {}
+                Event::StreamSource(_) => {}
                 Event::Presentation { cues, dropped } => {
                     assert!(cues.is_empty());
                     assert_eq!(dropped, 0);

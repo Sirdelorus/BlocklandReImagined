@@ -28,12 +28,7 @@ param(
     [string]$TimestampUrl = 'http://timestamp.digicert.com',
     # Packaging tests use a stand-in executable that cannot report a version.
     [switch]$SkipVersionCheck,
-    # The bundled original Add-Ons (tools/addon_bundle.py build or fetch),
-    # with their CREDITS.md. Default: <repo>/dist/addon-bundle.
-    [string]$AddOnBundle,
-    # Package without the bundled originals: packaging tests only, never a release.
-    [switch]$WithoutOriginals,
-    # The Python that runs tools/addon_bundle.py.
+    # The Python that runs tools/release_credits.py.
     [string]$Python = 'python',
     # The DirectX Shader Compiler release tools/shader-compiler.json pins,
     # already downloaded. Default: <repo>/dist/shader-compiler/<its file>,
@@ -50,10 +45,13 @@ if ($PreviousImportsForPrivatePreview -and (-not $SkipArchive -or $Version -notm
 $RepoRoot = (Resolve-Path -LiteralPath $RepoRoot).Path
 if ([string]::IsNullOrWhiteSpace($ExecutablePath)) { $ExecutablePath = Join-Path $RepoRoot 'target/release/bri-client.exe' }
 if ([string]::IsNullOrWhiteSpace($DestinationRoot)) { $DestinationRoot = Join-Path $RepoRoot 'dist' }
-if ([string]::IsNullOrWhiteSpace($AddOnBundle)) { $AddOnBundle = Join-Path $RepoRoot 'dist/addon-bundle' }
 $ExecutablePath = [IO.Path]::GetFullPath($ExecutablePath)
 $DestinationRoot = [IO.Path]::GetFullPath($DestinationRoot)
-$script:PackFields = @('map_bundle','brick_catalog','geometry','effects','worlds','ui_pack','brick_materials','avatar','effects_runtime','audio','weather','foliage','weapons','item_presentation','weapon_debris','vehicles','events','tutorial')
+# The restructured content model's base roles (2026-12-14): the reference maps
+# are Add-On rows under addons/map_* rather than a map_bundle pack, item
+# presentation and weapon debris merged into the weapons pack, and vehicles
+# left the base list — maps, vehicles and items ship as Add-Ons now.
+$script:PackFields = @('brick_catalog','geometry','effects','worlds','ui_pack','brick_materials','avatar','effects_runtime','audio','weather','foliage','weapons','events','tutorial')
 
 function Get-PackageFiles([string]$Path) {
     $all = @(Get-ChildItem -LiteralPath $Path -Force -Recurse)
@@ -61,6 +59,24 @@ function Get-PackageFiles([string]$Path) {
         if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw "Package inputs may not contain symbolic links or junctions: $($item.FullName)" }
     }
     return @($all | Where-Object { -not $_.PSIsContainer })
+}
+
+# Copy a directory's contents into a destination, merging: a folder that
+# already exists at the destination is filled in, not replaced by a copy of
+# the source folder itself. The restructured content nests one pack inside
+# another (the effects pack ships inside the effects-runtime pack), and
+# Copy-Item -Recurse into an existing destination would put the second
+# pack's files one level too deep (source/source/...).
+function Copy-MergedDirectory([string]$Source, [string]$Destination) {
+    [IO.Directory]::CreateDirectory($Destination) | Out-Null
+    foreach ($child in Get-ChildItem -LiteralPath $Source -Force) {
+        $target = Join-Path $Destination $child.Name
+        if ($child.PSIsContainer) {
+            Copy-MergedDirectory $child.FullName $target
+        } else {
+            Copy-Item -LiteralPath $child.FullName -Destination $target -Force
+        }
+    }
 }
 
 function Read-PackageList([string]$Path) {
@@ -118,32 +134,12 @@ function Get-ManifestEntries([string]$Root) {
     return @($records)
 }
 
-# The default Add-Ons every release ships, in load order
-# (packages/default-addons.json), each with the folder it is copied from: our
-# own under packages/<path>, the bundled originals from the Add-On bundle.
-# tools/addon_bundle.py checks each is whole for this and the Linux and Mac
-# packagers alike; releases carry them as content/addons/<id>.
-function Invoke-AddOnBundle([string[]]$Arguments) {
-    $tool = Join-Path $PSScriptRoot 'addon_bundle.py'
-    $common = @('--repo', $RepoRoot, '--bundle', $AddOnBundle)
-    if ($WithoutOriginals) { $common += '--without-originals' }
-    if ($PreviousImportsForPrivatePreview) {
-        $common += '--previous-imports'
-        if ($Arguments[0] -eq 'sources') { $common += @('--preview-content', (Join-Path $RepoRoot 'content')) }
-    }
-    $output = & $Python $tool @Arguments @common 2>&1
-    $text = (@($output) | ForEach-Object { [string]$_ }) -join "`n"
-    if ($LASTEXITCODE -ne 0) { throw "tools/addon_bundle.py $($Arguments[0]) failed: $text" }
-    return $text
-}
-function Get-DefaultAddOns {
-    return (Invoke-AddOnBundle @('sources')) | ConvertFrom-Json
-}
-
-# A release turns on every default Add-On that starts on, at addons/<id>,
-# carries the rest installed but off, each whole, and credits every original.
-function Verify-DefaultAddOns([string]$Root) {
-    Write-Host (Invoke-AddOnBundle @('verify-release', (Join-Path $Root 'content'), '--credits', (Join-Path $Root 'CREDITS.md')))
+# A release credits every original Add-On it carries: tools/release_credits.py
+# reads packages/default-addons.json and the content's own addons/ folder,
+# on Windows, Linux and Mac alike.
+function Verify-ReleaseAddOns([string]$Root) {
+    & $Python (Join-Path $PSScriptRoot 'release_credits.py') --content (Join-Path $Root 'content') --credits (Join-Path $Root 'CREDITS.md') --check
+    if ($LASTEXITCODE -ne 0) { throw 'Add-On credits verification failed.' }
 }
 
 # The list entry and files of the Add-On in $Directory, carried to
@@ -273,7 +269,7 @@ function Verify-PlaytestPackage([string]$Path) {
     foreach ($relative in $actual) { if (-not $listed.ContainsKey($relative)) { throw "Unlisted package file: $relative" } }
     Write-Host "Verified $($listed.Count) files for package version $($manifest.version)."
     Verify-ShaderCompiler $root
-    Verify-DefaultAddOns $root
+    Verify-ReleaseAddOns $root
     & $Python (Join-Path $PSScriptRoot 'content_packs.py') --verify-ui (Join-Path $root 'content') --repo $RepoRoot
     if ($LASTEXITCODE -ne 0) { throw 'Packaged menu image verification failed.' }
 }
@@ -355,6 +351,10 @@ $contentFiles = 0
 foreach ($package in @($effective.list.packages)) {
     $field = [string]$package.id
     $name = [string]$package.dir
+    if ($name.StartsWith('addons/', [StringComparison]::Ordinal)) {
+        # Add-On folders travel whole below, listed or not, not entry by entry.
+        continue
+    }
     $directory = Join-Path $sourceContent $name
     if (-not (Test-Path -LiteralPath $directory -PathType Container)) { throw "Selected $field package is missing: $directory" }
     $directoryInfo = Get-Item -LiteralPath $directory
@@ -369,22 +369,31 @@ foreach ($package in @($effective.list.packages)) {
     $selected += [pscustomobject]@{ field = $field; name = $name; path = $directory; files = $files.Count; bytes = [long]$bytes }
 }
 
-# The default Add-Ons every build ships (content/addons/<id>), turned on
-# unless the list carries one turned off (the Ragdoll and the Gravity Gun).
-# The Stress Lab ones join them with -StressLab.
-$defaults = Get-DefaultAddOns
-$modPackages = @()
-foreach ($addOn in @($defaults.addons)) {
-    $mod = New-ModPackage ([string]$addOn.path) 'addons'
-    $mod | Add-Member -NotePropertyName enabled -NotePropertyValue ([bool]$addOn.enabled)
-    $modPackages += $mod
+# Every Add-On folder the content carries travels whole (addons/<id>, listed
+# in the content's packages.json or not: the game discovers the unlisted ones
+# for a player to turn on), on or off as the content's own lists say. The
+# Stress Lab ones join them with -StressLab, from packages/stresslab.
+$addonsRoot = Join-Path $sourceContent 'addons'
+$addonFolders = @(Get-ChildItem -LiteralPath $addonsRoot -Directory -ErrorAction SilentlyContinue | Sort-Object Name)
+foreach ($folder in $addonFolders) {
+    if (($folder.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw "Add-On folder may not be a link: $($folder.FullName)" }
 }
+$modPackages = @()
 if ($StressLab) {
     # Not $stressLab: PowerShell names are case-insensitive, and that one is the -StressLab switch.
     $stressLabRoot = Join-Path $RepoRoot 'packages/stresslab'
     $found = @(Get-ChildItem -LiteralPath $stressLabRoot -Directory -ErrorAction SilentlyContinue | Sort-Object Name | Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'package.json') -PathType Leaf })
     if ($found.Count -eq 0) { throw "No Add-Ons found in $stressLabRoot" }
     foreach ($dir in $found) { $modPackages += New-ModPackage $dir.FullName 'stresslab' }
+}
+# The content's own list travels as it is — its Add-On entries name the
+# folders above — with the Stress Lab ones appended when asked for.
+$packages = @($effective.list.packages)
+foreach ($mod in $modPackages) {
+    if (@($packages | Where-Object { $_.id -eq $mod.id -or $_.dir -eq $mod.dir }).Count -gt 0) {
+        throw "The package list already carries $($mod.id); it cannot ship twice."
+    }
+    $packages += [pscustomobject][ordered]@{ id = $mod.id; version = $mod.version; side = $mod.side; dir = $mod.dir }
 }
 
 $docInputs = @(
@@ -400,12 +409,10 @@ $docInputs = @(
 )
 $docInputs += @{ source = (Join-Path $RepoRoot 'docs/rule-workshop/PLAYTEST.md'); destination = 'RULE-WORKSHOP-PLAYTEST.md' }
 if ($StressLab) { $docInputs += @{ source = (Join-Path $RepoRoot 'docs/stress-lab/PLAYTEST-STRESS-LAB.md'); destination = 'PLAYTEST-STRESS-LAB.md' } }
-# Who made the bundled originals, beside the docs.
-if ($null -ne $defaults.credits) { $docInputs += @{ source = [string]$defaults.credits; destination = 'CREDITS.md' } }
 foreach ($input in $docInputs) { if (-not (Test-Path -LiteralPath $input.source -PathType Leaf)) { throw "Required package file is missing: $($input.source)" } }
 if ($ValidateOnly) {
     $configSource = $effective.source
-    [pscustomobject]@{ selected_packages = $selected; content_files = $contentFiles; content_bytes = $contentBytes;
+    [pscustomobject]@{ selected_packages = $selected; addon_folders = $addonFolders.Count; content_files = $contentFiles; content_bytes = $contentBytes;
         executable_bytes = $exeInfo.Length; estimated_package_bytes = [long]$contentBytes + [long]$exeInfo.Length;
         executable_sha256 = $executableSha256; package_count = $selected.Count; content_config_source = $configSource; mod_packages = $modPackages; companion_executables = $companions } | ConvertTo-Json -Depth 6
     return
@@ -439,44 +446,26 @@ try {
     $packagedContent = Join-Path $releasePath 'content'
     [IO.Directory]::CreateDirectory($packagedContent) | Out-Null
     foreach ($package in $selected) {
-        # Bundled mods are copied fresh below. Copying both trees would nest
-        # existing directories (assets/assets) on Windows PowerShell.
-        if (@($modPackages | Where-Object { $_.dir -eq $package.name }).Count -gt 0) { continue }
-        $destination = Join-Path $packagedContent $package.name
-        [IO.Directory]::CreateDirectory($destination) | Out-Null
-        foreach ($child in Get-ChildItem -LiteralPath $package.path -Force) {
-            Copy-Item -LiteralPath $child.FullName -Destination (Join-Path $destination $child.Name) -Recurse
-        }
+        Copy-MergedDirectory $package.path (Join-Path $packagedContent $package.name)
     }
-    $list = [ordered]@{ schema_version = $effective.list.schema_version; packages = @($effective.list.packages) }
+    # Every Add-On folder the content carries, then the Stress Lab ones.
+    foreach ($folder in $addonFolders) {
+        Copy-MergedDirectory $folder.FullName (Join-Path $packagedContent "addons/$($folder.Name)")
+    }
     foreach ($mod in $modPackages) {
-        $destination = Join-Path $packagedContent $mod.dir
-        [IO.Directory]::CreateDirectory($destination) | Out-Null
-        foreach ($child in Get-ChildItem -LiteralPath $mod.path -Force) {
-            Copy-Item -LiteralPath $child.FullName -Destination (Join-Path $destination $child.Name) -Recurse
-        }
-        # An installed content/packages.json may already list bundled Add-Ons.
-        # Files were refreshed above; declared shipping defaults also replace
-        # the source installation's enabled choices.
-        $existing = @($list.packages | Where-Object { $_.id -eq $mod.id -or $_.dir -eq $mod.dir })
-        if ($existing.Count -gt 0) {
-            if ($existing.Count -ne 1 -or $existing[0].id -ne $mod.id -or $existing[0].dir -ne $mod.dir) {
-                throw "Conflicting package identity or directory for $($mod.id): $($mod.dir)"
-            }
-        }
-        if ($null -ne $mod.PSObject.Properties['enabled'] -and -not $mod.enabled) {
-            $list.packages = @($list.packages | Where-Object { $_.id -ne $mod.id })
-            continue
-        }
-        if ($existing.Count -gt 0) {
-            $existing[0].version = $mod.version
-            $existing[0].side = $mod.side
-        } else {
-            $list.packages += [pscustomobject][ordered]@{ id = $mod.id; version = $mod.version; side = $mod.side; dir = $mod.dir }
-        }
+        Copy-MergedDirectory $mod.path (Join-Path $packagedContent $mod.dir)
     }
+    # The content's own list travels as it is, with the Stress Lab entries
+    # appended above, and its disabled list, so the on/off state survives.
+    $list = [ordered]@{ schema_version = $effective.list.schema_version; packages = @($packages) }
     $configJson = ConvertTo-Json -InputObject $list -Depth 5
     [IO.File]::WriteAllText((Join-Path $packagedContent 'packages.json'), $configJson + "`n", [Text.UTF8Encoding]::new($false))
+    $disabledSource = Join-Path $sourceContent 'packages-disabled.json'
+    if (Test-Path -LiteralPath $disabledSource -PathType Leaf) { Copy-Item -LiteralPath $disabledSource -Destination (Join-Path $packagedContent 'packages-disabled.json') }
+    # The credits name every Add-On the content carries; with no Add-Ons the
+    # release carries no CREDITS.md at all.
+    & $Python (Join-Path $PSScriptRoot 'release_credits.py') --content $packagedContent --out (Join-Path $releasePath 'CREDITS.md') --repo $RepoRoot
+    if ($LASTEXITCODE -ne 0) { throw 'Could not write the release credits.' }
     & $Python (Join-Path $PSScriptRoot 'content_packs.py') --verify-ui $packagedContent --repo $RepoRoot
     if ($LASTEXITCODE -ne 0) { throw 'Packaged menu image verification failed.' }
     $entries = Get-ManifestEntries $releasePath
@@ -488,7 +477,7 @@ try {
     $manifestJson = ConvertTo-Json -InputObject $manifest -Depth 10
     [IO.File]::WriteAllText((Join-Path $releasePath 'MANIFEST.json'), $manifestJson + "`n", [Text.UTF8Encoding]::new($false))
     Write-Host "Created $releasePath"
-    Write-Host "Copied $contentFiles native content files ($contentBytes bytes), release executable $($exeInfo.Length) bytes."
+    Write-Host "Copied $contentFiles native content files ($contentBytes bytes), $($addonFolders.Count) Add-On folders, release executable $($exeInfo.Length) bytes."
     Write-Host 'The manifest lists every package file except itself; verify with -VerifyPackage.'
     # The folder as one zip: what players download.
     if (-not $SkipArchive) {

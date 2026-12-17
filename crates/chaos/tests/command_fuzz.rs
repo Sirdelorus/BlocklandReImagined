@@ -46,6 +46,7 @@ fn variant(command: &Command) -> &'static str {
         Command::Suicide => "suicide",
         Command::Respawn => "respawn",
         Command::ToggleLight => "toggle_light",
+        Command::LoadComplete => "load_complete",
         Command::ObserverButton(_) => "observer_button",
         Command::CancelBrick => "cancel_brick",
         Command::Emote(_) => "emote",
@@ -77,7 +78,7 @@ fn variant(command: &Command) -> &'static str {
     }
 }
 
-const VARIANTS: usize = 47;
+const VARIANTS: usize = 48;
 
 /// Owners in the fuzzed session: the host (an administrator) and a guest.
 const HOST: u64 = 1;
@@ -201,6 +202,7 @@ fn examples() -> Vec<Command> {
         Command::Suicide,
         Command::Respawn,
         Command::ToggleLight,
+        Command::LoadComplete,
         Command::ObserverButton(bri_sim::session::ObserverButton::Jump),
         Command::CancelBrick,
         Command::Emote("love".into()),

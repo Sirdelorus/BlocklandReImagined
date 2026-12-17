@@ -61,6 +61,9 @@ pub enum LoadPace {
 
 pub(super) struct Loading {
     loader: OwnerId,
+    /// What asked for this load, for rules' `build_load()`: a rule's
+    /// `load_world_save` file; empty when a player loaded it.
+    label: String,
     started: u64,
     /// Colours and owners of the save in this world; each brick is
     /// validated and mapped as its slice is placed.
@@ -73,39 +76,22 @@ pub(super) struct Loading {
     minigame: Option<serde_json::Value>,
 }
 
-/// Saved bricks still to place, in save order, copied out a slice at a time
-/// so a big save costs nothing up front.
+/// Consume the save in id order, releasing its storage as each slice lands.
+/// Previously unloaded bricks that now have a definition come last.
 struct Queue {
-    saved: bri_world::Bricks,
-    /// The smallest saved id not taken yet.
-    next: BrickId,
-    /// Bricks the saving server could not place, which this one can.
-    extra: VecDeque<Brick>,
-    left: usize,
+    saved: <bri_world::Bricks as IntoIterator>::IntoIter,
+    extra: std::vec::IntoIter<Brick>,
 }
 impl Queue {
-    fn is_empty(&self) -> bool {
-        self.left == 0
+    fn len(&self) -> usize {
+        self.saved.len() + self.extra.len()
     }
-    fn take(&mut self, count: usize) -> Vec<Brick> {
-        let mut out = Vec::with_capacity(count);
-        let mut last = None;
-        for (id, brick) in self.saved.range(self.next..).take(count) {
-            out.push(brick.clone());
-            last = Some(*id);
-        }
-        if let Some(id) = last {
-            self.next = id.saturating_add(1);
-        }
-        let more = count - out.len();
-        out.extend(self.extra.drain(..more.min(self.extra.len())));
-        self.left -= out.len();
-        out
-    }
-    fn clear(&mut self) {
-        self.saved = Default::default();
-        self.extra.clear();
-        self.left = 0;
+    fn take(&mut self, count: usize) -> impl Iterator<Item = Brick> + '_ {
+        self.saved
+            .by_ref()
+            .map(|(_, brick)| brick)
+            .chain(self.extra.by_ref())
+            .take(count)
     }
 }
 
@@ -133,6 +119,7 @@ impl Session {
     pub(super) fn start_build_load(
         &mut self,
         owner: OwnerId,
+        label: Option<String>,
         build: bri_world::build::SavedBuild,
         ownership: bool,
     ) -> Result<usize> {
@@ -207,10 +194,8 @@ impl Session {
             self.tool_catalog.has_print(name)
         });
         let bricks = Queue {
-            left: world.bricks.len() + extra.len(),
-            next: 0,
-            saved: world.bricks,
-            extra: extra.into(),
+            saved: world.bricks.into_iter(),
+            extra: extra.into_iter(),
         };
         let missing = crate::simulation::missing_content(&unloaded, &prints);
         if !unloaded.is_empty() {
@@ -220,10 +205,11 @@ impl Session {
                 .collect::<Result<Vec<_>>>()?;
             self.simulation.keep_unloaded(&mapping.palette, unloaded)?;
         }
-        let total = bricks.left;
+        let total = bricks.len();
         let tick = self.simulation.state().tick;
         self.loading = Some(Box::new(Loading {
             loader: owner,
+            label: label.unwrap_or_default(),
             started: tick,
             mapping,
             bricks,
@@ -267,15 +253,12 @@ impl Session {
     /// Publish this tick's bricks, a slice at a time until the tick's
     /// budget is spent.
     pub(super) fn step_build_load(&mut self) -> Result<()> {
-        if self.loading.is_none() {
+        let Some(loading) = self.loading.as_deref() else {
             return Ok(());
-        }
+        };
+        let created = loading.created;
         let mut published = 0;
-        while self
-            .loading
-            .as_deref()
-            .is_some_and(|l| !l.bricks.is_empty())
-        {
+        while self.loading.as_deref().is_some_and(|l| l.bricks.len() > 0) {
             let slice = match self.load_pace {
                 LoadPace::Budget => SLICE,
                 LoadPace::Bricks(count) => (count - published).min(SLICE),
@@ -297,11 +280,16 @@ impl Session {
         // This tick's bricks are solid before anything else looks: joins
         // and spawn checks after the tick must find them, as they find a
         // planted brick. One refresh for all of the tick's slices.
-        if published > 0 {
+        // Count the collision refresh against the next slice's time budget.
+        self.load_clock.placed_at = Some(std::time::Instant::now());
+        if self
+            .loading
+            .as_deref()
+            .is_some_and(|l| l.created != created)
+        {
             self.simulation.refresh_collisions();
         }
-        self.load_clock.placed_at = Some(std::time::Instant::now());
-        if self.loading.as_deref().is_some_and(|l| l.bricks.is_empty()) {
+        if self.loading.as_deref().is_some_and(|l| l.bricks.len() == 0) {
             self.end_build_load();
         }
         Ok(())
@@ -312,20 +300,15 @@ impl Session {
         let Some(loading) = self.loading.as_deref_mut() else {
             return;
         };
-        let count = count.min(loading.bricks.left);
         // v20 `ServerLoadSaveFile_Tick` skips a line it cannot plant and
         // counts it as a failure; the load carries on.
         let mapping = &loading.mapping;
-        let mapped: Vec<Brick> = loading
+        let bricks = loading
             .bricks
             .take(count)
-            .into_iter()
             .filter_map(|brick| mapping.brick(brick).ok())
-            .collect();
-        let bricks: Result<Vec<Brick>> = Ok(mapped
-            .into_iter()
             .filter_map(|brick| self.simulation.on_grid(brick))
-            .collect());
+            .collect();
         let loader = loading.loader;
         let palette = std::mem::take(&mut loading.mapping.palette);
         // The loader may have left; the host's authority carries on, as
@@ -338,23 +321,21 @@ impl Session {
         // Bricks overlapping what is already built are skipped, as v20's
         // load deletes a brick whose plant() reports an overlap; they count
         // against the "created / total" line.
-        let result = bricks
-            .and_then(|bricks| self.simulation.drop_overlapping(bricks))
-            .and_then(|bricks| {
-                if bricks.is_empty() {
-                    return Ok(Vec::new());
-                }
-                let plan = bri_world::build::LoadPlan::batch(
-                    self.simulation.state(),
-                    &palette,
-                    bricks,
-                    self.next_owner,
-                )?;
-                // The item capacity was checked for the whole save when the
-                // load started; a player's own item bricks meet it as they
-                // are reconciled, as they always do.
-                self.simulation.load_build_unrefreshed(&actor, plan)
-            });
+        let result = self.simulation.drop_overlapping(bricks).and_then(|bricks| {
+            if bricks.is_empty() {
+                return Ok(Vec::new());
+            }
+            let plan = bri_world::build::LoadPlan::batch(
+                self.simulation.state(),
+                &palette,
+                bricks,
+                self.next_owner,
+            )?;
+            // The item capacity was checked for the whole save when the
+            // load started; a player's own item bricks meet it as they
+            // are reconciled, as they always do.
+            self.simulation.load_build_unrefreshed(&actor, plan)
+        });
         let loading = self.loading.as_deref_mut().expect("load in progress");
         loading.mapping.palette = palette;
         match result {
@@ -365,7 +346,10 @@ impl Session {
             Err(error) => {
                 // v20 stops at the brick limit with a message; any other
                 // failure ends the load the same way.
-                loading.bricks.clear();
+                loading.bricks = Queue {
+                    saved: bri_world::Bricks::default().into_iter(),
+                    extra: Vec::new().into_iter(),
+                };
                 self.system_chat(format!("{error:#}"));
             }
         }
@@ -392,6 +376,63 @@ impl Session {
     /// Whether a save is still being loaded.
     pub fn build_loading(&self) -> bool {
         self.loading.is_some()
+    }
+
+    /// The save still loading, for rules' `build_load()`: its label and
+    /// brick counts, or none in flight.
+    pub(crate) fn build_load_view(&self) -> Option<(String, u64, u64)> {
+        self.loading
+            .as_deref()
+            .map(|l| (l.label.clone(), l.created as u64, l.total as u64))
+    }
+
+    /// A rule's `load_world_save`: start loading a save read from the host's
+    /// content. Its ownership is kept - v20's gamemode loads used the
+    /// server brick group, which these saves carry as no owner at all.
+    /// The world-owned bricks go first, as V21's map change chain-deleted
+    /// its server brick group before loading the next track: a rule replays
+    /// a map over the world, not onto it. Player builds keep their own
+    /// owners and stand; only what the last save left behind is cleared.
+    pub(in crate::session) fn start_world_save_load(
+        &mut self,
+        label: String,
+        build: bri_world::build::SavedBuild,
+    ) -> Result<usize> {
+        let loader = self.peers.keys().copied().next().unwrap_or(1);
+        let world_owned: Vec<BrickId> = self
+            .simulation
+            .state()
+            .bricks
+            .iter()
+            .filter(|(_, brick)| brick.owner == 0)
+            .map(|(id, _)| *id)
+            .collect();
+        if !world_owned.is_empty() {
+            // Public-domain bricks trust every actor; the loader's number is
+            // only what the removal is credited to.
+            let actor = Actor {
+                owner: loader,
+                ..Default::default()
+            };
+            self.simulation.remove_many(&actor, &world_owned)?;
+            // A removed brick marks no dirty set of its own (remove_many is a
+            // simulation change), so the replaced track's event programs would
+            // outlive their bricks: start_build_load's shared-name check still
+            // saw them and warned on every load, and named targets could
+            // resolve to gone bricks. Purge what was installed now - before
+            // that check runs - and let every change reader reconcile the rest.
+            for id in &world_owned {
+                self.events.respawns.remove(id);
+            }
+            let removed: std::collections::BTreeSet<BrickId> =
+                world_owned.iter().copied().collect();
+            self.sync_event_programs(&removed);
+            self.dirty.extend(world_owned.iter().copied());
+        }
+        // The old map's rounds die with it, whatever state they were in: an
+        // ended-but-unreset round must not refuse the new track's end_round.
+        self.minigames.invalidate_rounds();
+        self.start_build_load(loader, Some(label), build, true)
     }
 }
 

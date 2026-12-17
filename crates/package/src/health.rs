@@ -290,6 +290,23 @@ pub fn check_set(root: &std::path::Path, set: &crate::packages::PackageSet) -> V
     out
 }
 
+/// A guest downloads client-facing data, not its host's server-side rules.
+/// Absence from the guest's joined set can't diagnose those companions.
+/// Don't suppress missing dependencies, import failures or local warnings.
+pub fn check_joined_set(root: &std::path::Path, set: &crate::packages::PackageSet) -> Vec<Problem> {
+    let remote: std::collections::BTreeSet<_> = set
+        .packages
+        .iter()
+        .filter(|p| {
+            p.side.on_client() && std::path::Path::new(&p.dir).starts_with(".downloads/packages")
+        })
+        .map(|p| p.id.as_str())
+        .collect();
+    let mut problems = check_set(root, set);
+    problems.retain(|p| p.kind != Kind::Companion || !remote.contains(p.add_on.as_str()));
+    problems
+}
+
 /// What an Add-On's import report says it could not resolve.
 pub(crate) fn import_problems(
     id: &str,
@@ -580,6 +597,61 @@ mod tests {
             "the same findings remain visible at startup: {runtime:?}"
         );
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn downloaded_companions_are_not_reported_as_missing_on_the_host() {
+        use crate::packages::{PackageSet, Side};
+        let root = std::env::temp_dir().join(format!("bri-health-guest-{}", std::process::id()));
+        let mut remote = entry("gamemode_speedkart");
+        remote.side = Side::Client;
+        remote.dir = format!(".downloads/packages/{}", "ab".repeat(32));
+        let local = entry("sniper");
+        for (package, manifest) in [
+            (
+                &remote,
+                r#"{"id":"gamemode_speedkart","version":"1.0.0","name":"SpeedKart","companions":["gamemode_speedkart-rules"],"dependencies":{"presentations":">=1.0.0"}}"#,
+            ),
+            (
+                &local,
+                r#"{"id":"sniper","version":"1.0.0","name":"Sniper","companions":["sniper-rules"]}"#,
+            ),
+        ] {
+            let dir = root.join(&package.dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(crate::library::MANIFEST_FILE), manifest).unwrap();
+        }
+        let set = PackageSet {
+            schema_version: 1,
+            packages: vec![remote, local],
+        };
+        let host = check_set(&root, &set);
+        let warning = host
+            .iter()
+            .find(|p| p.add_on == "gamemode_speedkart" && p.kind == Kind::Companion)
+            .unwrap();
+        assert_eq!(warning.reference, "gamemode_speedkart-rules");
+        assert_eq!(
+            warning.effect,
+            "is not installed or not on, so this Add-On's rules do not run (its weapons may do nothing)"
+        );
+        let guest = check_joined_set(&root, &set);
+        assert!(
+            !guest.contains(warning),
+            "only the host can diagnose its rules"
+        );
+        assert!(
+            guest
+                .iter()
+                .any(|p| p.add_on == "sniper" && p.kind == Kind::Companion)
+        );
+        assert!(
+            guest
+                .iter()
+                .any(|p| p.add_on == "gamemode_speedkart" && p.kind == Kind::Dependency)
+        );
+        assert_eq!(host.len(), guest.len() + 1);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

@@ -3,6 +3,46 @@ use bri_motor::player::{Body, MoveInput, Player, PlayerTuning};
 use glam::Vec3;
 use rapier3d::prelude::*;
 
+#[test]
+fn a_round_body_needs_support_under_its_disc() {
+    for origin in [Vec3::ZERO, Vec3::new(512., 24., -1024.)] {
+        // The block lies inside the square footprint. At the corner even
+        // its nearest point is outside the circle. Beside the body its
+        // long edge crosses the circle with both endpoints outside.
+        for (body, corner, supported) in [
+            (Body::Cylinder, true, false),
+            (Body::Box, true, true),
+            (Body::Cylinder, false, true),
+        ] {
+            let mut world = bri_physics::new_world();
+            let centre = origin + Vec3::new(0.46, -0.5, if corner { 0.46 } else { 0. });
+            world.insert(
+                RigidBodyBuilder::fixed(),
+                ColliderBuilder::cuboid(0.04, 0.5, if corner { 0.04 } else { 1.0 })
+                    .translation(Vector::from_array(centre.to_array())),
+            );
+            let tuning = PlayerTuning {
+                body,
+                width: 1.,
+                ..Default::default()
+            };
+            let mut p = Player::spawn(&mut world, 1, origin + Vec3::Y * 0.01, tuning).unwrap();
+            bri_physics::detect_collisions(&mut world);
+            for _ in 0..24 {
+                p.step(&mut world, MoveInput::default()).unwrap();
+            }
+            assert_eq!(
+                p.state().grounded,
+                supported,
+                "{body:?} corner={corner} at {origin}"
+            );
+            if !supported {
+                assert!(p.state().feet[1] < origin.y - 0.2);
+            }
+        }
+    }
+}
+
 /// A floor and a wall across x < 0, 3 units ahead (-Z), ending at x = 0.
 fn world() -> PhysicsWorld {
     let mut world = bri_physics::new_world();

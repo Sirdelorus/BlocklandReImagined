@@ -184,7 +184,7 @@ crate: 20 ms mono Opus frames, targeting 24 kbit/s (at most 256 bytes including 
 ## Executable host
 
 ```powershell
-cargo run -p bri-net --release --bin bri-server -- content content/worlds-pass-006/<world>.world.json artifacts/native-network/server-clock-smoke 127.0.0.1:0 2
+cargo run -p bri-net --release --bin bri-server -- content content/base/worlds-pass-006/<world>.world.json artifacts/native-network/server-clock-smoke 127.0.0.1:0 2
 ```
 
 The arguments are `<content-root> <world.json | resume> <state-dir>
@@ -279,7 +279,7 @@ replication time and dropped ticks. It includes authored brick collision but no
 map or render workload. It does not establish smooth multiplayer loading.
 
 ```powershell
-cargo run -p bri-net --release --locked --bin build_load_probe -- content/stock-catalog-004 content/maps-pass-008 content/worlds-pass-006 artifacts/native-build-load/report.json
+cargo run -p bri-net --release --locked --bin build_load_probe -- content/base/stock-catalog-004 content/base/maps-pass-008 content/base/worlds-pass-006 artifacts/native-build-load/report.json
 ```
 
 `cargo test -p bri-sim --test prediction --locked` exercises controlled 100 ms
@@ -287,7 +287,7 @@ correction delay and 20% input loss, final authoritative convergence, bounded
 history and unchanged unrelated dynamics. It is not a WAN impairment test.
 
 ```powershell
-cargo run -p bri-net --release --bin network_probe -- content/stock-catalog-004 content/maps-pass-008 content/worlds-pass-006 artifacts/native-network/integration.json
+cargo run -p bri-net --release --bin network_probe -- content/base/stock-catalog-004 content/base/maps-pass-008 content/base/worlds-pass-006 artifacts/native-network/integration.json
 ```
 
 Release loopback results on Maxwell's Windows/Ryzen7800X3D machine:

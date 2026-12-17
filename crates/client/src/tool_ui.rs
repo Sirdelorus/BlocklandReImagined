@@ -221,6 +221,29 @@ impl ToolUi {
         self.invalidate();
         Ok(())
     }
+    /// Replace just the music loops, keeping the vehicles: the Music Files
+    /// screen's Rescan re-scans the content root's `addons/music` folder mid-game,
+    /// and the wrench's Music list follows what the folder now holds.
+    pub fn install_music(&mut self, sounds: Vec<(String, String)>) -> Result<()> {
+        let vehicles: Vec<String> = self
+            .datablocks
+            .get("Vehicle")
+            .map(|vehicles| vehicles.iter().map(|c| c.id.clone()).collect())
+            .unwrap_or_default();
+        // It validates before changing anything, so a rejected id leaves
+        // the catalog as it was.
+        self.catalog
+            .install_special(sounds.iter().map(|(id, _)| id.clone()), vehicles)?;
+        let mut choices: Vec<_> = sounds
+            .into_iter()
+            .map(|(id, name)| Choice { id, name })
+            .collect();
+        choices.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        self.music = choices;
+        let _ = self.refresh_music();
+        self.invalidate();
+        Ok(())
+    }
     /// The wrench's Music list shows only the loops the host offers (its
     /// Music Files), as v20 clients knew only the host's music datablocks.
     pub fn offer_music(&mut self, offered: &BTreeSet<String>) -> Option<UiUpdate> {

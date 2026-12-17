@@ -202,7 +202,7 @@ impl Gpu {
     ) -> Result<(Vec<u8>, RenderStats)> {
         let device = &self.device;
         let mut renderer =
-            SceneRenderer::with_settings(device, FORMAT, samples, shadows.map(|(s, _)| s));
+            SceneRenderer::with_settings(device, FORMAT, samples, shadows.map(|(s, _)| s), false);
         let occlusion = occlusion
             .then(|| bri_render::ambient_occlusion::AmbientOcclusion::new(device, FORMAT, samples));
         let scene = renderer.upload(device, &self.queue, data)?;
@@ -293,7 +293,7 @@ impl Gpu {
                         scenes: &casters,
                         instances: &[],
                     };
-                    renderer.render_view_shadows(encoder, view, casters, none, none);
+                    renderer.render_view_shadows(encoder, view, casters, none, none, None);
                 },
             );
             let surfaces = |pass: &mut wgpu::RenderPass<'_>| reflections.draw_surfaces(pass, 0);
@@ -380,7 +380,7 @@ impl Gpu {
         mirrors: &[Mirror],
     ) -> Result<Vec<Vec<u8>>> {
         let device = &self.device;
-        let mut renderer = SceneRenderer::with_settings(device, FORMAT, 1, None);
+        let mut renderer = SceneRenderer::with_settings(device, FORMAT, 1, None, false);
         let scene = renderer.upload(device, &self.queue, data)?;
         let mut instance = GpuInstances::new(device, 1)?;
         instance.update(&self.queue, &[SceneTransform::default()])?;

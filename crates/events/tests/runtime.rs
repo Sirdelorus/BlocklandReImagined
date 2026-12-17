@@ -533,7 +533,7 @@ fn source_math_keeps_health_projectile_and_relay_semantics() {
     );
     assert!(!sound_allowed(true, true));
 }
-/// The converted vanilla catalog (`content/events-pack-002`).
+/// The converted vanilla catalog (`content/base/events`).
 fn content_catalog() -> Catalog {
     Catalog::load(
         bri_package::testing::pack_dir(

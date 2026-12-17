@@ -169,6 +169,7 @@ fn player_same(a: &PlayerState, b: &PlayerState) -> bool {
         && (a.posture.lean - b.posture.lean).abs() <= 0.01
         && a.jetting == b.jetting
         && a.jump.jet_flight == b.jump.jet_flight
+        && a.jump.jump_flight == b.jump.jump_flight
         && a.archetype == b.archetype
         && a.scale == b.scale
         && a.tether == b.tether
@@ -955,7 +956,7 @@ mod tests {
         let remote = RemotePose::of(p.tick, &p.player);
         let bytes = crate::codec::encode_datagram_item(&Datagram::Remote(remote.clone())).unwrap();
         assert!(
-            bytes.len() <= plain + 5,
+            bytes.len() <= plain + 6,
             "{} bytes over {plain}",
             bytes.len()
         );
@@ -972,7 +973,7 @@ mod tests {
     }
 
     #[test]
-    fn released_jet_flight_history_round_trips_without_active_jets_or_extra_bytes() {
+    fn airborne_history_round_trips_without_active_jets_and_only_encodes_jump_when_needed() {
         let mut p = pose(1, 100, 0.0);
         p.player.grounded = false;
         p.player.velocity[1] = 2.0;
@@ -1009,6 +1010,25 @@ mod tests {
             owner.player, p.player,
             "authoritative corrections keep history"
         );
+
+        // Ordinary jump provenance rides inside the existing optional
+        // controller record. A player with no controller has that record
+        // only during a jump; the trailing controller slot never shifts.
+        p.player.jump.jet_flight = false;
+        p.player.jump.jump_flight = true;
+        let jump = RemotePose::of(p.tick, &p.player);
+        assert!(jump.controller.is_some_and(|c| c.jump_flight));
+        let jump_bytes = crate::codec::encode_datagram_item(&Datagram::Remote(jump)).unwrap();
+        assert!(jump_bytes.len() > ordinary_bytes.len());
+        let Datagram::Remote(jump) =
+            crate::codec::decode_datagram::<Datagram>(&jump_bytes).unwrap()
+        else {
+            panic!("expected remote jump pose");
+        };
+        assert!(jump.into_pose().player.jump.jump_flight);
+        let mut without_jump = p.player.clone();
+        without_jump.jump.jump_flight = false;
+        assert!(!player_same(&without_jump, &p.player));
     }
 
     #[test]

@@ -1060,10 +1060,13 @@ mod tests {
             if !self.content {
                 return crate::testing::weapon_debris::assets();
             }
-            let pack = bri_package::packages::PackageSet::base()
-                .role("weapon_debris")?
-                .dir
-                .clone();
+            let base = bri_package::packages::PackageSet::base();
+            // The debris pack merged into the weapons pack; without its own
+            // role, pack.json and the shell assets live in the weapons dir.
+            let pack = match base.role("weapon_debris") {
+                Ok(package) => package.dir.clone(),
+                Err(_) => base.role("weapons")?.dir.clone(),
+            };
             WeaponDebrisAssets::load(&root().join("content").join(pack))
         }
     }

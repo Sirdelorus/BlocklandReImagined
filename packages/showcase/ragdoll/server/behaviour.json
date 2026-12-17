@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "script": "rules.rhai",
+  "settings": [
+    {
+      "key": "gibbing",
+      "title": "Ragdoll gibbing",
+      "category": "Settings",
+      "scope": "server",
+      "type": "bool",
+      "default": true,
+      "help": "When on, a player who dies from a hard impact or explosion (damage at least twice max health) falls apart at the joints instead of lying down whole. When off, bodies always stay in one piece. Only the host can change this."
+    }
+  ]
+}

@@ -418,6 +418,7 @@ fn write_sky(dir: &Path) -> Result<crate::environment::Environment> {
     let face = crate::environment::Image {
         file: FACE.into(),
         source: "fixture/sky/face.png".into(),
+        package: None,
         sha256: sha,
         width: 16,
         height: 16,

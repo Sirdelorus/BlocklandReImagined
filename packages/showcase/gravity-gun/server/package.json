@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "id": "gravity-gun-rules",
+  "version": "1.0.0",
+  "api": 1,
+  "name": "Gravity Gun (host rules)",
+  "description": "The Gravity Gun's policy: what the beam grabs, how hard it pulls and what a thrown thing does. Only the host runs it; it is turned on and off with the Gravity Gun.",
+  "authors": ["Blockland ReImagined"],
+  "license": "CC0-1.0",
+  "provenance": { "source": "original" },
+  "capabilities": ["physics", "player", "chat"],
+  "dependencies": { "gravity-gun": "=1.0.0" },
+  "provides": [
+    { "kind": "behaviour", "id": "gravity-gun-rules:behaviour/main", "file": "behaviour.json" },
+    { "kind": "script", "id": "gravity-gun-rules:script/main", "file": "gravity.rhai" }
+  ]
+}

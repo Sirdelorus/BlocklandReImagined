@@ -294,7 +294,7 @@ fn without_a_bot_add_on_a_spawn_brick_makes_no_bot() {
     // Turning the kind back on brings the bot.
     s.set_bot_kinds(
         bri_sim::bot_kind::BotPack::from_json(include_bytes!(
-            "../../../packages/blockhead_bot/assets/bots.json"
+            "../../../packages/bot_blockhead/assets/bots.json"
         ))
         .unwrap()
         .bots,
@@ -546,7 +546,7 @@ fn an_armed_bot_shoots_through_a_portal_from_where_it_stands() {
 /// The Blockhead Bot's kind, changed by `change`, as the only kind.
 fn only_kind(s: &mut Session, change: impl FnOnce(&mut bri_sim::bot_kind::BotKind)) {
     let mut kinds = bri_sim::bot_kind::BotPack::from_json(include_bytes!(
-        "../../../packages/blockhead_bot/assets/bots.json"
+        "../../../packages/bot_blockhead/assets/bots.json"
     ))
     .unwrap()
     .bots;

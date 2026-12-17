@@ -1,4 +1,4 @@
-"""Fixed-palette source identity and private-candidate release boundary."""
+"""Fixed-palette source identity, the co-located verifier, and the deferred bundle boundary."""
 import json
 from pathlib import Path
 import tempfile
@@ -26,56 +26,67 @@ class Palette(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'differs from pinned'):
                 build_map_ambience.released_clip(row, cache)
 
-    def test_default_bundle_carries_shared_media_and_required_server_companion(self):
+    def test_colocated_package_verifies_and_the_pinned_bundle_flow_fails_closed(self):
         # Synthetic file-integrity fixture, not source recording fidelity.
+        # The builder writes one co-located Add-On (addon.json + content/ +
+        # server/, docs/modding/co-located-addons.md). addon_bundle.py's bytes
+        # are pinned by importer_hash(), so teaching it the co-located layout
+        # is deferred with the import receipts; until then the release flow
+        # fails closed instead of carrying the recipe's output.
         with tempfile.TemporaryDirectory() as folder:
             bundle=Path(folder)
             out=bundle/'addons/map_ambience'
-            rules=out.with_name('map_ambience_rules')
-            (out/'assets/clips').mkdir(parents=True)
-            rules.mkdir(parents=True)
+            content=out/'content'
+            server=out/'server'
+            (content/'assets/clips').mkdir(parents=True)
+            server.mkdir(parents=True)
+            (out/'addon.json').write_text(json.dumps({'schema_version':1,'content':'content','server':'server'}))
             here=build_map_ambience.HERE
-            (out/'package.json').write_bytes((here/'package.json').read_bytes())
-            (rules/'package.json').write_bytes((here/'rules-package.json').read_bytes())
+            (content/'package.json').write_bytes((here/'package.json').read_bytes())
+            (server/'package.json').write_bytes((here/'rules-package.json').read_bytes())
             for name in ['behaviour.json','ambience.rhai']:
-                (rules/name).write_bytes((here/name).read_bytes())
+                (server/name).write_bytes((here/name).read_bytes())
             palette,selected=build_map_ambience.selection()
-            (rules/'palette.rhai').write_text(build_map_ambience.policy(palette))
+            (server/'palette.rhai').write_text(build_map_ambience.policy(palette))
             registry=json.loads((here/'source-approvals.json').read_text())
             clips=[]
             sounds={}
             for key,row in selected.items():
                 raw=b'synthetic file-integrity sample'
                 name=build_map_ambience.clip_file(row)
-                (out/'assets/clips'/name).write_bytes(raw)
+                (content/'assets/clips'/name).write_bytes(raw)
                 clips.append(dict(row,file='assets/clips/'+name,processed_sha256=build_map_ambience.sha(raw),
                                   source_approval=build_map_ambience.approval_receipt(registry,row['input_sha256'])))
                 sounds['map_ambience:'+key]=build_map_ambience.sound_definition(row)
-            (out/'assets/weapons.json').write_text(json.dumps({'schema_version':5,'id':'map_ambience','sounds':sounds}))
-            files=lambda p:{f.relative_to(p).as_posix():build_map_ambience.sha(f.read_bytes()) for f in p.rglob('*') if f.is_file()}
+            (content/'assets/weapons.json').write_text(json.dumps({'schema_version':5,'id':'map_ambience','sounds':sounds}))
+            files=lambda p:{f.relative_to(p).as_posix():build_map_ambience.sha(f.read_bytes()) for f in p.rglob('*') if f.is_file() and f.name!='map-ambience-generated.json'}
             receipt={'schema_version':1,'audition_only':False,
                      'recipe_sha256':generated_addons.recipe_hash(build_map_ambience.REPO,'map-ambience'),
-                     'clips':clips,'maps':palette['maps'],'files':files(out),'rules_files':files(rules),
+                     'clips':clips,'maps':palette['maps'],'files':files(content),'rules_files':files(server),
                      'upstream_source_credits':build_map_ambience.upstream_credits(registry)}
-            (out/'map-ambience-generated.json').write_text(json.dumps(receipt))
-            (bundle/'CREDITS.md').write_text('Map Ambience: map-ambience-generated.json\n')
-            spec={'id':'map_ambience','generated':'map-ambience','enabled':True}
-            with patch.object(addon_bundle,'read_list',return_value=[spec]):
-                sources,_=addon_bundle.default_sources(build_map_ambience.REPO,bundle)
-            self.assertEqual([s['id'] for s in sources],['map_ambience','map_ambience_rules'])
-            self.assertEqual(sources[1]['companion_of'],'map_ambience')
-            self.assertTrue(all(s['enabled'] for s in sources))
-            self.assertEqual({v['kind'] for v in json.loads((out/'package.json').read_text())['provides']},{'weapons'})
+            (content/'map-ambience-generated.json').write_text(json.dumps(receipt))
+            self.assertEqual(build_map_ambience.problems(build_map_ambience.REPO,out),[])
+            self.assertEqual({v['kind'] for v in json.loads((content/'package.json').read_text())['provides']},{'weapons'})
             # A self-consistent file receipt cannot silently turn the fridge
             # into an omnipresent room loop by deleting its authored distances.
             sounds['map_ambience:fridge-loop'].pop('spatial')
-            (out/'assets/weapons.json').write_text(json.dumps({'schema_version':5,'id':'map_ambience','sounds':sounds}))
-            receipt['files']=files(out)
-            receipt['files'].pop('map-ambience-generated.json')
-            (out/'map-ambience-generated.json').write_text(json.dumps(receipt))
+            (content/'assets/weapons.json').write_text(json.dumps({'schema_version':5,'id':'map_ambience','sounds':sounds}))
+            receipt['files']=files(content)
+            (content/'map-ambience-generated.json').write_text(json.dumps(receipt))
             self.assertIn('spatial/context policy',';'.join(build_map_ambience.problems(build_map_ambience.REPO,out)))
-            (rules/'package.json').unlink()
-            self.assertTrue(addon_bundle.problems(out,spec,build_map_ambience.REPO),'missing server policy cannot ship as complete')
+            # The pinned bundle flow still reads split folders: it fails
+            # closed on the co-located shape instead of carrying it.
+            spec={'id':'map_ambience','generated':'map-ambience','enabled':True}
+            self.assertTrue(addon_bundle.problems(out,spec,build_map_ambience.REPO),
+                            'the deferred bundle flow must flag the co-located Add-On')
+            (bundle/'CREDITS.md').write_text('Map Ambience: map-ambience-generated.json\n')
+            with patch.object(addon_bundle,'read_list',return_value=[spec]):
+                with self.assertRaises(SystemExit):
+                    addon_bundle.default_sources(build_map_ambience.REPO,bundle)
+            # The pre-merge shape is rejected too: without the layout
+            # descriptor there is nothing for the verifier to check.
+            (out/'addon.json').unlink()
+            self.assertIn('Incomplete',';'.join(build_map_ambience.problems(build_map_ambience.REPO,out)))
 
     def test_only_two_user_bases_storm_and_fridge_are_active(self):
         palette,clips=build_map_ambience.selection()
@@ -121,7 +132,9 @@ class Palette(unittest.TestCase):
     def test_audition_marker_is_rejected_by_public_generated_recipe_dispatch(self):
         with tempfile.TemporaryDirectory() as folder:
             p=Path(folder)
-            (p/'map-ambience-generated.json').write_text(json.dumps({'audition_only':True}))
+            (p/'addon.json').write_text(json.dumps({'schema_version':1,'content':'content','server':'server'}))
+            (p/'content').mkdir()
+            (p/'content'/'map-ambience-generated.json').write_text(json.dumps({'audition_only':True}))
             self.assertEqual(generated_addons.problems(build_map_ambience.REPO,p,'map-ambience'),
                              ['Private ambience audition is not a shipping-approved package'])
 

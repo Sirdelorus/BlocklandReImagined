@@ -1,7 +1,7 @@
-//! Offscreen capture of v20's crouch-thread "humping" quirk: a side-view
-//! contact sheet plus the sampled hip heights, on the made-up avatar
-//! (`bri_client::testing::avatar`) and, ignored, on the original rig. No
-//! window.
+//! Offscreen capture of crouch-thread reversal: a side-view contact sheet
+//! plus sampled hip heights, on the made-up avatar (`bri_client::testing::avatar`)
+//! and, ignored, on the original rig. Re-pressing crouch during stand-up should
+//! reverse smoothly from the current pose, without a standing-frame snap. No window.
 #[macro_use]
 mod support;
 
@@ -12,7 +12,7 @@ use bri_sim::player::PlayerState;
 use bri_ui::gpu::Headless;
 use support::{avatar_fixture::AvatarFixture, gpu};
 
-synthetic_and_release_content!(AvatarFixture: recrouching_while_rising_snaps_the_rig_to_standing);
+synthetic_and_release_content!(AvatarFixture: recrouching_while_rising_reverses_without_a_pose_pop);
 
 const TILE: (u32, u32) = (240, 360);
 
@@ -125,7 +125,7 @@ fn render(gpu: &Headless, renderer: &mut SceneRenderer, mesh: &AvatarMesh) -> Re
     Ok(pixels)
 }
 
-fn recrouching_while_rising_snaps_the_rig_to_standing(f: &AvatarFixture) -> Result<()> {
+fn recrouching_while_rising_reverses_without_a_pose_pop(f: &AvatarFixture) -> Result<()> {
     let assets = &f.assets;
     let mut mesh = assets.mesh(assets.package.defaults.clone())?;
     let gpu = gpu::turn()?;
@@ -147,11 +147,14 @@ fn recrouching_while_rising_snaps_the_rig_to_standing(f: &AvatarFixture) -> Resu
             tiles.push(render(&gpu, &mut renderer, &mesh)?);
         }
     }
-    // The pose sinks, rises part way, then snaps to standing on the re-press.
+    // The pose sinks, rises part way, then reverses from that same pose.
     let at = |frame: u32| hips[frame as usize].2;
     assert!(at(9) < at(5) && at(23) < at(9));
     assert!(at(29) > at(23) && at(29) < at(5) - 0.05);
-    assert!(at(30) > at(29) + 0.1, "re-crouch did not snap: {hips:?}");
+    assert!(
+        at(30) < at(29) && at(29) - at(30) < 0.1,
+        "re-crouch should reverse in place without a pose pop: {hips:?}"
+    );
     assert!(at(41) < at(30));
 
     let out = f.out("torque-quirks")?;

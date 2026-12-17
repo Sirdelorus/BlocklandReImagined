@@ -215,7 +215,7 @@ fn bot_session(
     s.set_vehicle_pack(
         vehicles,
         bri_sim::bot_kind::BotPack::from_json(include_bytes!(
-            "../../../packages/blockhead_bot/assets/bots.json"
+            "../../../packages/bot_blockhead/assets/bots.json"
         ))
         .unwrap()
         .bots,
@@ -449,14 +449,111 @@ fn a_distant_authored_objective_continues_multiple_bounded_navigation_segments()
     assert!(max_x > 78., "ordinary movement reached the finish region");
 }
 
-#[test]
-fn an_objective_recovers_when_a_real_actor_walks_out_of_its_blocked_corridor() {
-    let colliders = vec![
+fn corridor() -> Vec<ColliderBuilder> {
+    vec![
         ColliderBuilder::cuboid(60., 0.5, 20.).translation(Vector::new(0., -0.5, 0.)),
         ColliderBuilder::cuboid(40., 1.5, 0.2).translation(Vector::new(0., 1.5, 1.35)),
         ColliderBuilder::cuboid(40., 1.5, 0.2).translation(Vector::new(0., 1.5, -0.85)),
         ColliderBuilder::cuboid(40., 0.25, 1.3).translation(Vector::new(0., 3.25, 0.25)),
-    ];
+    ]
+}
+
+#[test]
+fn a_closing_gate_changes_the_route_before_contact_and_the_bot_finishes_after_it_opens() {
+    use bri_content::mover::{MoverDef, MoverKey};
+    use bri_sim::map::MapMover;
+
+    let mut colliders = corridor();
+    let gate = colliders.len();
+    let raised = Vec3::new(0., 7.5, 0.25);
+    colliders.push(ColliderBuilder::cuboid(0.25, 1.5, 1.1).translation(raised));
+    let (mut s, owner, bot) = bot_session(
+        colliders,
+        Vec3::new(-16., 0.02, 0.),
+        Vec3::new(-30., 0.02, -10.),
+        vec![scoring_goal([12.25, 0.1, 0.25])],
+    );
+    s.set_map_movers(vec![MapMover {
+        node: 1,
+        def: MoverDef {
+            id: "gate".into(),
+            keys: vec![
+                MoverKey::default(),
+                MoverKey {
+                    translation: [0., -6., 0.],
+                    ..Default::default()
+                },
+            ],
+            glide: Default::default(),
+            encroach: Default::default(),
+            spin: None,
+            collide: true,
+            params: Default::default(),
+            sounds: None,
+            hidden: false,
+        },
+        placement: glam::Mat4::from_translation(raised),
+        colliders: gate..gate + 1,
+    }])
+    .unwrap();
+    // Only the human's idle input and the authored gate change. No route,
+    // memory, player transform or navigation cache is set by this test.
+    let mut sequence = 1000;
+    let mut step = |s: &mut Session| {
+        sequence += 1;
+        s.movement(owner, sequence, MoveInput::default()).unwrap();
+        s.step().unwrap();
+        player_feet(s, bot)
+    };
+    let thought = |s: &Session| s.bot_thoughts().into_iter().find(|b| b.bot == bot).unwrap();
+    assert!(
+        (0..120 * 5).any(|_| {
+            let feet = step(&mut s);
+            let b = thought(&s);
+            feet.x < -4. && b.objective == Some(2) && b.next.is_some_and(|p| p[0] > 0.)
+        }),
+        "the original route must lead through the open doorway"
+    );
+    assert!(s.mover_goto("gate", 1, 0.1).unwrap());
+    let mut reconsidered = false;
+    for _ in 0..360 {
+        let feet = step(&mut s);
+        assert!(feet.x < 0., "walked through the shut gate at {feet:?}");
+        if feet.x < -2. {
+            let b = thought(&s);
+            reconsidered |=
+                b.objective == Some(2) && (b.searching || b.route_end.is_some_and(|p| p[0] < 0.));
+        }
+    }
+    assert_eq!(s.mover_views()[0].key, Some(1));
+    assert!(
+        reconsidered,
+        "the changed corridor must trigger planning before a physical stall"
+    );
+    assert_eq!(s.vitals()[&bot].score, 0);
+    assert!(s.mover_goto("gate", 0, 0.1).unwrap());
+    let mut crossed = false;
+    for _ in 0..120 * 15 {
+        let feet = step(&mut s);
+        crossed |= feet.x > 0. && feet.x < 1. && (feet.z - 0.25).abs() < 1.;
+        if s.vitals()[&bot].score == 17 {
+            break;
+        }
+    }
+    assert!(
+        crossed,
+        "the bot must physically cross the reopened doorway"
+    );
+    assert_eq!(
+        s.vitals()[&bot].score,
+        17,
+        "the unchanged region awarded the objective"
+    );
+}
+
+#[test]
+fn an_objective_recovers_when_a_real_actor_walks_out_of_its_blocked_corridor() {
+    let colliders = corridor();
     let (mut s, owner, bot) = bot_session(
         colliders,
         Vec3::new(-12., 0.02, 0.),

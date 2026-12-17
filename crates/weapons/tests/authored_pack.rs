@@ -114,8 +114,14 @@ fn sounds_merge_with_their_package_and_bad_states_are_refused() {
     assert!(notes.is_empty(), "{notes:?}");
     merged.validate().unwrap();
     let shot = merged.sound("sample-commando-rifle:shot").unwrap();
+    // A merged package's stamped dir is relative to the content root, not
+    // to the base pack's parent.
     assert_eq!(
-        sound_root(Path::new("/content/weapons-pack-009"), shot),
+        sound_root(
+            Path::new("/content"),
+            Path::new("/content/base/weapons"),
+            shot
+        ),
         Path::new("/content/sample-commando-rifle/assets")
     );
     let mut bad = rifle_pack();

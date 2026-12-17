@@ -182,7 +182,9 @@ pub fn function_capability(name: &str) -> Result<Option<Capability>, UnknownFunc
         | "rigid_freeze" | "rigid_get" | "rigid_find" | "rigid_hold" => {
             Some(Capability::PhysicsLocal)
         }
-        "skeleton" | "skeleton_node" | "skeleton_part" | "pose" => Some(Capability::AvatarPose),
+        "skeleton" | "skeleton_node" | "skeleton_part" | "skeleton_hat" | "pose" => {
+            Some(Capability::AvatarPose)
+        }
         _ => return Err(UnknownFunction),
     })
 }

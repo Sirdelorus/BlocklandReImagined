@@ -59,9 +59,12 @@ fn main() -> Result<()> {
         file.take(MAX_FILE).read_to_end(&mut data)?;
         Ok(Some(data))
     };
-    std::fs::create_dir_all(output.join("provenance"))?;
-    let store = |data: &[u8], extension: &str| -> Result<String> {
-        let file = format!("{:x}.{extension}", Sha256::digest(data));
+    std::fs::create_dir_all(output)?;
+    // Files keep readable names: a shape takes its DTS stem, a texture its
+    // material name. Their checksums live in the index and the report.
+    let mut used = std::collections::BTreeSet::new();
+    let mut store = |file: String, data: &[u8]| -> Result<String> {
+        ensure!(used.insert(file.clone()), "{file} is claimed twice");
         std::fs::write(output.join(&file), data)?;
         Ok(file)
     };
@@ -86,21 +89,21 @@ fn main() -> Result<()> {
                 materials.insert(material);
             }
         }
-        let file = store(&bri_gltf::encode_model(&shape)?, "glb")?;
+        let stem = name
+            .strip_suffix(".dts")
+            .with_context(|| format!("{name} is not a DTS"))?;
+        let file = store(format!("{stem}.glb"), &bri_gltf::encode_model(&shape)?)?;
         shapes.insert(id.to_string(), file);
     }
     let mut textures = BTreeMap::new();
+    let mut texture_sha256 = BTreeMap::new();
     for material in materials {
         let data = read(&material)?
             .with_context(|| format!("Map_Tutorial.zip has no target texture {material}"))?;
-        let extension = if material.ends_with(".jpg") {
-            "jpg"
-        } else {
-            "png"
-        };
         image::load_from_memory(&data)
             .with_context(|| format!("Decoding target texture {material}"))?;
-        textures.insert(material, store(&data, extension)?);
+        texture_sha256.insert(material.clone(), format!("{:x}", Sha256::digest(&data)));
+        textures.insert(material.clone(), store(material, &data)?);
     }
 
     let index = PackIndex {
@@ -111,20 +114,17 @@ fn main() -> Result<()> {
         targets_end_ms,
         shapes,
         textures,
+        texture_sha256,
     };
     index.validate()?;
     std::fs::copy(part1_path, output.join(part1))?;
     std::fs::copy(part2_path, output.join(part2))?;
     let sha = format!("{:x}", Sha256::digest(&setup));
-    std::fs::write(
-        output.join("provenance").join(format!("{sha}.source.txt")),
-        &setup,
-    )?;
     std::fs::write(output.join(PACK_INDEX), serde_json::to_vec_pretty(&index)?)?;
     std::fs::write(
         output.join("report.json"),
         serde_json::to_vec_pretty(&serde_json::json!({
-            "schema_version": 2,
+            "schema_version": PACK_SCHEMA,
             "part1": part1,
             "part2": part2,
             "targets": index.targets.len(),
@@ -132,6 +132,7 @@ fn main() -> Result<()> {
             "target_setup_sha256": sha,
             "target_shapes": index.shapes,
             "target_textures": index.textures,
+            "target_texture_sha256": index.texture_sha256,
             "scope": "Tutorial brick layouts, target schedule and target models; lesson rules are native code in bri-sim"
         }))?,
     )?;

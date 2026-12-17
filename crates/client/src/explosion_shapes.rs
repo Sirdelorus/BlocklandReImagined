@@ -37,7 +37,10 @@ pub struct ExplosionShapes {
 }
 
 impl ExplosionShapes {
-    pub fn load(pack: &bri_weapons::Pack, root: &Path) -> Result<Self> {
+    /// `content_root` is the content directory the merged weapons packages'
+    /// stamped `dir`s are relative to; `root` is the base weapons pack's own
+    /// directory.
+    pub fn load(content_root: &Path, pack: &bri_weapons::Pack, root: &Path) -> Result<Self> {
         let root = root.canonicalize()?;
         let mut models = BTreeMap::new();
         // The model of the shape at `path`, as `resource` provides it.
@@ -47,7 +50,7 @@ impl ExplosionShapes {
                      file: &str|
          -> Result<Model> {
             let shape: Shape = bri_gltf::read_model(&crate::materials::read_resource(
-                &bri_weapons::resource_root(&root, resource),
+                &bri_weapons::resource_root(content_root, &root, resource),
                 file,
                 32 << 20,
             )?)?;
@@ -62,7 +65,7 @@ impl ExplosionShapes {
                     .find(|r| r.path.eq_ignore_ascii_case(&path))
                     .with_context(|| format!("Missing explosion texture {path}"))?;
                 let bytes = crate::items::checked_read(
-                    &bri_weapons::resource_root(&root, texture),
+                    &bri_weapons::resource_root(content_root, &root, texture),
                     texture.native_file.as_deref().context("Unstored texture")?,
                     &texture.sha256,
                     16 << 20,
@@ -137,7 +140,7 @@ impl ExplosionShapes {
                     .as_ref()
                     .map(|dir| {
                         bri_package::library::add_on_label(
-                            &bri_weapons::resource_root(&root, resource),
+                            &bri_weapons::resource_root(content_root, &root, resource),
                             dir,
                         )
                     })
@@ -366,7 +369,9 @@ mod tests {
             bindings: Vec::new(),
         };
         let root = tempfile::tempdir()?;
-        let shapes = ExplosionShapes::load(&pack, root.path())?;
+        // A single loaded pack carries no package stamps: its own directory
+        // serves as both roots.
+        let shapes = ExplosionShapes::load(root.path(), &pack, root.path())?;
         assert!(
             shapes.models.is_empty(),
             "the game's own sphere is not here"
@@ -402,7 +407,9 @@ mod tests {
         grenade.name = "hegrenadeExplosion".into();
         grenade.shape = "Add-Ons/Weapon_Rocket Launcher/explosionSphere1.dts".into();
         pack.explosions.insert("hegrenadeexplosion".into(), grenade);
-        let shapes = ExplosionShapes::load(&pack, scratch.path())?;
+        // A single loaded pack carries no package stamps: its own directory
+        // serves as both roots.
+        let shapes = ExplosionShapes::load(scratch.path(), &pack, scratch.path())?;
         let model = &shapes.models["hegrenadeexplosion"];
         assert!(!model.data.vertices.is_empty(), "it draws the sphere");
         assert_eq!(model.scales.len(), 4, "and plays the sphere's ambient");
@@ -441,7 +448,7 @@ mod tests {
     fn rocket_explosion_sphere_expands_and_fades(fx: &Blast) -> Result<()> {
         let root = &fx.root;
         let pack = bri_weapons::Pack::from_json(&std::fs::read(root.join("weapons.json"))?)?;
-        let mut shapes = ExplosionShapes::load(&pack, root)?;
+        let mut shapes = ExplosionShapes::load(root, &pack, root)?;
         shapes.cue(&Cue {
             id: 1,
             tick: 1,

@@ -14,7 +14,7 @@ use bri_sim::{
 use glam::Vec3;
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
-const BALL: &str = "steel-ball-kit:vehicle/steelball";
+const BALL: &str = "steel-ball:vehicle/steelball";
 
 fn showcase() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packages/showcase")
@@ -22,29 +22,29 @@ fn showcase() -> PathBuf {
 
 fn session() -> bri_sim::session::Session {
     let mut session = common::session();
-    let path = showcase().join("gravity-gun-tool/assets/weapons.json");
+    let path = showcase().join("gravity-gun/content/assets/weapons.json");
     session
         .set_weapon_pack(bri_weapons::Pack::from_json(&std::fs::read(path).unwrap()).unwrap())
         .unwrap();
     session
         .set_vehicle_pack(
-            bri_vehicles::Pack::load(showcase().join("steel-ball-kit/assets/vehicles.json"))
+            bri_vehicles::Pack::load(showcase().join("steel-ball/content/assets/vehicles.json"))
                 .unwrap(),
             Vec::new(),
         )
         .unwrap();
     let packages = [
-        ("gravity-gun", Side::Server),
-        ("gravity-gun-tool", Side::Shared),
-        ("steel-ball", Side::Server),
-        ("steel-ball-kit", Side::Shared),
+        ("gravity-gun", Side::Shared, "gravity-gun/content"),
+        ("gravity-gun-rules", Side::Server, "gravity-gun/server"),
+        ("steel-ball", Side::Shared, "steel-ball/content"),
+        ("steel-ball-rules", Side::Server, "steel-ball/server"),
     ]
     .into_iter()
-    .map(|(id, side)| PackageEntry {
+    .map(|(id, side, dir)| PackageEntry {
         id: id.into(),
         version: "1.0.0".into(),
         side,
-        dir: id.into(),
+        dir: dir.into(),
         role: None,
     })
     .collect();
@@ -76,7 +76,7 @@ fn beam(client: &Client, player: u64) -> Vec<f64> {
         .replica
         .package_state
         .packages
-        .get("gravity-gun")
+        .get("gravity-gun-rules")
         .and_then(|ns| ns.players.get(&player))
         .and_then(|m| m.get("beam"))
         .and_then(|v| v.as_array())
@@ -88,7 +88,7 @@ async fn gun(client: &mut Client, command: &str) -> Result<Reply> {
     let sequence = client
         .request_with_aim(
             Command::Package(PackageCommand {
-                package: "gravity-gun".into(),
+                package: "gravity-gun-rules".into(),
                 command: command.into(),
                 args: vec![],
             }),

@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
 # macOS counterpart of package_playtest.ps1: BlocklandReImagined.app with the
 # release client, the Add-On importer, the Add-On checker and runner for
-# modders and the same content the Windows zip
-# carries (the packs the package list selects, the default Add-Ons from
-# packages/default-addons.json, the bundled originals from the Add-On bundle
-# (tools/addon_bundle.py) with their CREDITS.md and, with --stress-lab,
-# packages/stresslab),
+# modders and the same content the Windows zip carries (the packs the
+# package list selects, every Add-On folder the content carries — on or off
+# as the content's own lists say — the CREDITS.md naming the Add-On authors
+# (tools/release_credits.py) and, with --stress-lab, packages/stresslab),
 # ad-hoc signed, in a folder with the docs and a checksummed MANIFEST.json,
 # zipped with ditto.
 #
@@ -13,7 +12,6 @@
 #   tools/package_mac.sh --version <v> --sha256 <bri-client sha256> [--stress-lab]
 #   tools/package_mac.sh --validate-only [--stress-lab]
 #   tools/package_mac.sh --verify dist/BlocklandReImagined-macos.zip
-#   [--addon-bundle DIR] [--without-originals]   (the latter only for packaging tests)
 #
 # Works with macOS's own bash 3.2. Needs python3, codesign and ditto.
 set -euo pipefail
@@ -24,7 +22,6 @@ importer=""
 destination="$repo/dist"
 version="" expected="" validate_only=0 verify="" stress_lab=0 skip_version_check=0
 identity="-"
-addon_bundle="$repo/dist/addon-bundle" without_originals=0
 bundle_id="io.github.maxhastings.blocklandreimagined"
 
 die() { echo "package_mac: $*" >&2; exit 1; }
@@ -36,15 +33,13 @@ while [[ $# -gt 0 ]]; do
         --importer) importer="$2"; shift 2 ;;
         --destination) destination="$2"; shift 2 ;;
         --stress-lab) stress_lab=1; shift ;;
-        --addon-bundle) addon_bundle="$2"; shift 2 ;;
-        --without-originals) without_originals=1; shift ;;
         # A Developer ID identity when there is one; "-" is ad-hoc.
         --sign-identity) identity="$2"; shift 2 ;;
         --validate-only) validate_only=1; shift ;;
         --verify) verify="$2"; shift 2 ;;
         # Packaging tests use a stand-in executable that cannot report a version.
         --skip-version-check) skip_version_check=1; shift ;;
-        -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
         *) die "unknown argument $1" ;;
     esac
 done
@@ -54,13 +49,13 @@ addon_check="$(dirname "$executable")/bri-addon-check"
 addon_run="$(dirname "$executable")/bri-addon-run"
 
 # The release folder in $1: every file listed in MANIFEST.json with its size
-# and hash, nothing else, the app's signature intact and every default Add-On
-# turned on.
+# and hash, nothing else, the app's signature intact and the credits naming
+# every Add-On the release carries.
 verify_release() {
     local root="$1"
     [[ -f "$root/MANIFEST.json" ]] || die "missing $root/MANIFEST.json"
     [[ -z "$(find "$root" -type l)" ]] || die "release contains symbolic links"
-    python3 - "$root" "$repo" "$without_originals" <<'PY'
+    python3 - "$root" "$repo" <<'PY'
 import hashlib, json, pathlib, plistlib, sys
 root, repo = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
 with (root / 'BlocklandReImagined.app/Contents/Info.plist').open('rb') as source:
@@ -69,8 +64,8 @@ description = info.get('NSMicrophoneUsageDescription')
 if not isinstance(description, str) or not description.strip():
     sys.exit('App is missing its microphone permission description')
 sys.path.insert(0, str(repo / 'tools'))
-import addon_bundle
 import content_packs
+import release_credits
 manifest = json.loads((root / 'MANIFEST.json').read_text())
 listed = [entry['path'] for entry in manifest['files']]
 if manifest.get('schema_version') != 1 or not listed or listed != sorted(set(listed)):
@@ -87,7 +82,7 @@ actual = [p for p in actual if p != 'MANIFEST.json']
 if actual != listed:
     sys.exit('Release contains unlisted or missing files')
 content = root / manifest['content_config']
-addon_bundle.verify_defaults(repo, content.parent, root / addon_bundle.CREDITS, sys.argv[3] == '1')
+release_credits.check_credits(content.parent, root / 'CREDITS.md', repo)
 content_packs.verify_menu_images(content.parent, repo)
 print(f"Verified {len(listed)} files for release version {manifest['version']}.")
 PY
@@ -111,25 +106,30 @@ fi
 
 # What goes in the app, as package_playtest.ps1 chooses it: the packs the
 # package list gives a role (content/packages.json when present, else the
-# base list), then every default Add-On and, with --stress-lab, the Stress
-# Lab ones, each at content/<prefix>/<id>. Printed as JSON.
+# base list), every Add-On folder the content carries at content/addons
+# (whole, listed or not, on or off as the content's lists say), and with
+# --stress-lab the Stress Lab ones, each at content/<prefix>/<id>. Printed
+# as JSON.
 plan_file="$(mktemp)"
-python3 - "$repo" "$stress_lab" "$addon_bundle" "$without_originals" > "$plan_file" <<'PY'
+python3 - "$repo" "$stress_lab" > "$plan_file" <<'PY'
 import json, pathlib, sys
 repo, stress_lab = pathlib.Path(sys.argv[1]), sys.argv[2] == '1'
 sys.path.insert(0, str(repo / 'tools'))
-import addon_bundle
 import content_packs
-fields = ['map_bundle', 'brick_catalog', 'geometry', 'effects', 'worlds', 'ui_pack',
+# The restructured content model's base roles (2026-12-14): the reference maps
+# are Add-On rows under addons/map_* rather than a map_bundle pack, item
+# presentation and weapon debris merged into the weapons pack, and vehicles
+# left the base list — maps, vehicles and items ship as Add-Ons now.
+fields = ['brick_catalog', 'geometry', 'effects', 'worlds', 'ui_pack',
           'brick_materials', 'avatar', 'effects_runtime', 'audio', 'weather', 'foliage',
-          'weapons', 'item_presentation', 'weapon_debris', 'vehicles', 'events', 'tutorial']
+          'weapons', 'events', 'tutorial']
 def fail(message):
     sys.exit(f'package_mac: {message}')
 source, listing, _ = content_packs.package_list(repo / 'content', repo)
 if listing.get('schema_version') != 1:
     fail(f'unsupported package list schema in {source}')
-# Only the base packs: the Add-Ons a checkout's game installed into its own
-# list come from packages/ below, as in every release.
+# Only the base packs travel entry by entry; the Add-Ons travel as whole
+# folders below, listed in the content's packages.json or not.
 packs = [p for p in listing['packages'] if p.get('role')]
 for pack in packs:
     name = pack['dir']
@@ -157,16 +157,27 @@ def mod(directory, prefix):
     return {'id': manifest['id'], 'version': manifest['version'], 'side': side(manifest),
             'path': str(directory), 'dir': f"{prefix}/{manifest['id']}"}
 
-# Our own from packages/, the bundled originals from the Add-On bundle.
-defaults, credits = addon_bundle.default_sources(repo, pathlib.Path(sys.argv[3]).resolve(), sys.argv[4] == '1')
-mods = [dict(mod(pathlib.Path(a['path']), 'addons'), enabled=a['enabled']) for a in defaults]
+# Every Add-On folder the content carries travels whole; the Stress Lab ones
+# join them with --stress-lab, from the repository's packages/stresslab.
+addons_root = repo / 'content' / 'addons'
+addons = ([{'dir': f'addons/{d.name}', 'path': str(d)} for d in sorted(addons_root.iterdir()) if d.is_dir()]
+          if addons_root.is_dir() else [])
+mods = []
 if stress_lab:
     found = sorted(d for d in (repo / 'packages/stresslab').iterdir() if (d / 'package.json').is_file())
     if not found:
         fail('no Add-Ons found in packages/stresslab')
-    mods += [mod(d, 'stresslab') for d in found]
+    mods = [mod(d, 'stresslab') for d in found]
+
+# The content's own list travels as it is — its Add-On entries name the
+# folders above — with the Stress Lab ones appended when asked for.
+packages = [dict(p) for p in listing['packages']]
+for m in mods:
+    if any(p.get('id') == m['id'] or p.get('dir') == m['dir'] for p in packages):
+        fail(f'the package list already carries {m["id"]}; it cannot ship twice')
+    packages.append({k: m[k] for k in ('id', 'version', 'side', 'dir')})
 print(json.dumps({'source': str(source), 'schema_version': listing['schema_version'],
-                  'packs': packs, 'mods': mods, 'credits': str(credits) if credits else ''}))
+                  'packs': packs, 'addons': addons, 'mods': mods, 'packages': packages}))
 PY
 plan="$(cat "$plan_file")"
 rm -f "$plan_file"
@@ -184,7 +195,7 @@ while IFS= read -r name; do
 done < <(field 'print("\n".join(p["dir"] for p in plan["packs"]))')
 while IFS= read -r path; do
     [[ -z "$(find "$path" -type l)" ]] || die "$path contains symbolic links"
-done < <(field 'print("\n".join(m["path"] for m in plan["mods"]))')
+done < <(field 'print("\n".join(a["path"] for a in plan["addons"] + plan["mods"]))')
 
 docs=(docs/PLAYTEST.md docs/KNOWN-ISSUES.md docs/TESTER-GUIDE.md docs/FEATURES.md docs/PLAYTEST-MAC.md)
 [[ "$stress_lab" -eq 1 ]] && docs+=(docs/stress-lab/PLAYTEST-STRESS-LAB.md)
@@ -196,10 +207,9 @@ done
 [[ -f "$addon_check" && ! -L "$addon_check" && -s "$addon_check" ]] || die "Add-On checker missing; build it first (cargo build --release --locked -p bri-package-runtime --bin bri-addon-check): $addon_check"
 [[ -f "$addon_run" && ! -L "$addon_run" && -s "$addon_run" ]] || die "Add-On runner missing; build it first (cargo build --release --locked -p bri-sim --bin bri-addon-run): $addon_run"
 sha="$(shasum -a 256 "$executable" | cut -d' ' -f1)"
-mods="$(field 'print(", ".join(m["id"] for m in plan["mods"]))')"
 if [[ "$validate_only" -eq 1 ]]; then
-    echo "packages: $(field 'print(len(plan["packs"]))'), content files: $total_files, content bytes: $total_bytes"
-    echo "Add-Ons: $mods"
+    echo "packages: $(field 'print(len(plan["packs"]))'), addon folders: $(field 'print(len(plan["addons"]))'), content files: $total_files, content bytes: $total_bytes"
+    echo "Stress Lab Add-Ons: $(field 'print(", ".join(m["id"] for m in plan["mods"]))' || true)"
     echo "client sha256: $sha"
     exit 0
 fi
@@ -253,27 +263,34 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 while IFS= read -r name; do
-    mkdir -p "$content/$(dirname "$name")"
-    cp -R "$repo/content/$name" "$content/$name"
+    # Copy each pack's contents into its own directory: the restructured tree
+    # nests one pack inside another (the effects pack ships inside the
+    # effects-runtime pack), and cp -R into an existing directory would put
+    # the second pack's files one level too deep instead of merging them.
+    mkdir -p "$content/$name"
+    cp -R "$repo/content/$name/." "$content/$name/"
 done < <(field 'print("\n".join(p["dir"] for p in plan["packs"]))')
 while IFS=$'\t' read -r path dir; do
     mkdir -p "$content/$(dirname "$dir")"
     cp -R "$path" "$content/$dir"
-done < <(field 'print("\n".join(m["path"] + "\t" + m["dir"] for m in plan["mods"]))')
+done < <(field 'print("\n".join(a["path"] + "\t" + a["dir"] for a in plan["addons"] + plan["mods"]))')
 python3 - "$plan" "$content/packages.json" <<'PY'
 import json, sys
 plan = json.loads(sys.argv[1])
-packages = plan['packs'] + [{k: m[k] for k in ('id', 'version', 'side', 'dir')} for m in plan['mods']
-                            if m.get('enabled', True)]
 with open(sys.argv[2], 'w') as out:
-    out.write(json.dumps({'schema_version': plan['schema_version'], 'packages': packages}, indent=2) + '\n')
+    out.write(json.dumps({'schema_version': plan['schema_version'], 'packages': plan['packages']}, indent=2) + '\n')
 PY
+disabled="$repo/content/packages-disabled.json"
+if [[ -f "$disabled" ]]; then
+    cp "$disabled" "$content/packages-disabled.json"
+fi
 for doc in "${docs[@]}"; do
     cp "$repo/$doc" "$release/"
 done
 python3 "$repo/tools/package_guides.py" "$release" "$version"
-credits="$(field 'print(plan["credits"])')"
-[[ -z "$credits" ]] || cp "$credits" "$release/CREDITS.md"
+# The credits name every Add-On the content carries; with no Add-Ons the
+# release carries no CREDITS.md at all.
+python3 "$repo/tools/release_credits.py" --content "$repo/content" --out "$release/CREDITS.md"
 # Finder metadata would change the sealed bundle after signing.
 find "$release" -name .DS_Store -delete
 codesign --force --deep --sign "$identity" "$app"
@@ -295,6 +312,6 @@ PY
 (cd "$destination" && ditto -c -k --keepParent "$(basename "$release")" "$(basename "$zip")")
 trap - ERR
 verify_release "$release"
-echo "Created $release ($total_files content files, $total_bytes bytes; Add-Ons: $mods)."
+echo "Created $release ($total_files content files, $total_bytes bytes; addon folders: $(field 'print(len(plan["addons"]))'))."
 echo "Created $zip ($(stat -f %z "$zip") bytes)."
 echo "Verify with: tools/package_mac.sh --verify \"$zip\""

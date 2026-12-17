@@ -1,0 +1,101 @@
+{
+  "bots": [
+    {
+      "alerts_allies": true,
+      "body": "bot_blockhead:archetype/blockheadholebot",
+      "chase_radius": 48.0,
+      "cooperative_stack": false,
+      "id": "bot_blockhead:bot/blockheadholebot",
+      "look": {
+        "colors": {
+          "accent": [
+            0.99,
+            0.96,
+            0.0,
+            0.7
+          ],
+          "hat": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ],
+          "head": [
+            1.0,
+            0.878,
+            0.611,
+            1.0
+          ],
+          "hip": [
+            0.2,
+            0.0,
+            0.8,
+            1.0
+          ],
+          "larm": [
+            0.9,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "lhand": [
+            1.0,
+            0.878,
+            0.611,
+            1.0
+          ],
+          "lleg": [
+            0.2,
+            0.0,
+            0.8,
+            1.0
+          ],
+          "pack": [
+            0.2,
+            0.0,
+            0.8,
+            1.0
+          ],
+          "rarm": [
+            0.9,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "rhand": [
+            1.0,
+            0.878,
+            0.611,
+            1.0
+          ],
+          "rleg": [
+            0.2,
+            0.0,
+            0.8,
+            1.0
+          ],
+          "secondpack": [
+            0.0,
+            0.435,
+            0.831,
+            1.0
+          ],
+          "torso": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "decal": "AAA-None",
+        "face": "smiley"
+      },
+      "name": "Blockhead",
+      "return_home": true,
+      "side": "enemy",
+      "sight": 29.5,
+      "wander_radius": 24.0
+    }
+  ],
+  "schema_version": 1
+}

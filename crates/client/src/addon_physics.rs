@@ -11,6 +11,7 @@
 //! Requests arrive from the Add-On's last frame and are applied before the
 //! next step; what the step leaves is what the Add-On reads next frame.
 use crate::building::Building;
+use crate::foley;
 use crate::local_physics::{
     MAX_STEPS, PUSHER_REACH, Pusher, Pushers, STEP, Shot, Shots, Surroundings,
 };
@@ -20,13 +21,32 @@ use bri_console::Clamp;
 use glam::{Quat, Vec3};
 use rapier3d::prelude::*;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// Momentum a projectile gives each body it passes, per unit of speed (as
 /// for debris).
 const PROJECTILE_MASS: f32 = 0.2;
 /// Fastest a shot or a push leaves a body.
 const MAX_SPEED: f32 = 40.0;
+/// The hardest push a body takes whole: a push at least this fast (a
+/// blast's, a throw's) makes every joint on the body it lands on give way,
+/// and what they held flies free. A death's gentle shove stays under it.
+const GIB_PUSH_SPEED: f32 = 15.0;
+/// The hardest motion a jointed body may have when something strikes it:
+/// a body moving at least this fast when a contact finds it — a very hard
+/// slam — comes apart where it was struck. At this world's gravity that
+/// takes a fall of better than twenty units, so an ordinary tumble, or a
+/// fall off any roof, stays joined and is only heard.
+const GIB_CONTACT_SPEED: f32 = 30.0;
+/// How fast a jointed body must spin (radians per second) for the air it
+/// cuts to be heard: the woosh foley, per body at the policy's cooldown,
+/// for as long as it keeps turning that fast. A gib's own tumble runs up
+/// to about four and a half, so a hard pop wooshes on its swiftest limbs,
+/// and a body bouncing or sliding at speed is heard spinning too.
+const WOOSH_SPIN: f32 = 4.0;
+/// How many contacts one frame's steps collect off jointed bodies, across
+/// all its fixed steps (the foley's own cap for debris).
+const MAX_CONTACTS: usize = 64;
 
 struct Body {
     handle: RigidBodyHandle,
@@ -44,6 +64,10 @@ struct Body {
     /// The fastest it may move and spin after each step (units/s,
     /// radians/s): a ragdoll's own limits.
     limits: Option<(f32, f32)>,
+    /// Part of a ragdoll: its contacts are heard, and while its joints
+    /// hold, very hard ones take it apart. It stays set after the joints
+    /// give way: what came free is still heard where it lands.
+    ragdoll: bool,
 }
 
 /// One shape of a [`BoneSpec`], placed in the bone's frame.
@@ -170,6 +194,60 @@ struct SoftJoint {
     cone: SoftCone,
 }
 
+/// One frame's contacts on the ragdoll bodies: what comes apart and what
+/// the foley hears, decided after the step. Capped across all the frame's
+/// fixed steps, as the debris foley's are.
+struct RagdollContacts {
+    min_speed: f32,
+    /// Each ragdoll body's speed as its step began — the honest measure of
+    /// how hard a contact found it. The force event's own speed carries
+    /// the solver's penetration correction too, far more than the fall,
+    /// so only the speed before the step decides what comes apart.
+    pre: Mutex<HashMap<RigidBodyHandle, f32>>,
+    hits: Mutex<Vec<(RigidBodyHandle, Vec3, f32, bool)>>,
+}
+impl RagdollContacts {
+    fn take(self) -> Vec<(RigidBodyHandle, Vec3, f32, bool)> {
+        self.hits.into_inner().unwrap_or_default()
+    }
+}
+impl EventHandler for RagdollContacts {
+    fn handle_collision_event(
+        &self,
+        _: &RigidBodySet,
+        _: &ColliderSet,
+        _: CollisionEvent,
+        _: Option<&ContactPair>,
+    ) {
+    }
+    fn handle_soft_body_tear_event(&self, _: &SoftBodySet, _: &SoftBodyTearEvent) {}
+    fn handle_contact_force_event(
+        &self,
+        dt: Real,
+        bodies: &RigidBodySet,
+        colliders: &ColliderSet,
+        pair: &ContactPair,
+        force: Real,
+    ) {
+        let Ok(mut hits) = self.hits.lock() else {
+            return;
+        };
+        if hits.len() >= MAX_CONTACTS {
+            return;
+        }
+        let Some((h, point, speed)) =
+            foley::contact_hit(dt, force, self.min_speed, bodies, colliders, pair)
+        else {
+            return;
+        };
+        let hard = self
+            .pre
+            .lock()
+            .is_ok_and(|pre| pre.get(&h).is_some_and(|v| *v >= GIB_CONTACT_SPEED));
+        hits.push((h, point, speed, hard));
+    }
+}
+
 pub struct AddOnPhysics {
     world: PhysicsWorld,
     soft: Vec<SoftJoint>,
@@ -179,6 +257,14 @@ pub struct AddOnPhysics {
     shots: Shots,
     accumulator: f32,
     snapshot: Arc<BTreeMap<u32, BodyState>>,
+    /// What the jointed bodies' contacts sound like (the pack's
+    /// brick-destruction audio, as for debris) — and what comes apart.
+    foley: foley::Foley,
+    /// The host's gibbing toggle (the Ragdoll Add-On's server setting,
+    /// replicated per frame): off, hard hits and blasts still shove
+    /// jointed bodies around, but their joints never give way — no
+    /// Add-On ragdoll comes apart.
+    gibbing: bool,
 }
 
 impl Default for AddOnPhysics {
@@ -199,6 +285,10 @@ impl Default for AddOnPhysics {
             shots: Shots::default(),
             accumulator: 0.0,
             snapshot: Arc::default(),
+            foley: foley::Foley::default(),
+            // On until the host says otherwise: the toggle rides every
+            // frame's world view, and this stands in for the first frame.
+            gibbing: true,
         }
     }
 }
@@ -213,6 +303,36 @@ impl AddOnPhysics {
     /// The Add-On's bodies as last simulated, for its next frame.
     pub fn snapshot(&self) -> Arc<BTreeMap<u32, BodyState>> {
         self.snapshot.clone()
+    }
+    /// The foley policy the jointed bodies speak with (the pack's
+    /// brick-destruction audio, as for debris): their contacts are heard,
+    /// and the hardest of them come apart. Without one they still come
+    /// apart — silently.
+    pub fn set_audio_policy(&mut self, policy: Option<&bri_weapons::brick_audio::Policy>) {
+        self.foley.set_policy(policy);
+        let jointed: Vec<u32> = self
+            .bodies
+            .iter()
+            .filter(|(_, b)| b.ragdoll)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in jointed {
+            self.arm_contacts(id);
+        }
+    }
+    /// Where its foley is heard from: the listener's ears.
+    pub fn set_audio_listener(&mut self, position: Vec3) {
+        self.foley.ear = position;
+    }
+    /// The host's gibbing toggle, as the frame's world says: off, hard
+    /// hits and blasts still shove jointed bodies, but nothing comes
+    /// apart. Set every frame — the host changes it while playing.
+    pub fn set_gibbing(&mut self, gibbing: bool) {
+        self.gibbing = gibbing;
+    }
+    /// What its foley heard this frame, to play.
+    pub fn take_audio(&mut self) -> Vec<foley::Playback> {
+        self.foley.take()
     }
 
     /// Whether `body` is here and its Add-On shares it.
@@ -230,14 +350,22 @@ impl AddOnPhysics {
                 PhysicsCommand::Joint { a, b, spec } => self.join(a, b, &spec),
                 PhysicsCommand::Remove { body } => self.remove(body),
                 PhysicsCommand::Push { body, velocity } => {
-                    if let Some(b) = self.bodies.get_mut(&body) {
-                        let rb = &self.world.bodies[b.handle];
+                    if let Some(handle) = self.bodies.get(&body).map(|b| b.handle) {
+                        let mass = self.world.bodies[handle].mass();
                         let change = Vec3::from(velocity)
                             .clamp_length_max(bri_client_sandbox::bodies::MAX_SPEED);
-                        b.kicks.push(Kick {
-                            impulse: change * rb.mass(),
-                            point: None,
-                        });
+                        if let Some(b) = self.bodies.get_mut(&body) {
+                            b.kicks.push(Kick {
+                                impulse: change * mass,
+                                point: None,
+                            });
+                        }
+                        // A blast's push: the body's joints give way under
+                        // it and what they held flies free.
+                        if change.length() >= GIB_PUSH_SPEED {
+                            let speed = (self.world.bodies[handle].linvel() + change).length();
+                            self.give_way(body, speed);
+                        }
                     }
                 }
                 PhysicsCommand::PushAt {
@@ -245,14 +373,20 @@ impl AddOnPhysics {
                     velocity,
                     point,
                 } => {
-                    if let Some(b) = self.bodies.get_mut(&body) {
-                        let rb = &self.world.bodies[b.handle];
+                    if let Some(handle) = self.bodies.get(&body).map(|b| b.handle) {
+                        let mass = self.world.bodies[handle].mass();
                         let change = Vec3::from(velocity)
                             .clamp_length_max(bri_client_sandbox::bodies::MAX_SPEED);
-                        b.kicks.push(Kick {
-                            impulse: change * rb.mass(),
-                            point: Some(Vec3::from(point)),
-                        });
+                        if let Some(b) = self.bodies.get_mut(&body) {
+                            b.kicks.push(Kick {
+                                impulse: change * mass,
+                                point: Some(Vec3::from(point)),
+                            });
+                        }
+                        if change.length() >= GIB_PUSH_SPEED {
+                            let speed = (self.world.bodies[handle].linvel() + change).length();
+                            self.give_way(body, speed);
+                        }
                     }
                 }
                 PhysicsCommand::Freeze { body } => self.freeze(body),
@@ -332,6 +466,81 @@ impl AddOnPhysics {
         if let Some(b) = self.bodies.remove(&id) {
             self.world.remove_body_with_colliders(b.handle, true);
         }
+    }
+    /// A very hard hit on a ragdoll: every joint on it gives way and what
+    /// they held flies free. The foley hears the snap where it came apart,
+    /// at `speed` — what the hit gave the body. A body without joints
+    /// left (already given way) passes; it is still heard where it lands.
+    /// The host's gibbing toggle off: the joint holds however hard the
+    /// hit, and no snap is heard — every way-in (a blast's push, a hard
+    /// contact) passes through here.
+    fn give_way(&mut self, id: u32, speed: f32) {
+        if !self.gibbing {
+            return;
+        }
+        let Some(handle) = self.bodies.get(&id).filter(|b| b.ragdoll).map(|b| b.handle) else {
+            return;
+        };
+        let removed: Vec<_> = self
+            .world
+            .impulse_joints
+            .attached_joints(handle)
+            .map(|(_, _, joint, _)| joint)
+            .collect();
+        if removed.is_empty() {
+            return;
+        }
+        for joint in removed {
+            // One at a time: each `remove` invalidates the solver's cached
+            // joint assembly, and the bulk removal does not.
+            self.world.impulse_joints.remove(joint, true);
+        }
+        let rb = &self.world.bodies[handle];
+        self.foley.report(foley::Hit {
+            source: foley::Source::Body(foley::body_key(handle)),
+            kind: foley::Kind::Snap,
+            point: rb.translation(),
+            speed,
+        });
+    }
+    /// Let a jointed body's colliders report their contacts: the foley
+    /// hears everything over the softer of its two thresholds, and a
+    /// contact over [`GIB_CONTACT_SPEED`] comes apart.
+    fn arm_contacts(&mut self, id: u32) {
+        let Some(handle) = self.bodies.get(&id).map(|b| b.handle) else {
+            return;
+        };
+        let mass = self.world.bodies[handle].mass();
+        let min = self
+            .foley
+            .policy
+            .as_ref()
+            .map_or(GIB_CONTACT_SPEED, |p| p.min_speed.min(GIB_CONTACT_SPEED));
+        let colliders = self.world.bodies[handle].colliders().to_vec();
+        for h in colliders {
+            let c = &mut self.world.colliders[h];
+            let mut events = c.active_events();
+            events.set(ActiveEvents::CONTACT_FORCE_EVENTS, true);
+            c.set_active_events(events);
+            c.set_contact_force_event_threshold(mass * min / STEP);
+        }
+    }
+    /// This frame's contact collector, when a jointed body has something
+    /// to hear or feel.
+    fn ragdoll_contacts(&self) -> Option<RagdollContacts> {
+        if !self.bodies.values().any(|b| b.ragdoll) {
+            return None;
+        }
+        let min_speed = self
+            .foley
+            .policy
+            .as_ref()
+            .map_or(GIB_CONTACT_SPEED, |p| p.min_speed.min(GIB_CONTACT_SPEED));
+        Some(RagdollContacts {
+            min_speed,
+            pre: Mutex::new(HashMap::new()),
+            hits: Mutex::new(Vec::new()),
+        })
     }
     /// `handle` and every body jointed to it, directly or through others
     /// (a whole ragdoll from one limb).
@@ -506,6 +715,7 @@ impl AddOnPhysics {
                 kicks: Vec::new(),
                 holds: Vec::new(),
                 limits: None,
+                ragdoll: false,
             },
         );
     }
@@ -560,8 +770,10 @@ impl AddOnPhysics {
                 kicks: Vec::new(),
                 holds: Vec::new(),
                 limits: Some((bone.max_speed, bone.max_spin)),
+                ragdoll: false,
             },
         );
+        self.foley.born(handle, 0.12);
     }
 
     /// A ball joint pinned at the spec's world anchor, its twist axis along
@@ -643,6 +855,14 @@ impl AddOnPhysics {
                 cone,
             });
         }
+        // Ragdoll now: its bones feel the world's hard contacts (and the
+        // foley hears them), and very hard ones come apart.
+        for id in [a, b] {
+            if let Some(b) = self.bodies.get_mut(&id) {
+                b.ragdoll = true;
+            }
+            self.arm_contacts(id);
+        }
     }
 
     /// Advance by `dt` seconds with this frame's pushers and shots.
@@ -666,6 +886,7 @@ impl AddOnPhysics {
             }
             return Ok(());
         }
+        self.foley.begin(dt);
         let centers: Vec<(Vec3, f32)> = self
             .bodies
             .values()
@@ -740,12 +961,25 @@ impl AddOnPhysics {
                 .collect();
             self.surroundings
                 .load(&mut self.world, building, &boxes, |_| false)?;
+            let contacts = self.ragdoll_contacts();
             for step in 1..=steps {
                 self.pushers
                     .drive(&mut self.world, step as f32 / steps as f32);
                 let touched = self.forces(STEP);
                 self.drive_soft_joints();
-                self.world.step_with_events(&Groups, &());
+                match &contacts {
+                    Some(c) => {
+                        if let Ok(mut pre) = c.pre.lock() {
+                            pre.clear();
+                            for b in self.bodies.values().filter(|b| b.ragdoll) {
+                                let speed = self.world.bodies[b.handle].linvel().length();
+                                pre.insert(b.handle, speed);
+                            }
+                        }
+                        self.world.step_with_events(&Groups, c)
+                    }
+                    None => self.world.step_with_events(&Groups, &()),
+                }
                 for body in self.bodies.values() {
                     let Some((speed, spin)) = body.limits else {
                         continue;
@@ -766,6 +1000,50 @@ impl AddOnPhysics {
                 }
             }
             self.pushers.settle();
+            // What the ragdoll bodies' hard contacts were: the hardest
+            // come apart, the rest the foley hears.
+            if let Some(c) = contacts {
+                for (handle, point, speed, hard) in c.take() {
+                    let Some(id) = self
+                        .bodies
+                        .iter()
+                        .find(|(_, b)| b.handle == handle)
+                        .map(|(id, _)| *id)
+                    else {
+                        continue;
+                    };
+                    if hard {
+                        self.give_way(id, speed);
+                    }
+                    self.foley.report(foley::Hit {
+                        source: foley::Source::Body(foley::body_key(handle)),
+                        kind: foley::Kind::Impact,
+                        point,
+                        speed,
+                    });
+                }
+            }
+            // A jointed body spinning fast enough to cut the air: the
+            // foley hears the woosh of it, however it came by the spin.
+            if self
+                .foley
+                .policy
+                .as_ref()
+                .is_some_and(|p| p.woosh.is_some())
+            {
+                for b in self.bodies.values().filter(|b| b.ragdoll) {
+                    let rb = &self.world.bodies[b.handle];
+                    let spin = vec3(rb.angvel()).length();
+                    if spin > WOOSH_SPIN {
+                        self.foley.report(foley::Hit {
+                            source: foley::Source::Body(foley::body_key(b.handle)),
+                            kind: foley::Kind::Woosh,
+                            point: vec3(rb.translation()),
+                            speed: spin,
+                        });
+                    }
+                }
+            }
         }
         // Holds last one frame: an Add-On holding sends them every frame.
         for body in self.bodies.values_mut() {
@@ -1456,14 +1734,14 @@ mod tests {
         ));
     }
 
-    /// The Ragdoll showcase Add-On (`packages/showcase/ragdoll`) driving
+    /// The Ragdoll showcase Add-On (`packages/showcase/ragdoll/content`) driving
     /// this world as the game does: a player dies at a run, the body flops
     /// to the ground and settles in one piece.
     #[test]
     fn the_ragdoll_add_on_falls_in_one_piece_and_settles() {
         use bri_client_sandbox::{AddOnCode, Budgets, FrameInput, Sandbox, TrustLevel, World};
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../packages/showcase/ragdoll");
+            .join("../../packages/showcase/ragdoll/content");
         let code = AddOnCode::load(&dir).unwrap().unwrap();
         let mut addon = Sandbox::new()
             .unwrap()
@@ -1485,7 +1763,12 @@ mod tests {
         let building = floor();
         let mut physics = AddOnPhysics::default();
         let mut posed = 0;
-        for _ in 0..240 {
+        // Eight seconds, not four: a jointed ragdoll trades energy through
+        // its joints for a few seconds after it first looks settled, and
+        // this Add-On's code hash seeds its randomness — so every edit of
+        // its WAT reshuffles which limb wobbles longest. The window has
+        // room for the wobble to die, whatever the seed deals.
+        for _ in 0..480 {
             let out = addon
                 .frame(FrameInput {
                     dt: 1.0 / 60.0,
@@ -1527,7 +1810,7 @@ mod tests {
         // frame lands the blast on a different step phase.
         use bri_client_sandbox::{AddOnCode, Budgets, FrameInput, Sandbox, TrustLevel, World};
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../packages/showcase/ragdoll");
+            .join("../../packages/showcase/ragdoll/content");
         let code = AddOnCode::load(&dir).unwrap().unwrap();
         let building = floor();
         let dt = 0.0061;
@@ -1608,6 +1891,237 @@ mod tests {
         );
     }
 
+    /// A lethal explosion as the game plays it: the player walks along at a
+    /// stroll, then one frame the blast kills them and the corpse is already
+    /// moving at blast speed. The ragdoll is born moving — there is no later
+    /// frame for a spike to be noticed on — so the build frame itself has to
+    /// push every limb, and the pushes' strength has to leave every joint
+    /// give way: nine bones, none of them still held.
+    #[test]
+    fn a_lethal_blast_gibs_the_ragdoll_it_builds_at_blast_speed() {
+        use bri_client_sandbox::{AddOnCode, Budgets, FrameInput, Sandbox, TrustLevel, World};
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../packages/showcase/ragdoll/content");
+        let code = AddOnCode::load(&dir).unwrap().unwrap();
+        let mut addon = Sandbox::new()
+            .unwrap()
+            .start_in(&code, Budgets::untimed(), TrustLevel::Sandboxed, 0)
+            .unwrap();
+        let feet = [0.0, 0.0, 0.0];
+        let world = |alive: bool, velocity: [f32; 3]| {
+            Arc::new(World {
+                local: 1,
+                players: vec![bri_client_sandbox::world::Player {
+                    id: 7,
+                    alive,
+                    feet,
+                    velocity,
+                    gibbing: true,
+                    ..Default::default()
+                }],
+                skeletons: [(7, blockhead::blockhead(feet))].into(),
+                ..Default::default()
+            })
+        };
+        let building = floor();
+        let mut physics = AddOnPhysics::default();
+        let mut frame = |physics: &mut AddOnPhysics, world: Arc<World>| {
+            let out = addon
+                .frame(FrameInput {
+                    dt: 1.0 / 60.0,
+                    world,
+                    bodies: physics.snapshot(),
+                    ..Default::default()
+                })
+                .unwrap();
+            let pushes = out
+                .physics
+                .iter()
+                .filter(|c| matches!(c, PhysicsCommand::Push { .. }))
+                .count();
+            physics.apply(&out.physics);
+            physics.advance(1.0 / 60.0, &building, &[], &[]).unwrap();
+            pushes
+        };
+        // A stroll along: the speed the script's memory keeps for them.
+        for _ in 0..30 {
+            frame(&mut physics, world(true, [2.0, 0.0, 0.0]));
+        }
+        assert_eq!(physics.len(), 0, "a living player has no ragdoll yet");
+        // The blast: one frame the player is dead at blast speed.
+        let pushes = frame(&mut physics, world(false, [0.0, 25.0, 15.0]));
+        assert_eq!(pushes, 9, "the build frame pushed every limb");
+        assert_eq!(
+            physics.world.impulse_joints.len(),
+            0,
+            "the blast's push left joints holding"
+        );
+        assert_eq!(physics.snapshot().len(), 9, "gibbing kept every bone");
+    }
+
+    /// A killing blow of at least twice their max health (`Vitals::gib`,
+    /// record flag 8) takes the body apart where it lies: no blast to
+    /// measure, the ragdoll is born with the corpse's nil motion, and
+    /// every limb is pushed up and away hard enough that its joint gives
+    /// way as it is born.
+    #[test]
+    fn a_killing_blow_of_twice_the_max_health_takes_the_ragdoll_apart_where_it_lies() {
+        use bri_client_sandbox::{AddOnCode, Budgets, FrameInput, Sandbox, TrustLevel, World};
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../packages/showcase/ragdoll/content");
+        let code = AddOnCode::load(&dir).unwrap().unwrap();
+        let mut addon = Sandbox::new()
+            .unwrap()
+            .start_in(&code, Budgets::untimed(), TrustLevel::Sandboxed, 0)
+            .unwrap();
+        let feet = [0.0, 0.0, 0.0];
+        let world = Arc::new(World {
+            local: 1,
+            players: vec![bri_client_sandbox::world::Player {
+                id: 7,
+                alive: false,
+                feet,
+                gib: true,
+                gibbing: true,
+                ..Default::default()
+            }],
+            skeletons: [(7, blockhead::blockhead(feet))].into(),
+            ..Default::default()
+        });
+        let building = floor();
+        let mut physics = AddOnPhysics::default();
+        let out = addon
+            .frame(FrameInput {
+                dt: 1.0 / 60.0,
+                world,
+                bodies: physics.snapshot(),
+                ..Default::default()
+            })
+            .unwrap();
+        let pushes = out
+            .physics
+            .iter()
+            .filter(|c| matches!(c, PhysicsCommand::Push { .. }))
+            .count();
+        physics.apply(&out.physics);
+        physics.advance(1.0 / 60.0, &building, &[], &[]).unwrap();
+        assert_eq!(pushes, 9, "the killing blow pushed every limb free");
+        assert_eq!(
+            physics.world.impulse_joints.len(),
+            0,
+            "the blow left joints holding"
+        );
+        assert_eq!(physics.snapshot().len(), 9, "gibbing kept every bone");
+        // Up and away: every limb flies.
+        let slowest = physics
+            .snapshot()
+            .values()
+            .map(|b| b.velocity[1])
+            .fold(f32::INFINITY, f32::min);
+        assert!(slowest > 10.0, "the blow threw every limb up: {slowest}");
+    }
+
+    /// A hatted player killed by a blow of twice their max health, as the
+    /// game plays it: the ragdoll is born apart and the hat flies with
+    /// the limbs — a body of its own that soars with them, lands on the
+    /// floor and keeps being posed while everything settles.
+    #[test]
+    fn a_gibbed_player_loses_their_hat_to_the_air_with_it() {
+        use bri_client_sandbox::{AddOnCode, Budgets, FrameInput, Sandbox, TrustLevel, World};
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../packages/showcase/ragdoll/content");
+        let code = AddOnCode::load(&dir).unwrap().unwrap();
+        let mut addon = Sandbox::new()
+            .unwrap()
+            .start_in(&code, Budgets::untimed(), TrustLevel::Sandboxed, 0)
+            .unwrap();
+        let feet = [0.0, 0.0, 0.0];
+        let world = Arc::new(World {
+            local: 1,
+            players: vec![bri_client_sandbox::world::Player {
+                id: 7,
+                alive: false,
+                feet,
+                gib: true,
+                gibbing: true,
+                ..Default::default()
+            }],
+            skeletons: [(7, blockhead::blockhead_hatted(feet))].into(),
+            ..Default::default()
+        });
+        let building = floor();
+        let mut physics = AddOnPhysics::default();
+        let mut posed = 0;
+        // The hat: the one body born above the standing head (at y 3.2).
+        let mut hat = None;
+        let mut hat_highest = f32::MIN;
+        // Until every body lies calm on the ground for half a second — the
+        // Add-On's code hash seeds its randomness, so the wobble a jointed
+        // ragdoll trades energy through lasts a different number of frames
+        // with every edit of its WAT, and the pop's apex must not pass
+        // for a landing.
+        let mut settled = None;
+        let mut calm = 0;
+        for frame in 0..600 {
+            let out = addon
+                .frame(FrameInput {
+                    dt: 1.0 / 60.0,
+                    world: world.clone(),
+                    bodies: physics.snapshot(),
+                    ..Default::default()
+                })
+                .unwrap();
+            posed = out.poses.first().map_or(0, |p| p.nodes.len());
+            physics.apply(&out.physics);
+            physics.advance(1.0 / 60.0, &building, &[], &[]).unwrap();
+            let bodies = physics.snapshot();
+            hat = hat.or_else(|| {
+                bodies
+                    .iter()
+                    .find(|(_, b)| b.position[1] > 3.0)
+                    .map(|(id, _)| *id)
+            });
+            if let Some(hat) = hat {
+                hat_highest = hat_highest.max(Vec3::from(bodies[&hat].position).y);
+            }
+            let quiet = bodies
+                .values()
+                .all(|b| Vec3::from(b.velocity).length() < 1.0 && Vec3::from(b.position).y < 1.5);
+            calm = if quiet { calm + 1 } else { 0 };
+            if calm >= 30 {
+                settled = Some(frame);
+                break;
+            }
+        }
+        let bodies = physics.snapshot();
+        // Nine limbs and the hat: ten bodies, all ten posed every frame.
+        assert_eq!((bodies.len(), posed), (10, 10));
+        let hat = hat.expect("the hat is a body");
+        // Thrown with the limbs, far above where it stood on the head.
+        assert!(hat_highest > 5.0, "the hat flew: {hat_highest}");
+        assert!(
+            bodies.contains_key(&hat),
+            "the hat's body outlives the fall"
+        );
+        assert!(
+            settled.is_some(),
+            "the gibbed ragdoll settles on the ground within ten seconds"
+        );
+        // And everything, the hat included, lies on the ground and settles.
+        for (id, body) in bodies.iter() {
+            let at = Vec3::from(body.position);
+            assert!(at.is_finite(), "{id}: {body:?}");
+            assert!(
+                (-0.1..1.5).contains(&at.y),
+                "{id} lies on the ground: {body:?}"
+            );
+            assert!(
+                Vec3::from(body.velocity).length() < 1.0,
+                "{id} settles: {body:?}"
+            );
+        }
+    }
+
     /// How far apart each joint's two halves are now, for the Ragdoll's
     /// joints as made (`joints`: first body, second body, anchor), given
     /// where the bodies were made (`made`).
@@ -1643,7 +2157,7 @@ mod tests {
     fn ragdoll_lowest(building: &Building, feet: [f32; 3], kick: [f32; 3]) -> f32 {
         use bri_client_sandbox::{AddOnCode, Budgets, FrameInput, Sandbox, TrustLevel, World};
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../packages/showcase/ragdoll");
+            .join("../../packages/showcase/ragdoll/content");
         let code = AddOnCode::load(&dir).unwrap().unwrap();
         let mut addon = Sandbox::new()
             .unwrap()
@@ -1686,13 +2200,16 @@ mod tests {
         // Max, v0.1.8: "my ragdoll sometimes fall through the bedroom
         // floor". A floor whose triangles face down dropped every contact
         // (lowest -11 standing, -25 blasted down) before map triangles were
-        // made solid on both sides.
+        // made solid on both sides. The hard kicks now take the ragdoll
+        // apart — a very hard hit gibbs it — and a freed limb can sink a
+        // few centimetres into the floor for a moment at 40 u/s; what must
+        // never happen is falling through.
         for up in [true, false] {
             let building = map_floor(up, 0.0);
             for kick in [[0.0; 3], [5.0, -40.0, 0.0], [8.0, 25.0, 15.0]] {
                 let lowest = ragdoll_lowest(&building, [0.0; 3], kick);
                 assert!(
-                    lowest > 0.0,
+                    lowest > -0.1,
                     "floor facing {}, thrown {kick:?}: fell to {lowest}",
                     if up { "up" } else { "down" }
                 );
@@ -1815,7 +2332,7 @@ mod tests {
         ));
         let building = Building::new(definitions, vec![ramp, ground]).unwrap();
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../packages/showcase/ragdoll");
+            .join("../../packages/showcase/ragdoll/content");
         let code = AddOnCode::load(&dir).unwrap().unwrap();
         let mut addon = Sandbox::new()
             .unwrap()
@@ -1918,13 +2435,14 @@ mod tests {
             .fold(0.0, f32::max)
     }
 
-    /// The Ragdoll's joints hold under a fall and a blast: the limbs never
-    /// come apart where they meet.
+    /// The Ragdoll's joints hold under a fall and a moderate blast: the
+    /// limbs never come apart where they meet. A rocket-sized one is a
+    /// different matter (`a_very_hard_blast_takes_the_ragdoll_apart`).
     #[test]
-    fn the_ragdoll_stays_joined_through_a_blast() {
+    fn the_ragdoll_stays_joined_through_a_moderate_blast() {
         use bri_client_sandbox::{AddOnCode, Budgets, FrameInput, Sandbox, TrustLevel, World};
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../packages/showcase/ragdoll");
+            .join("../../packages/showcase/ragdoll/content");
         let code = AddOnCode::load(&dir).unwrap().unwrap();
         let mut addon = Sandbox::new()
             .unwrap()
@@ -1947,9 +2465,10 @@ mod tests {
         let (mut made, mut joints) = (BTreeMap::new(), Vec::new());
         let mut worst: f32 = 0.0;
         for frame in 0..240 {
-            // A rocket throws the corpse a little after it fell.
-            world.players[0].velocity = if frame == 40 {
-                [8.0, 25.0, 15.0]
+            // A moderate throw once the corpse has settled: every limb
+            // gets the shove, but gently enough that the joints hold it.
+            world.players[0].velocity = if frame == 120 {
+                [4.0, 12.0, 2.0]
             } else {
                 [0.0; 3]
             };
@@ -1977,7 +2496,7 @@ mod tests {
             }
             physics.apply(&out.physics);
             physics.advance(1.0 / 60.0, &building, &[], &[]).unwrap();
-            if frame == 41 {
+            if frame == 121 {
                 // Thrown: every limb flies up.
                 let slowest = physics
                     .snapshot()
@@ -1998,5 +2517,273 @@ mod tests {
         for (id, body) in physics.snapshot().iter() {
             assert!(body.position[1] > -0.1, "{id} fell through: {body:?}");
         }
+    }
+
+    /// A rocket-sized blast takes the ragdoll apart: every limb is shoved
+    /// hard enough that its joints give way and what they held flies free
+    /// — while every bone remains (gibbing never breaks the model into
+    /// smaller pieces).
+    #[test]
+    fn a_very_hard_blast_takes_the_ragdoll_apart() {
+        use bri_client_sandbox::{AddOnCode, Budgets, FrameInput, Sandbox, TrustLevel, World};
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../packages/showcase/ragdoll/content");
+        let code = AddOnCode::load(&dir).unwrap().unwrap();
+        let mut addon = Sandbox::new()
+            .unwrap()
+            .start_in(&code, Budgets::untimed(), TrustLevel::Sandboxed, 0)
+            .unwrap();
+        let feet = [0.0, 0.0, 0.0];
+        let mut world = World {
+            local: 1,
+            players: vec![bri_client_sandbox::world::Player {
+                id: 7,
+                alive: false,
+                feet,
+                ..Default::default()
+            }],
+            skeletons: [(7, blockhead::blockhead(feet))].into(),
+            ..Default::default()
+        };
+        let building = floor();
+        let mut physics = AddOnPhysics::default();
+        let mut bones = 0;
+        for frame in 0..240 {
+            // A rocket throws the corpse a little after it fell.
+            world.players[0].velocity = if frame == 40 {
+                [8.0, 25.0, 15.0]
+            } else {
+                [0.0; 3]
+            };
+            let out = addon
+                .frame(FrameInput {
+                    dt: 1.0 / 60.0,
+                    world: Arc::new(world.clone()),
+                    bodies: physics.snapshot(),
+                    ..Default::default()
+                })
+                .unwrap();
+            physics.apply(&out.physics);
+            if frame == 40 {
+                // The push is rocket-hard: every joint on every limb has
+                // given way already, and every bone remains.
+                assert_eq!(
+                    physics.world.impulse_joints.len(),
+                    0,
+                    "the blast's push left joints holding"
+                );
+                bones = physics.snapshot().len();
+                assert!(bones > 1, "the ragdoll has bodies: {bones}");
+            }
+            physics.advance(1.0 / 60.0, &building, &[], &[]).unwrap();
+            if frame == 41 {
+                // Thrown: every limb flies up.
+                let slowest = physics
+                    .snapshot()
+                    .values()
+                    .map(|b| b.velocity[1])
+                    .fold(f32::INFINITY, f32::min);
+                assert!(slowest > 10.0, "the blast threw every limb: {slowest}");
+            }
+        }
+        assert_eq!(physics.snapshot().len(), bones, "gibbing kept every bone");
+        // Landed from the throw on the floor, not through it.
+        for (id, body) in physics.snapshot().iter() {
+            assert!(body.position[1] > -0.1, "{id} fell through: {body:?}");
+        }
+    }
+
+    /// The pack's brick-destruction audio policy, as the client's foley
+    /// speaks with.
+    fn ragdoll_test_policy() -> bri_weapons::brick_audio::Policy {
+        bri_weapons::Pack::from_json(include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../packages/brick-destruction-audio/assets/weapons.json"
+        )))
+        .unwrap()
+        .effects
+        .brick_debris_audio
+        .unwrap()
+    }
+
+    #[test]
+    fn a_gentle_fall_leaves_a_ragdoll_joined_and_heard() {
+        // Ragdoll foley: a fall from a couple of units is heard (the
+        // pack's clicks, as debris speaks with) and never comes apart.
+        let policy = ragdoll_test_policy();
+        let impact_profile = policy.impact.clone().unwrap().profile;
+        let building = floor();
+        let mut physics = AddOnPhysics::default();
+        physics.set_audio_policy(Some(&policy));
+        physics.set_audio_listener(Vec3::ZERO);
+        physics.apply(&chain(1, 2.0, 1));
+        let mut profiles = Vec::new();
+        for _ in 0..180 {
+            physics.advance(1.0 / 60.0, &building, &[], &[]).unwrap();
+            for sound in physics.take_audio() {
+                profiles.push(sound.profile);
+            }
+        }
+        assert_eq!(
+            physics.world.impulse_joints.len(),
+            2,
+            "a gentle fall stays joined"
+        );
+        assert!(!profiles.is_empty(), "the landing was not heard at all");
+        assert!(
+            profiles.iter().all(|p| *p == impact_profile),
+            "a gentle fall only clicks: {profiles:?}"
+        );
+    }
+
+    #[test]
+    fn a_fall_from_a_roof_stays_joined_and_is_heard() {
+        // Five stories, a twenty-four-unit-per-second landing: hard, but
+        // an ordinary fall. The joints hold, and the landing is heard as
+        // the pack's clicks — nothing snaps. (This is the fall the first
+        // tuning gibbed: the threshold now waits for a far harder slam.)
+        let policy = ragdoll_test_policy();
+        let snap_profile = policy.snap.clone().unwrap().profile;
+        let impact_profile = policy.impact.clone().unwrap().profile;
+        let building = floor();
+        let mut physics = AddOnPhysics::default();
+        physics.set_audio_policy(Some(&policy));
+        physics.set_audio_listener(Vec3::ZERO);
+        physics.apply(&chain(3, 15.0, 3));
+        let mut snaps = 0;
+        let mut clicks = 0;
+        for _ in 0..240 {
+            physics.advance(1.0 / 60.0, &building, &[], &[]).unwrap();
+            for sound in physics.take_audio() {
+                if sound.profile == snap_profile {
+                    snaps += 1;
+                } else if sound.profile == impact_profile {
+                    clicks += 1;
+                }
+            }
+        }
+        assert_eq!(
+            physics.world.impulse_joints.len(),
+            2,
+            "a five-story fall stays joined"
+        );
+        assert_eq!(snaps, 0, "an ordinary fall snapped: {snaps}");
+        assert!(clicks > 0, "the landing was not heard at all");
+    }
+
+    #[test]
+    fn a_very_hard_landing_comes_apart_and_is_heard() {
+        // A slam from very high (a fall of better than ten stories, into
+        // the ground at forty units a second) breaks the joints where the
+        // limbs meet: the snap is heard, every bone remains, and what
+        // came free lands on the floor.
+        let policy = ragdoll_test_policy();
+        let snap_profile = policy.snap.clone().unwrap().profile;
+        let building = floor();
+        let mut physics = AddOnPhysics::default();
+        physics.set_audio_policy(Some(&policy));
+        physics.set_audio_listener(Vec3::ZERO);
+        physics.apply(&chain(2, 40.0, 2));
+        let mut snaps = 0;
+        for _ in 0..300 {
+            physics.advance(1.0 / 60.0, &building, &[], &[]).unwrap();
+            for sound in physics.take_audio() {
+                if sound.profile == snap_profile {
+                    snaps += 1;
+                }
+            }
+        }
+        assert!(
+            physics.world.impulse_joints.len() < 2,
+            "the slam left the ragdoll joined"
+        );
+        assert!(snaps > 0, "the slam was not heard coming apart");
+        assert_eq!(physics.snapshot().len(), 3, "gibbing kept every bone");
+        for (id, body) in physics.snapshot().iter() {
+            assert!(body.position[1] > -0.1, "{id} fell through: {body:?}");
+        }
+    }
+
+    #[test]
+    fn gibbing_off_a_very_hard_landing_stays_joined_but_is_still_heard() {
+        // The host's gibbing toggle off: the same forty-unit slam the
+        // joints would not survive holds — every joint stays, and no
+        // snap is heard — while the landing itself is still clicked.
+        let policy = ragdoll_test_policy();
+        let snap_profile = policy.snap.clone().unwrap().profile;
+        let impact_profile = policy.impact.clone().unwrap().profile;
+        let building = floor();
+        let mut physics = AddOnPhysics::default();
+        physics.set_audio_policy(Some(&policy));
+        physics.set_audio_listener(Vec3::ZERO);
+        physics.set_gibbing(false);
+        physics.apply(&chain(2, 40.0, 2));
+        let mut snaps = 0;
+        let mut clicks = 0;
+        for _ in 0..300 {
+            physics.advance(1.0 / 60.0, &building, &[], &[]).unwrap();
+            for sound in physics.take_audio() {
+                if sound.profile == snap_profile {
+                    snaps += 1;
+                } else if sound.profile == impact_profile {
+                    clicks += 1;
+                }
+            }
+        }
+        assert_eq!(
+            physics.world.impulse_joints.len(),
+            2,
+            "the toggle held every joint through the slam"
+        );
+        assert_eq!(snaps, 0, "the toggle-off slam snapped: {snaps}");
+        assert!(clicks > 0, "the landing was not heard at all");
+        assert_eq!(physics.snapshot().len(), 3, "gibbing kept every bone");
+    }
+
+    #[test]
+    fn a_body_spinning_fast_enough_is_heard_as_a_woosh() {
+        // The woosh foley: a jointed body turning fast enough to cut the
+        // air is heard while it turns, at the policy's cooldown; the same
+        // gentle fall without the spin is only clicked.
+        let mut policy = ragdoll_test_policy();
+        policy.woosh = Some(bri_weapons::brick_audio::Response {
+            profile: "test:woosh".into(),
+            radius: 15.,
+        });
+        let building = floor();
+        let mut spun = AddOnPhysics::default();
+        spun.set_audio_policy(Some(&policy));
+        spun.set_audio_listener(Vec3::ZERO);
+        spun.apply(&chain(1, 2.0, 1));
+        let mut wooshes = 0;
+        for _ in 0..30 {
+            // Turn the whole chain together, so the joints feel no
+            // relative twist and the spin only meets the air.
+            for body in 1..=3 {
+                let handle = spun.bodies[&body].handle;
+                spun.world.bodies[handle].set_angvel(vector(Vec3::new(0.0, 12.0, 0.0)), false);
+            }
+            spun.advance(1.0 / 60.0, &building, &[], &[]).unwrap();
+            wooshes += spun
+                .take_audio()
+                .iter()
+                .filter(|sound| sound.profile == "test:woosh")
+                .count();
+        }
+        assert!(wooshes >= 2, "the fast spin was not heard: {wooshes}");
+        let mut quiet = AddOnPhysics::default();
+        quiet.set_audio_policy(Some(&policy));
+        quiet.set_audio_listener(Vec3::ZERO);
+        quiet.apply(&chain(1, 2.0, 1));
+        let mut wooshes = 0;
+        for _ in 0..30 {
+            quiet.advance(1.0 / 60.0, &building, &[], &[]).unwrap();
+            wooshes += quiet
+                .take_audio()
+                .iter()
+                .filter(|sound| sound.profile == "test:woosh")
+                .count();
+        }
+        assert_eq!(wooshes, 0, "a gentle fall wooshed: {wooshes}");
     }
 }

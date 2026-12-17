@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "id": "steel-ball",
+  "version": "1.0.0",
+  "api": 1,
+  "name": "Steel Ball",
+  "description": "A heavy, perfectly round, polished steel ball that rolls with real weight, clanks and thuds where it hits, and pushes vehicles out of its way. In minigames a hard hit smashes through builds, kills players and wrecks vehicles; outside them it harms nothing. Pick it on a vehicle spawn brick, three per player; type /clearballs to put yours away.",
+  "authors": ["Blockland ReImagined"],
+  "license": "CC0-1.0",
+  "provenance": { "source": "original" },
+  "companions": ["steel-ball-rules"],
+  "client": {
+    "module": "client/main.wasm",
+    "capabilities": [
+      "audio",
+      "world.read"
+    ],
+    "sounds": [
+      "client/sounds/clank.wav",
+      "client/sounds/thud.wav"
+    ]
+  },
+  "provides": [
+    { "kind": "vehicles", "id": "steel-ball:vehicles/main", "file": "assets/vehicles.json" }
+  ]
+}

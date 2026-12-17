@@ -1,4 +1,4 @@
-//! The showcase Add-Ons' client code (`packages/showcase/*-fx`): each
+//! The showcase Add-Ons' client code (`packages/showcase/*/content`): each
 //! module is built from its WebAssembly text, loads under the sandbox's
 //! rules, and draws what the world it is shown asks for. With a GPU
 //! (any adapter, software included), each renders offscreen to PNGs for a look.
@@ -9,7 +9,7 @@ use bri_client_sandbox::{
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-const BALL: &str = "steel-ball-kit:vehicle/steelball";
+const BALL: &str = "steel-ball:vehicle/steelball";
 
 fn showcase(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -19,20 +19,20 @@ fn showcase(name: &str) -> PathBuf {
 
 fn built_from_source(name: &str) {
     let dir = showcase(name);
-    let built = wat::parse_file(dir.join("client/main.wat")).unwrap();
-    let path = dir.join("client/main.wasm");
+    let built = wat::parse_file(dir.join("content/client/main.wat")).unwrap();
+    let path = dir.join("content/client/main.wasm");
     if std::env::var_os("BRI_BLESS").is_some() {
         std::fs::write(&path, &built).unwrap();
     }
     assert_eq!(
         std::fs::read(&path).unwrap_or_default(),
         built,
-        "{name}/client/main.wasm is stale; rerun with BRI_BLESS=1"
+        "{name}/content/client/main.wasm is stale; rerun with BRI_BLESS=1"
     );
 }
 
 fn start(name: &str) -> (AddOnCode, AddOn) {
-    let code = match AddOnCode::load(&showcase(name)) {
+    let code = match AddOnCode::load(&showcase(name).join("content")) {
         Ok(Some(code)) => code,
         Ok(None) => panic!("{name} has no client code"),
         Err(problems) => panic!("{problems:#?}"),
@@ -73,13 +73,13 @@ fn ball(id: u64, x: f32, turn: f32) -> Vehicle {
 
 #[test]
 fn the_steel_ball_module_is_built_from_its_source() {
-    built_from_source("steel-ball-fx");
+    built_from_source("steel-ball");
 }
 
 #[test]
 fn the_steel_ball_sounds_clank_where_a_steel_ball_hits_and_draw_nothing() {
-    let (code, mut addon) = start("steel-ball-fx");
-    assert_eq!(code.name, "Steel Ball Sounds");
+    let (code, mut addon) = start("steel-ball");
+    assert_eq!(code.name, "Steel Ball");
     assert!(code.capabilities.contains(&Capability::WorldRead));
     let mut other = ball(9, 0.0, 0.0);
     other.definition = "v20.vehicle.jeepvehicle".into();
@@ -133,7 +133,7 @@ fn player(id: u64, feet: [f32; 3], look: [f32; 3]) -> Player {
 fn beam(world: &mut World, player: u64, beam: [f64; 4]) {
     world
         .state
-        .entry("gravity-gun".into())
+        .entry("gravity-gun-rules".into())
         .or_default()
         .players
         .insert(
@@ -145,7 +145,7 @@ fn beam(world: &mut World, player: u64, beam: [f64; 4]) {
 // ---- Gravity Gun Effects ----
 
 const CRATE: &str = "test:vehicle/crate";
-const GUN: &str = "gravity-gun-tool:image/gravitygun";
+const GUN: &str = "gravity-gun:image/gravitygun";
 
 fn crate_at(id: u64, at: [f32; 3]) -> Vehicle {
     Vehicle {
@@ -230,13 +230,13 @@ fn close(a: &[f32], b: &[f32]) -> bool {
 
 #[test]
 fn the_gravity_gun_module_is_built_from_its_source() {
-    built_from_source("gravity-gun-fx");
+    built_from_source("gravity-gun");
 }
 
 #[test]
 fn the_gravity_gun_effects_follow_the_guns_state() {
-    let (code, mut addon) = start("gravity-gun-fx");
-    assert_eq!(code.name, "Gravity Gun Effects");
+    let (code, mut addon) = start("gravity-gun");
+    assert_eq!(code.name, "Gravity Gun");
     let draws = |addon: &mut AddOn, t: f32, world: World| {
         addon
             .frame(frame(t, &Arc::new(world)))
@@ -267,7 +267,7 @@ fn the_gravity_gun_effects_follow_the_guns_state() {
     ));
     // And it whirrs: once as the trigger goes down, then every half
     // second while it keeps reaching.
-    let (_, mut quiet) = start("gravity-gun-fx");
+    let (_, mut quiet) = start("gravity-gun");
     let whirrs = |addon: &mut AddOn, t: f32| {
         let reach = Arc::new(gun_world([0.0, 0.0, 1.0, 8.0], [0.0, 2.0, -25.0]));
         let f = addon.frame(frame(t, &reach)).unwrap();
@@ -387,7 +387,7 @@ fn the_beam_bends_through_a_portal() {
             .iter()
             .any(|p| (p[0][0] < 20.0) != (p[1][0] < 20.0))
     };
-    let (_, mut addon) = start("gravity-gun-fx");
+    let (_, mut addon) = start("gravity-gun");
     // Holding the crate 8 along the aim: 4 to the opening, 4 beyond.
     let mut world = gun_world([1.0, 7.0, 1.0, 8.0], [40.0, 2.1, -8.0]);
     portal(&mut world);
@@ -421,7 +421,7 @@ fn the_beam_bends_through_a_portal() {
         "the grab heard there"
     );
     // Reaching with nothing caught: out through it too.
-    let (_, mut addon) = start("gravity-gun-fx");
+    let (_, mut addon) = start("gravity-gun");
     let mut world = gun_world([0.0, 0.0, 1.0, 8.0], [0.0, 2.0, -25.0]);
     portal(&mut world);
     let reaching = addon.frame(frame(0.0, &Arc::new(world))).unwrap().clone();
@@ -436,11 +436,11 @@ fn the_beam_bends_through_a_portal() {
 }
 
 /// The beam leaves the gun where the game draws it. The gun's alien skin
-/// is its look (the Gravity Gun Tool's `looks.json`), which the game draws
+/// is its look (the Gravity Gun's `looks.json`), which the game draws
 /// on every copy, so the effects draw nothing over the gun itself.
 #[test]
 fn the_beam_comes_out_of_the_drawn_guns_muzzle() {
-    let (_, mut addon) = start("gravity-gun-fx");
+    let (_, mut addon) = start("gravity-gun");
     let muzzle = [0.4, 1.75, -1.1];
     let mut world = gun_world([1.0, 7.0, 1.0, 5.0], [0.0, 2.1, -5.0]);
     holding_the_gun(&mut world, muzzle);
@@ -459,7 +459,7 @@ fn the_beam_comes_out_of_the_drawn_guns_muzzle() {
 /// Needs a GPU adapter (software is fine): renders reaching, holding, a swing and letting go to PNGs.
 #[test]
 fn the_gravity_gun_renders_offscreen() {
-    let (_, mut addon) = start("gravity-gun-fx");
+    let (_, mut addon) = start("gravity-gun");
     let world = |t: f32| {
         let (state, at) = if t < 0.3 {
             ([0.0, 0.0, 1.0, 6.0], [0.4, 2.2, -30.0])
@@ -512,7 +512,7 @@ fn the_gravity_gun_renders_offscreen() {
 
 #[test]
 fn a_held_creature_gets_the_beam_and_bubble_too() {
-    let (_, mut addon) = start("gravity-gun-fx");
+    let (_, mut addon) = start("gravity-gun");
     let mut world = gun_world([3.0, 5.0, 1.0, 6.0], [0.0, 2.0, -5.0]);
     world.entities = vec![Entity {
         id: 5,
@@ -537,7 +537,7 @@ fn a_held_creature_gets_the_beam_and_bubble_too() {
 #[test]
 fn a_ragdoll_dangles_from_the_limb_the_beam_grabbed() {
     use bri_client_sandbox::bodies::{BodyState, PhysicsCommand, body_ref};
-    let (code, mut addon) = start("gravity-gun-fx");
+    let (code, mut addon) = start("gravity-gun");
     assert!(code.capabilities.contains(&Capability::PhysicsLocal));
     // Player 1 holds player 2's corpse; the Ragdoll Add-On's arm is where
     // the beam meets it.

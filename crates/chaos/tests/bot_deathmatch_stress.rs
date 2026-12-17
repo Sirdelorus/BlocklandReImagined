@@ -182,7 +182,7 @@ fn bots_fight_a_free_for_all_on_real_content() -> Result<()> {
     let stress = std::env::var_os("BRI_STRESS").is_some();
     let addons = env_list(
         "BRI_STRESS_ADDONS",
-        &["blockhead_bot", "gamemode_slayer", "weapon_hegrenade"],
+        &["bot_blockhead", "gamemode_slayer", "weapon_hegrenade"],
     );
     let loadout = env_list(
         "BRI_STRESS_LOADOUT",

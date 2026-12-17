@@ -260,7 +260,7 @@ fn painting_a_spawn_brick_recolors_its_live_vehicle(f: &Fixture) -> anyhow::Resu
 /// The Blockhead Bot sample package's bot kinds.
 fn bots() -> Vec<bri_sim::bot_kind::BotKind> {
     bri_sim::bot_kind::BotPack::from_json(include_bytes!(
-        "../../../packages/blockhead_bot/assets/bots.json"
+        "../../../packages/bot_blockhead/assets/bots.json"
     ))
     .unwrap()
     .bots
@@ -820,6 +820,133 @@ fn hole_brick_keeps_its_own_bot(f: &Fixture) -> anyhow::Result<()> {
     assert!(!s.is_alive(bot), "death fixture: {:?}", s.take_event_diagnostics());
     s.command(human, 4, Command::MiniGame(bri_sim::session::MiniGameRequest::Reset))?;
     assert!(s.is_alive(bot), "minigame reset must restore its hole bot");
+    Ok(())
+}
+}
+on_both! {
+/// A member still in their vehicle when the game resets comes back with the
+/// rest: the fresh body rides nothing, stands at spawn and is never dragged
+/// back to where its old vehicle was removed (SpeedKart's winner stays in
+/// the kart until the reset).
+fn reset_respawns_a_member_still_in_their_vehicle(f: &Fixture) -> anyhow::Result<()> {
+    use bri_sim::session::MiniGameRequest;
+    const RIDER: bri_admin::Principal = bri_admin::Principal([9; 32]);
+    let car = f.vehicle(Vehicle::Car);
+    let mut world = vehicle_world(f, car);
+    // The spawn brick is A's (the first connection): the reset respawns its
+    // vehicle even while it is occupied.
+    world.bricks.get_mut(&1).unwrap().owner = 1;
+    world.owners.insert(1, bri_world::OwnerRecord::new(RIDER.0, "A".into()));
+    let mut s = Session::new(Simulation::new(world, f.bricks(), vec![ground()])?);
+    s.set_weapon_pack(f.weapons.clone())?;
+    s.set_vehicle_pack(f.vehicles(), Vec::new())?;
+    s.set_spawn_points(vec![Vec3::new(0.0, 0.05, 0.0)])?;
+    let a = s.join_verified("A".into(), Vec3::new(0.0, 0.05, 0.0), true, Some(RIDER))?;
+    assert_eq!(a, 1, "the spawn brick's owner");
+    let b = s.join("B".into(), Vec3::new(1.0, 0.05, 0.0), false)?;
+    for _ in 0..60 {
+        s.step()?;
+    }
+    // A's game is the server's; B joins it.
+    s.command(
+        a,
+        1,
+        Command::MiniGame(MiniGameRequest::Create {
+            color: 0,
+            settings: f.minigame_settings(),
+        }),
+    )?;
+    let game = s.minigame_views()[0].id;
+    s.command(b, 2, Command::MiniGame(MiniGameRequest::Join { game }))?;
+    for _ in 0..60 {
+        s.step()?;
+    }
+    // A boards the car and drives it well away from spawn.
+    let mut feed = Feeder { owner: a, sequence: 0 };
+    feed.feed(&mut s, MoveInput::default(), 120)?;
+    for i in 0..90 {
+        feed.feed(
+            &mut s,
+            MoveInput {
+                forward: 1.0,
+                jump: i % 3 == 0,
+                ..Default::default()
+            },
+            10,
+        )?;
+        if s.mounted(a).is_some() {
+            break;
+        }
+    }
+    assert!(s.mounted(a).is_some(), "walked into the car and mounted");
+    feed.feed(
+        &mut s,
+        MoveInput {
+            forward: 1.0,
+            ..Default::default()
+        },
+        240,
+    )?;
+    let away = Vec3::from(s.vehicle_poses()[0].position);
+    assert!(away.distance(Vec3::new(0.0, 0.05, 0.0)) > 8.0, "{away}");
+    // The game resets with A still in the car.
+    s.command(a, 3, Command::MiniGame(MiniGameRequest::Reset))?;
+    for _ in 0..60 {
+        s.step()?;
+    }
+    assert!(
+        s.is_alive(a),
+        "the mounted member respawns on reset: {:?}",
+        s.take_event_diagnostics()
+    );
+    assert!(s.is_alive(b));
+    assert_eq!(s.mounted(a), None, "a fresh body rides nothing");
+    let feet_a = |s: &Session| -> Vec3 {
+        Vec3::from(
+            s.motion_states()
+                .into_iter()
+                .find(|(p, _)| p.owner == a)
+                .unwrap()
+                .0.feet,
+        )
+    };
+    let at_spawn = feet_a(&s);
+    assert!(at_spawn.distance(Vec3::new(0.0, 0.05, 0.0)) < 4.0, "A is at spawn: {at_spawn}");
+    // A later vehicle operation must not drag A back to the removed car:
+    // B boards the fresh one on its brick and drives it a moment.
+    let mut feed_b = Feeder {
+        owner: b,
+        sequence: 0,
+    };
+    for i in 0..90 {
+        feed_b.feed(
+            &mut s,
+            MoveInput {
+                forward: 1.0,
+                jump: i % 3 == 0,
+                ..Default::default()
+            },
+            10,
+        )?;
+        if s.mounted(b).is_some() {
+            break;
+        }
+    }
+    assert!(s.mounted(b).is_some(), "B boards the fresh car");
+    feed_b.feed(
+        &mut s,
+        MoveInput {
+            forward: 1.0,
+            ..Default::default()
+        },
+        60,
+    )?;
+    for _ in 0..30 {
+        s.step()?;
+    }
+    assert_eq!(s.mounted(a), None, "no late dismount re-seats A");
+    let at_spawn = feet_a(&s);
+    assert!(at_spawn.distance(Vec3::new(0.0, 0.05, 0.0)) < 4.0, "A stays at spawn: {at_spawn}");
     Ok(())
 }
 }
@@ -1917,6 +2044,7 @@ fn a_predicted_driver_needs_no_corrections_when_moves_arrive_in_pairs(f: &Fixtur
             seat: 0,
             // As the client does: the host's copy of the driver's prefs.
             prefs: (!pose.driver_steering.0, !pose.driver_steering.1),
+            powered_off: false,
         },
         pose.motion(),
     )))?;
@@ -2194,6 +2322,7 @@ fn corrections_under_timing(
             seat: 0,
             // As the client does: the host's copy of the driver's prefs.
             prefs: (!pose.driver_steering.0, !pose.driver_steering.1),
+            powered_off: false,
         },
         pose.motion(),
     )))?;
@@ -2468,6 +2597,288 @@ fn a_runover_is_the_drivers_kill_even_when_the_victim_walks_into_it() -> anyhow:
     assert_eq!(death.killer, Some(driver), "the driver's kill: {death:?}");
     assert_eq!(s.vitals()[&victim].score, 0, "not a suicide");
     Ok(())
+}
+
+/// The SpeedKart pack's bowl-over gate: a `shove_speed` under the damage
+/// threshold, so a ram shoves where a slow nudge only pops.
+mod shovers {
+    use super::*;
+    use bri_sim::session::{ControlObject, MAX_HEALTH, MiniGameRequest};
+
+    /// The kart pack's contact rules on the test jeep: it shoves, harms
+    /// nothing outside minigames, and bowls over from `gate`.
+    fn kart_rules(d: &mut bri_vehicles::Definition, gate: f32) {
+        d.shove = true;
+        d.shove_speed = gate;
+        d.harms_only_in_minigames = true;
+    }
+
+    /// A driver already in the jeep at the spawn point and a victim walking
+    /// in from far ahead, as the run-over kill test sets it up.
+    fn ram_setup(
+        f: &Fixture,
+        change: impl FnOnce(&mut bri_vehicles::Definition),
+    ) -> anyhow::Result<(Session, u64, u64)> {
+        let mut s = session_changing(f, Some("Driver"), change)?;
+        let driver = s.join_verified(
+            "Driver".into(),
+            Vec3::new(0.0, 0.05, 0.0),
+            true,
+            Some(BUILDER),
+        )?;
+        s.command(
+            driver,
+            1,
+            Command::MiniGame(MiniGameRequest::Create {
+                color: 0,
+                settings: bri_minigames::Settings {
+                    use_all_players_bricks: true,
+                    loadout: Default::default(),
+                    ..Default::default()
+                },
+            }),
+        )?;
+        let game = s.minigame_views()[0].id;
+        let ahead = Vec3::new(0.0, 0.05, -40.0);
+        s.set_spawn_points(vec![ahead])?;
+        let victim = s.join("Victim".into(), ahead, true)?;
+        s.command(victim, 1, Command::MiniGame(MiniGameRequest::Join { game }))?;
+        s.set_spawn_points(vec![Vec3::new(0.0, 0.05, 0.0)])?;
+        let mut p = Feeder {
+            owner: driver,
+            sequence: 0,
+        };
+        p.feed(&mut s, MoveInput::default(), 120)?;
+        p.board(&mut s, 0.0)?;
+        assert_eq!(s.mounted(driver).map(|m| m.1), Some(0), "driving");
+        Ok((s, driver, victim))
+    }
+
+    /// The driver runs the jeep down the line at the victim, who walks to
+    /// meet it, until the victim tumbles or nine seconds pass.
+    fn ram(s: &mut Session, driver: u64, victim: u64, sequence: &mut u64) {
+        for _ in 0..120 * 9 {
+            *sequence += 1;
+            let _ = s.movement(
+                driver,
+                *sequence,
+                MoveInput {
+                    forward: 1.0,
+                    ..Default::default()
+                },
+            );
+            *sequence += 1;
+            let _ = s.movement(
+                victim,
+                *sequence,
+                MoveInput {
+                    forward: 1.0,
+                    yaw: std::f32::consts::PI,
+                    ..Default::default()
+                },
+            );
+            if s.step().is_err() || !s.is_alive(victim) {
+                return;
+            }
+            if s.control(victim) == Some(ControlObject::Corpse) {
+                return;
+            }
+        }
+    }
+
+    /// Outside a minigame a gentle shover harms nothing: walking into a
+    /// standstill jeep pops the walker but never bowls them over, however
+    /// the gate is set.
+    #[test]
+    fn a_nudge_at_a_standstill_only_pops() -> anyhow::Result<()> {
+        let f = &Fixture::synthetic();
+        let mut s = session_changing(f, None, |d| kart_rules(d, 3.0))?;
+        let victim = s.join("Victim".into(), Vec3::new(0.0, 0.05, 0.0), true)?;
+        let mut walk = 0;
+        for _ in 0..120 * 5 {
+            walk += 1;
+            s.movement(
+                victim,
+                walk,
+                MoveInput {
+                    forward: 1.0,
+                    ..Default::default()
+                },
+            )?;
+            s.step()?;
+            if s.touching_vehicles(victim).next().is_some() {
+                break;
+            }
+        }
+        assert!(
+            s.touching_vehicles(victim).next().is_some(),
+            "the nudge lands"
+        );
+        for _ in 0..60 {
+            walk += 1;
+            s.movement(victim, walk, MoveInput::default())?;
+            s.step()?;
+        }
+        assert_ne!(
+            s.control(victim),
+            Some(ControlObject::Corpse),
+            "a standstill nudge must not tumble"
+        );
+        assert_eq!(s.vitals()[&victim].health, MAX_HEALTH);
+        Ok(())
+    }
+
+    /// A `shove_speed` below the damage threshold bowls the victim over on
+    /// its own: the ram tumbles them while the unreachable `runover_speed`
+    /// keeps the damage at nothing.
+    #[test]
+    fn a_shove_speed_bowls_over_where_the_damage_would_not() -> anyhow::Result<()> {
+        let f = &Fixture::synthetic();
+        let (mut s, driver, victim) = ram_setup(f, |d| {
+            kart_rules(d, 3.0);
+            d.runover_speed = 999.;
+            d.runover_damage = 25.;
+        })?;
+        let mut sequence = 0;
+        ram(&mut s, driver, victim, &mut sequence);
+        assert_eq!(
+            s.control(victim),
+            Some(ControlObject::Corpse),
+            "over the gate a ram tumbles"
+        );
+        assert_eq!(
+            s.vitals()[&victim].health,
+            MAX_HEALTH,
+            "under the damage threshold it hurts nothing"
+        );
+        Ok(())
+    }
+
+    /// The kart pack's own numbers: over the gate the ram tumbles and
+    /// hurts, the damage scaled by the jeep's speed as always.
+    #[test]
+    fn a_kart_pack_ram_tumbles_and_hurts() -> anyhow::Result<()> {
+        let f = &Fixture::synthetic();
+        let (mut s, driver, victim) = ram_setup(f, |d| {
+            kart_rules(d, 3.0);
+            // Small enough to survive the ram: the hurt is visible, the
+            // tumble still decides.
+            d.runover_damage = 1.0;
+        })?;
+        let mut sequence = 0;
+        ram(&mut s, driver, victim, &mut sequence);
+        assert_eq!(
+            s.control(victim),
+            Some(ControlObject::Corpse),
+            "over the gate a ram tumbles"
+        );
+        assert!(
+            s.vitals()[&victim].health < MAX_HEALTH,
+            "past the damage threshold it hurts: {:?}",
+            s.vitals()[&victim]
+        );
+        Ok(())
+    }
+
+    /// A lethal ram must roll on through like a harmless one. The kill
+    /// lands inside the intent before the bowl-over, so the corpse
+    /// cannot be tumbled away: left in the lane it is an immovable box
+    /// the kart trades wall-stops with until its momentum is gone, and
+    /// both bodies chatter against each other. The dead are launched
+    /// where the tumble would have carried the living, and the kart
+    /// rolls through.
+    #[test]
+    fn a_lethal_ram_rolls_on_through_where_the_tumble_would_have_cleared() -> anyhow::Result<()> {
+        let f = &Fixture::synthetic();
+        let (mut s, driver, victim) = ram_setup(f, |d| {
+            kart_rules(d, 3.0);
+            // Lethal at any speed past the gate, so the kill always
+            // lands before the bowl-over.
+            d.runover_damage = 100.;
+        })?;
+        let mut sequence = 0;
+        // The ram as `ram` drives it, until the victim dies.
+        let mut killed = false;
+        for _ in 0..120 * 9 {
+            sequence += 1;
+            s.movement(
+                driver,
+                sequence,
+                MoveInput {
+                    forward: 1.0,
+                    ..Default::default()
+                },
+            )?;
+            sequence += 1;
+            s.movement(
+                victim,
+                sequence,
+                MoveInput {
+                    forward: 1.0,
+                    yaw: std::f32::consts::PI,
+                    ..Default::default()
+                },
+            )?;
+            s.step()?;
+            if !s.is_alive(victim) {
+                killed = true;
+                break;
+            }
+        }
+        assert!(killed, "the ram is lethal at this damage scale");
+        let pose = s.vehicle_poses().into_iter().next().expect("the jeep");
+        let at_kill = Vec3::from(pose.position);
+        let speed_at_kill = Vec3::from(pose.velocity).length();
+        assert!(
+            speed_at_kill > 5.0,
+            "the ram lands at speed: {}",
+            speed_at_kill
+        );
+        // A wall-stick grinds the momentum out of the kart within a
+        // tenth of a second; a roll-through keeps it.
+        for _ in 0..12 {
+            sequence += 1;
+            s.movement(
+                driver,
+                sequence,
+                MoveInput {
+                    forward: 1.0,
+                    ..Default::default()
+                },
+            )?;
+            s.step()?;
+        }
+        let pose = s.vehicle_poses().into_iter().next().expect("the jeep");
+        let speed_after = Vec3::from(pose.velocity).length();
+        assert!(
+            speed_after > speed_at_kill * 0.5,
+            "the kart keeps its momentum through the kill: {} of {}",
+            speed_after,
+            speed_at_kill
+        );
+        // ... and rolls on through where the corpse lies.
+        for _ in 0..108 {
+            sequence += 1;
+            s.movement(
+                driver,
+                sequence,
+                MoveInput {
+                    forward: 1.0,
+                    ..Default::default()
+                },
+            )?;
+            s.step()?;
+        }
+        let pose = s.vehicle_poses().into_iter().next().expect("the jeep");
+        let after = Vec3::from(pose.position);
+        assert!(
+            after.distance(at_kill) > 8.0,
+            "the kart rolls on through where the corpse lies: {} to {}",
+            at_kill,
+            after
+        );
+        Ok(())
+    }
 }
 
 /// `WheeledVehicleData::onCollision`: a player its builder does not trust

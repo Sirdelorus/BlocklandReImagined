@@ -21,6 +21,8 @@ pub(super) struct Effects {
     pub(super) clip_sounds: crate::clip_sounds::ClipSounds,
     /// What each vehicle's slipping tyres throw up, by surface.
     pub(super) wheel_contacts: crate::wheel_contacts::WheelContactEffects,
+    /// Dark marks the slipping tyres streak on the ground beneath them.
+    pub(super) skid_marks: crate::skid_marks::SkidMarks,
     pub(super) body_flashes: crate::body_flash::BodyFlashes,
     pub(super) body_shells: crate::body_shell::BodyShells,
     /// The Tutorial's target practice targets.
@@ -315,8 +317,7 @@ impl App {
             bri_sim::presentation::CueKind::BrickKill { .. }
                 | bri_sim::presentation::CueKind::BrickSectionReady { .. }
                 | bri_sim::presentation::CueKind::BrickSectionRetired { .. }
-        ) && self.fx.brick_kills.len() < bri_sim::presentation::MAX_CUES
-        {
+        ) {
             self.fx.brick_kills.push(cue.clone());
         }
         if matches!(

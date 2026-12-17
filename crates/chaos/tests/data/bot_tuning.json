@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "note": "The bot tuning tools' settings (docs/architecture/bots.md, Tuning). Dials are read by path from packages/blockhead_bot/assets/bots.json: every section's `strength` is found by itself, plus each path listed here that bots.json has (a missing one is reported and skipped). BRI_TUNING_DIALS=a.b,c.d replaces the list.",
+  "note": "The bot tuning tools' settings (docs/architecture/bots.md, Tuning). Dials are read by path from packages/bot_blockhead/assets/bots.json: every section's `strength` is found by itself, plus each path listed here that bots.json has (a missing one is reported and skipped). BRI_TUNING_DIALS=a.b,c.d replaces the list.",
   "dials": [
     "surprise.strength",
     "behaviours.interact",

@@ -60,11 +60,21 @@ fn vehicles(f: &ContentRoot) -> (&'static str, &'static str) {
         )
     }
 }
-/// `vehicle`'s definition in `f`'s vehicle pack.
+/// `vehicle`'s definition in `f`'s vehicle pack: the base pack's when one
+/// fills the role, merged with every Add-On's (the hollowed base stub was
+/// removed 2026-12-15).
 fn definition(f: &ContentRoot, vehicle: &str) -> Result<Definition> {
-    let dir =
-        bri_package::packages::PackageSet::load_root(&f.root)?.role_dir(&f.root, "vehicles")?;
-    Pack::load(dir.join("vehicles.json"))?
+    let (base, extras) = bri_client::testing::vehicle_parts(&f.root)?;
+    let pack = match base {
+        Some(dir) => Pack::load(dir.join("vehicles.json"))?,
+        None => bri_vehicles::Pack::empty(),
+    };
+    let mut parts = Vec::new();
+    for (dir, abs) in &extras {
+        parts.push((dir.clone(), Pack::load(abs.join("vehicles.json"))?));
+    }
+    pack.merge(parts)
+        .0
         .definitions
         .into_iter()
         .find(|d| d.id == vehicle)
@@ -390,6 +400,7 @@ fn check_passenger_own_camera(
         Quat::from_array(pose.rotation),
         center,
         &tank.camera,
+        None,
         None,
         1.0,
         |_, _| Ok(None),
@@ -887,8 +898,9 @@ fn the_tank_turret_keeps_its_aim_through_seat_changes_for_gunner_and_watcher(
         // This test now drives, rather than only changing seats. The small
         // fixture room let the tank drive off its finite floor while the
         // two clients caught up. Give its bounded turns a driving surface.
-        let mut rooms =
-            bri_content::testing::map_bundle::rooms_for(bri_client::content::LOADABLE_MAPS);
+        let mut rooms = bri_content::testing::map_bundle::rooms_for(
+            &bri_client::testing::content_root::V20_MAP_IDS,
+        );
         let room = rooms
             .iter_mut()
             .find(|r| r.id == SLATE)

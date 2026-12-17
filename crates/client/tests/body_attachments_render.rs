@@ -228,7 +228,7 @@ struct Staged {
     entries: Vec<bri_package::packages::PackageEntry>,
 }
 const PLAYGROUND: &[&str] = &[
-    "blockhead_bot",
+    "bot_blockhead",
     "playground/playground-runner",
     "playground/playground-runner-look",
     "playground/playground-runner-hud",
@@ -236,11 +236,11 @@ const PLAYGROUND: &[&str] = &[
     "playground/playground-rifle",
     "playground/playground-buggy",
     "playground/playground-stomper-look",
-    "playground/playground-stomper",
-    "playground/playground-stomper-rules",
+    "playground/playground-stomper/content",
+    "playground/playground-stomper/server",
     "playground/playground-fizzer-look",
-    "playground/playground-fizzer",
-    "playground/playground-fizzer-rules",
+    "playground/playground-fizzer/content",
+    "playground/playground-fizzer/server",
     "playground/playground-mode",
 ];
 impl Staged {

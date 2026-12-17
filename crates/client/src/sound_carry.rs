@@ -295,7 +295,8 @@ mod tests {
             "v20/add-ons/map_kitchendark/kitchendark.mis",
         ] {
             let native =
-                bri_sim::map::NativeMap::load(&content.join("map-bundle-017"), id).unwrap();
+                bri_sim::map::NativeMap::load(&content.join("base").join("map-bundle-017"), id)
+                    .unwrap();
             let ear = native
                 .scene
                 .nodes
@@ -374,6 +375,7 @@ mod tests {
                 collision,
                 shape,
                 indestructible: false,
+                terrain: false,
                 special: Default::default(),
                 reflection: None,
                 link: None,

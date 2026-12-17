@@ -66,7 +66,7 @@ impl Game {
         let variant = !duel && offset != 0.0;
         let mut s = fixture::synthetic().unwrap().session;
         let mut kinds = bri_sim::bot_kind::BotPack::from_json(include_bytes!(
-            "../../../packages/blockhead_bot/assets/bots.json"
+            "../../../packages/bot_blockhead/assets/bots.json"
         ))
         .unwrap()
         .bots;

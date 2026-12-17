@@ -290,11 +290,34 @@ struct Shadows {
     // The map layer (layer cascade + 2 * count): per cascade, caster depth
     // to map-layer depth as depth * scale + offset; x 1 when drawn.
     map_scale:vec4<f32>, map_offset:vec4<f32>, map_params:vec4<f32>,
-    // The far map layer (shadow.rs): the whole map's opaque geometry from
-    // the sun, read past the cascades. x 1 while drawn, y its layer, z the
-    // world size of one texel, w one texel in map coordinates.
-    far_matrix:mat4x4<f32>, far_params:vec4<f32>,
+    // The virtualized far coverage (shadow.rs, crate::far_tiles): pages
+    // packed past the cascades. x the pages this frame, y the layer they
+    // pack in, z one map texel in map coordinates, w one page texel in
+    // page coordinates. Each page's cell, tile, matrix and world texel
+    // ride the far page table below, not the uniform.
+    far_params:vec4<f32>,
 };
+// One resident far page (shadow.rs `FarPageEntry`, 96 bytes): the grid cell
+// it answers - the level picks which grid its coordinates live on - its
+// rectangle in the far layer, the matrix its depth was drawn under, and
+// the world size of one of its texels.
+struct FarPage {
+    cell:vec2<i32>, tile:vec2<u32>, matrix:mat4x4<f32>,
+    texel:f32, level:u32, pad0:f32, pad1:f32,
+};
+@group(0) @binding(16) var<storage,read> far_page_buffer:array<FarPage>;
+// One entry of the receiver's page index (shadow.rs `FarIndexEntry`, 16
+// bytes): the cell it answers and the table slot holding that page's
+// record. `slot` is 0xFFFFFFFF while the entry is unused.
+struct FarIndex {
+    cell:vec2<i32>, level:u32, slot:u32,
+};
+@group(0) @binding(21) var<storage,read> far_index_buffer:array<FarIndex>;
+// The far grids' cell sizes in world units - the fine grid for static
+// content, the coarse grid for the ground - and a page's texel count.
+const FAR_CELL:f32=128.0;
+const FAR_CELL_COARSE:f32=512.0;
+const FAR_PAGE_TEXELS:f32=256.0;
 @group(0) @binding(6) var shadow_map:texture_depth_2d_array;
 @group(0) @binding(7) var shadow_sampler:sampler_comparison;
 @group(0) @binding(8) var<uniform> shadows:Shadows;
@@ -326,13 +349,6 @@ fn room_light(position:vec3<f32>,normal:vec3<f32>)->vec4<f32> {
     let s=textureSampleLevel(light_volume,clamped_exact,t,0.0);
     if s.a<0.01 {return vec4<f32>(0.0);}
     return vec4<f32>(s.rgb*(min(s.a*2.0,1.0)/s.a),1.0);
-}
-// A receiver in one cascade's map: map coordinates, depth along the sun,
-// and whether it lies inside that map (with room for the filter footprint).
-// slope: how fast the receiver's plane deepens per unit of uv (PCSS only).
-fn object_sun(position:vec3<f32>,normal:vec3<f32>,vis:MapVisibility)->f32 {
-    if lighting_mode()==3 {return dynamic_sun(position,normal);}
-    return scene_sun(position,normal,vis.low.x);
 }
 // Lamp slot `slot`'s light reaching a surface past the same casters: the
 // cube face the surface lies in, a 2x2 bilinear comparison per tap (so
@@ -503,7 +519,6 @@ fn baked_sun_direction()->vec3<f32> {
     let d=select(camera.sun_direction.xyz,camera.baked_sun_direction.xyz,relit());
     return d/max(length(d),0.0001);
 }
-// The live sun comes from where the map's lightmaps were baked from.
 // The share of a lightmap's static light that came from the sun and sky
 // (SceneData::lightmap_sky_share, in baked_ambient.w), and what that light
 // is multiplied by under the live sun and ambient: their ratio to the
@@ -517,94 +532,13 @@ fn sky_follow()->vec3<f32> {
     let baked=camera.baked_ambient.rgb+camera.baked_sun_color.rgb;
     return mix(vec3<f32>(1.0),clamp(live/max(baked,vec3<f32>(0.001)),vec3<f32>(0.0),vec3<f32>(1.0)),share);
 }
-fn baked_sun_direction_kept()->bool {
-    return !relit() || distance(camera.sun_direction.xyz,camera.baked_sun_direction.xyz)<0.0001;
-}
 // Light where the sun does not reach, blending to the ambient light as
 // `reach` (the share of the sun a surface facing it receives) rises.
 fn ambient_at(reach:f32)->vec3<f32> {
     if camera.shadow_color.w<0.5 {return camera.ambient.rgb;}
     return mix(camera.shadow_color.rgb,camera.ambient.rgb,clamp(reach,0.0,1.0));
 }
-// Sky-tinted ambient (camera.shading, Unified and Dynamic only): faces turned
-// up take the ambient light in the sky's colour at the same brightness, faces
-// turned down a darker one, level faces the flat ambient unchanged. Nothing
-// gets brighter, so enclosed rooms stay as dark as before. `normal` is unit
-// length.
-override MODERN_SKY_SHADING:bool=false;
-const HEMISPHERE_DOWN:f32=0.75;
-struct SkyExposure {
-    matrices:array<mat4x4<f32>,9>, directions:array<vec4<f32>,9>,
-    centre:vec4<f32>, params:vec4<f32>,
-};
-@group(0) @binding(19) var<storage,read> sky_depths:array<f32>;
-@group(0) @binding(20) var<uniform> sky_exposure:SkyExposure;
-// Cosine-weighted visibility of the upper hemisphere, independent of sun
-// direction. Preserve authored ambient beyond this view's measured region.
-fn sky_exposure_at(position:vec3<f32>,normal:vec3<f32>)->vec2<f32> {
-    if sky_exposure.params.z<0.5 {return vec2<f32>(0.0);}
-    let distance=max(max(abs(position.x-sky_exposure.centre.x),abs(position.y-sky_exposure.centre.y)),abs(position.z-sky_exposure.centre.z));
-    let fade=1.0-smoothstep(sky_exposure.centre.w*0.65,sky_exposure.centre.w*0.85,distance);
-    if fade<=0.0 {return vec2<f32>(0.0);}
-    let size=i32(sky_exposure.params.x);
-    // A small world-space normal offset avoids self occlusion without moving
-    // a receiver across thin walls or using view-dependent depth.
-    let p=position+normal*0.025;
-    var open=0.0;
-    var weight=0.0;
-    for(var i=0u;i<9u;i+=1u) {
-        let clip=sky_exposure.matrices[i]*vec4<f32>(p,1.0);
-        let uv=clip.xy*vec2<f32>(0.5,-0.5)+vec2<f32>(0.5);
-        let pixel=uv*f32(size)-vec2<f32>(0.5);
-        let base=vec2<i32>(floor(pixel));
-        let part=fract(pixel);
-        let share=sky_exposure.directions[i].y;
-        var seen=0.0;
-        for(var y=0;y<2;y+=1) {for(var x=0;x<2;x+=1) {
-            let at=clamp(base+vec2<i32>(x,y),vec2<i32>(0),vec2<i32>(size-1));
-            let index=i*u32(size*size)+u32(at.y*size+at.x);
-            let tap=select(0.0,1.0,clip.z<=sky_depths[index]+0.000001);
-            let wx=select(1.0-part.x,part.x,x==1);
-            let wy=select(1.0-part.y,part.y,y==1);
-            seen+=tap*wx*wy;
-        }}
-        open+=seen*share;
-        weight+=share;
-    }
-    return vec2<f32>(open/max(weight,0.0001),fade);
-}
-fn sky_visibility(position:vec3<f32>,normal:vec3<f32>)->f32 {
-    let e=sky_exposure_at(position,normal);
-    return e.x*e.y;
-}
-// The ambient light `outside` where the sky is seen, the map's enclosed
-// ambient (SceneData::enclosed_ambient) where it is not. Only where the
-// exposure field measured the point; elsewhere `outside` stands.
-fn enclosed_ambient(position:vec3<f32>,normal:vec3<f32>,outside:vec3<f32>)->vec3<f32> {
-    if !MODERN_SKY_SHADING || camera.enclosed.w<0.5 {return outside;}
-    let e=sky_exposure_at(position,normal);
-    return mix(outside,camera.enclosed.rgb,e.y*(1.0-e.x));
-}
-
-fn hemisphere(position:vec3<f32>,normal:vec3<f32>)->vec3<f32> {
-    if !MODERN_SKY_SHADING || camera.shading.x<=0.0 || lighting_mode()==0 {return vec3<f32>(1.0);}
-    let tinted=select(mix(vec3<f32>(1.0),vec3<f32>(HEMISPHERE_DOWN),-normal.y),
-        mix(vec3<f32>(1.0),camera.shading.yzw,normal.y),normal.y>0.0);
-    return mix(vec3<f32>(1.0),tinted,camera.shading.x*sky_visibility(position,normal));
-}
-// The live sun reaching a lightmapped texel whose bake let `baked` of the
-// map's own sun through. From the map's baked direction: that share, past
-// live casters. From a new direction: the map's own surfaces in the shadow
-// cascades near the eye; over the hand off ramp the stable whole-map layer
-// takes over (coarse but steady), and where it is not drawn the baked share
-// stands in, as the texel's openness to the sky.
-fn relit_sun(baked:f32,position:vec3<f32>,n:vec3<f32>)->f32 {
-    if baked_sun_direction_kept() {
-        if baked<=0.0 {return 0.0;}
-        return min(baked,sun_visibility(position,n));
-    }
-    return scene_sun(position,n,baked);
-}
+// @sky_ambient
 // An interior lightmap with its decomposition (map_lighting::decompose_sheet
 // in material slot 9): RGB the static light, A the share of the sun the bake
 // let through. In Unified mode a live shadow takes away only the sun the
@@ -706,6 +640,11 @@ fn map_light_total(position:vec3<f32>,n:vec3<f32>,visibility:MapVisibility)->vec
 // casters and the map layer as object_sun takes, with no visibility volume -
 // past the bounded cascade range it fades to unshadowed, never old masks.
 fn dynamic_sun(position:vec3<f32>,normal:vec3<f32>)->f32 {
+    // A face turned from the sun gets no direct light, and its sun share only
+    // tints its ambient: it takes the plain filters (scene_sun_unlit_face).
+    let n=normal/max(length(normal),0.0001);
+    let toward=-camera.sun_direction.xyz/max(length(camera.sun_direction.xyz),0.0001);
+    if dot(n,toward)<=0.0 {return scene_sun_unlit_face(position,normal,1.0);}
     return scene_sun(position,normal,1.0);
 }
 // Descriptors plus current geometry cubes: no legacy visibility input exists
@@ -754,7 +693,7 @@ fn dynamic_illumination_lit(position:vec3<f32>,normal:vec3<f32>,sun:f32)->LocalL
         return LocalLight(ambient_at(sun)+camera.sun_color.rgb*facing*sun+local.diffuse,
             (camera.sun_color.rgb*sun*select(0.0,highlight(n,toward,eye),facing>0.0)+local.specular)*SPECULAR_STRENGTH);
     }
-    return LocalLight(enclosed_ambient(position,n,ambient_at(sun)*hemisphere(position,n))+camera.sun_color.rgb*facing*sun+local.diffuse,
+    return LocalLight(sky_ambient(position,n,ambient_at(sun),true)+camera.sun_color.rgb*facing*sun+local.diffuse,
         (camera.sun_color.rgb*sun*select(0.0,highlight(n,toward,eye),facing>0.0)+local.specular)*SPECULAR_STRENGTH);
 }
 // A stored share of 1 (map_lighting::SHARE_ONE levels of 255), so a
@@ -1025,10 +964,13 @@ struct VertexOut {
     @location(6) point_light:vec3<f32>,
     // Signed distance past the instance's clip plane; cut below zero.
     @location(7) clip:f32,
+    // A vehicle's lamp lens glow, 0 to 1 per headlamp and taillamp.
+    @location(8) lens_glow:vec2<f32>,
 };
 @vertex fn vs_main(@location(0) local_position:vec3<f32>,@location(1) local_normal:vec3<f32>,@location(2) uv:vec2<f32>,@location(3) lightmap_uv:vec2<f32>,@location(4) local_color:vec4<f32>,
     @location(5) m0:vec4<f32>,@location(6) m1:vec4<f32>,@location(7) m2:vec4<f32>,@location(8) m3:vec4<f32>,@location(9) tint:vec4<f32>,
-    @location(10) fx_data:vec4<f32>,@location(11) clip:vec4<f32>,@location(12) own_light:vec4<f32>,@location(13) own_reach:vec4<f32>)->VertexOut {
+    @location(10) fx_data:vec4<f32>,@location(11) clip:vec4<f32>,@location(12) own_light:vec4<f32>,@location(13) own_reach:vec4<f32>,
+    @location(14) lens_glow:vec2<f32>)->VertexOut {
     let model=mat4x4<f32>(m0,m1,m2,m3);
     let position=(model*vec4<f32>(local_position,1.0)).xyz;
     // Cofactor matrix is det(M)*inverse-transpose(M). Positive affine
@@ -1054,6 +996,7 @@ struct VertexOut {
     }
     out.lightmap_uv=lightmap_uv;out.color=color;out.normal=normal;out.world_position=position;
     out.clip=dot(clip.xyz,position)+clip.w;
+    out.lens_glow=lens_glow;
     let fx=brick_fx(fx_data);out.fx=vec2<u32>(fx.color,fx.shape);
     // The FX centre moves with the model, like the vertices (debris is built
     // at the origin and placed by its instance transform).
@@ -1451,7 +1394,10 @@ fn shade_surface(v:VertexOut)->vec4<f32> {
         let lit=min(display_color(textureSample(layer0,tiled,v.uv).rgb)*v.color.rgb*2.0,vec3<f32>(1.0));
         return vec4<f32>(fogged(lit,v.world_position),alpha);
     }
-    if (material[0].x==7.0 || material[0].x==8.0) && !emissive_overlay {
+    // Unlit surfaces leave here, except lamp lens materials: they take the
+    // ordinary light so their off state is plain lit plastic, and the lamp
+    // block below ramps them to emission with their lamp's power.
+    if (material[0].x==7.0 || material[0].x==8.0) && !emissive_overlay && (flags&6144u)==0u {
         return vec4<f32>(fogged(pigment,v.world_position),alpha);
     }
     if (u32(material[0].w)&256u)!=0u {
@@ -1507,14 +1453,9 @@ fn shade_surface(v:VertexOut)->vec4<f32> {
             sun_cached=sun_share;
             sun=facing*sun_share;
             let local=map_light_sum(v.world_position,normal,vis,true,SPECULAR_POWER);
-            illumination=ambient_at(sun_share)+camera.sun_color.rgb*sun+local.diffuse*strength
+            illumination=sky_ambient(v.world_position,normal,ambient_at(sun_share),false)+camera.sun_color.rgb*sun+local.diffuse*strength
                 +baked_surroundings(v.world_position,v.normal)
                 +v.point_light*strength;
-            if MODERN_SKY_SHADING && camera.shading.x>0.0 && lighting_mode()!=0 {
-                illumination=ambient_at(sun_share)*hemisphere(v.world_position,normal)+camera.sun_color.rgb*sun+local.diffuse*strength
-                +baked_surroundings(v.world_position,v.normal)
-                +v.point_light*strength;
-            }
             let toward_eye=normalize(camera.eye.xyz-v.world_position);
             specular=(camera.sun_color.rgb*sun_share*select(0.0,highlight(normal,sun_toward,toward_eye),facing>0.0)
                 +local.specular)*SPECULAR_STRENGTH;
@@ -1568,6 +1509,20 @@ fn shade_surface(v:VertexOut)->vec4<f32> {
     var display=pigment*illumination;
     display+=specular;
     if emissive_overlay {display=mix(base_color*illumination+specular,display_color(albedo.rgb),albedo.a);}
+    // Lamp lens (flag 2048 headlamp, 4096 taillamp): the lamp's ramped power
+    // drives the glass itself. Unpowered it is the material lit by the scene -
+    // plain plastic with no emission; as the lamp powers up it ramps to full
+    // emission in step with its light source. The emission is the lens' own
+    // colour (the v21 add-on swapped these for fixed unlit white/red glass),
+    // never the body paint, so a red kart's headlamps still shine white.
+    if ((flags&2048u)!=0u||(flags&4096u)!=0u) {
+        let level=clamp(select(v.lens_glow.x,v.lens_glow.y,(flags&4096u)!=0u),0.0,1.0);
+        let lit=pigment*illumination+specular;
+        var on=lit;
+        if emissive_overlay {on=mix(base_color*illumination+specular,display_color(albedo.rgb),albedo.a);}
+        on+=display_color(albedo.rgb);
+        display=mix(lit,on,level);
+    }
     return vec4<f32>(fogged(display,v.world_position),alpha);
 }
 
@@ -1665,7 +1620,7 @@ fn probe_uv(d:vec3<f32>)->vec2<f32> {
 fn covered_sky_along(position:vec3<f32>,r:vec3<f32>)->vec3<f32> {
     let sky=sky_along(r);
     if !MODERN_SKY_SHADING {return sky;}
-    let e=sky_exposure_at(position,r);
+    let e=sky_exposure_at(position,r,false);
     let room=linear_color(clamp(select(camera.ambient.rgb,camera.enclosed.rgb,camera.enclosed.w>=0.5),vec3<f32>(0.0),vec3<f32>(1.0)));
     return mix(sky,room,e.y*(1.0-e.x));
 }

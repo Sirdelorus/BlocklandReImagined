@@ -177,13 +177,46 @@ pub fn tire_sprays(
         .collect()
 }
 
+/// How hard wheel `wheel` of `d` skids right now, 0 when the tyre grips:
+/// the vehicle's presented slide against the wheel, run through the
+/// skid's `strength` - across the wheel's steered axle, and along the
+/// wheel's rolling direction, the difference between the speed its spin
+/// would carry and the speed the vehicle travels. Whichever of the two
+/// slides harder is the slide, so a sideways drift squeals as before
+/// and a locking brake or a wheelspin squeals too. Every client derives
+/// it the same way from the presented motion, so the smoke, the squeal
+/// and the streaks all see the same slide with nothing on the wire.
+pub fn skid_strength(
+    d: &bri_vehicles::Definition,
+    frame: &crate::vehicles::VehicleFrame,
+    wheel: usize,
+) -> f32 {
+    let w = &d.wheels[wheel];
+    let turn = frame.rotation * Quat::from_rotation_y(-w.steer_angle(frame.steering));
+    let axle = turn * Vec3::X;
+    let across = frame.velocity.dot(axle).abs();
+    // The physics reads the slide along the wheel against the surface's
+    // normal crossed with the axle; on presented level ground that is
+    // world up. Only a pose carrying a live tyre state reads the length
+    // of it: a locking wheel's spin lags the ground and a wheelspin's
+    // outruns it, both a slide; without one, the axle's alone.
+    let slide = frame
+        .wheel_spin
+        .get(wheel)
+        .filter(|spin| spin.is_finite())
+        .map_or(across, |spin| {
+            let along = Vec3::Y.cross(axle).normalize_or_zero();
+            across.max((spin * w.radius - frame.velocity.dot(along)).abs())
+        });
+    d.skid.as_ref().map_or(0.0, |skid| skid.strength(slide))
+}
+
 /// A vehicle's sliding tyres this frame (`Definition::skid`): a spray at
-/// each grounded wheel whose contact slides sideways faster than
-/// `min_slip`, run harder the harder it slides, and the hardest slide of
-/// any wheel (0 when none skids) for the squeal. The slide is the vehicle's
-/// presented velocity across the wheel's steered axle, so every client
-/// sees the same skids with nothing on the wire. A skid's `wheel` counts on
-/// from the vehicle's wheels, so it runs beside the wheel's own spray.
+/// each grounded wheel whose contact slides - across its axle or along
+/// its roll - faster than `min_slip`, run harder the harder it slides,
+/// and the hardest slide of any wheel (0 when none skids) for the
+/// squeal. A skid's `wheel` counts on from the vehicle's wheels, so it
+/// runs beside the wheel's own spray.
 pub fn tire_skids(
     vehicle: u64,
     d: &bri_vehicles::Definition,
@@ -198,8 +231,7 @@ pub fn tire_skids(
         if !frame.wheel_contact.get(i).copied().unwrap_or(false) {
             continue;
         }
-        let axle = frame.rotation * Quat::from_rotation_y(-w.steer_angle(frame.steering)) * Vec3::X;
-        let strength = skid.strength(frame.velocity.dot(axle).abs());
+        let strength = skid_strength(d, frame, i);
         if strength <= 0.0 {
             continue;
         }
@@ -1705,5 +1737,85 @@ fn source(m: Mat4) -> SourceTransform {
         position,
         rotation: rotation.normalize(),
         velocity: Vec3::ZERO,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vehicles::VehicleFrame;
+
+    /// The car with the skid the audio tests play with: the default
+    /// min_slip 3 and full_slip 12, the 9-unit ramp.
+    fn skidding() -> bri_vehicles::Definition {
+        let mut d = bri_vehicles::testing::car();
+        d.skid = Some(
+            serde_json::from_value(serde_json::json!({
+                "emitter": "car:skid", "sound": "car:squeal"
+            }))
+            .unwrap(),
+        );
+        d
+    }
+
+    fn frame(d: &bri_vehicles::Definition, velocity: Vec3, spin: Vec<f32>) -> VehicleFrame {
+        VehicleFrame {
+            position: Vec3::ZERO,
+            rotation: Quat::IDENTITY,
+            velocity,
+            steering: 0.,
+            wheel_suspension: vec![],
+            wheel_rotation: vec![],
+            wheel_spin: spin,
+            wheel_contact: vec![true; d.wheels.len()],
+            turret_aim: [0.; 2],
+            driver_jump_held: false,
+            driver_reversing: false,
+            driver_braking: false,
+        }
+    }
+
+    /// A wheel rolling straight at 20 with its spin matching is silent;
+    /// the brake locking it turns the whole speed into the slide.
+    #[test]
+    fn a_rolling_wheel_is_silent_and_a_locked_one_squeals() {
+        let d = skidding();
+        let r = d.wheels[0].radius;
+        let rolling = frame(&d, Vec3::new(0., 0., -20.), vec![20. / r; 4]);
+        assert_eq!(skid_strength(&d, &rolling, 0), 0.);
+        let locked = frame(&d, Vec3::new(0., 0., -20.), vec![0.; 4]);
+        assert_eq!(skid_strength(&d, &locked, 0), 1.);
+        // A slide of 7.5 is half way up the 3-to-12 ramp.
+        let slow = frame(&d, Vec3::new(0., 0., -7.5), vec![0.; 4]);
+        assert!((skid_strength(&d, &slow, 0) - 0.5).abs() < 1e-4);
+    }
+
+    /// Launching on the throttle, the wheel outruns the ground and its
+    /// excess is a slide too.
+    #[test]
+    fn a_wheelspin_outrunning_the_ground_squeals() {
+        let d = skidding();
+        let r = d.wheels[0].radius;
+        // 32 of tyre speed against 20 of ground: 12 of slide, full.
+        let launch = frame(&d, Vec3::new(0., 0., -20.), vec![32. / r; 4]);
+        assert_eq!(skid_strength(&d, &launch, 0), 1.);
+        // The same wheel rolling with the launch: silent.
+        let rolling = frame(&d, Vec3::new(0., 0., -32.), vec![32. / r; 4]);
+        assert_eq!(skid_strength(&d, &rolling, 0), 0.);
+    }
+
+    /// A drift still reads its sideways slide, and a pose without tyre
+    /// state keeps reading the axle's alone.
+    #[test]
+    fn a_drift_reads_across_and_a_pose_without_spin_keeps_the_axle() {
+        let d = skidding();
+        let r = d.wheels[0].radius;
+        // Sideways 7.5 with the wheels rolling along their direction.
+        let drift = frame(&d, Vec3::new(7.5, 0., -20.), vec![20. / r; 4]);
+        assert!((skid_strength(&d, &drift, 0) - 0.5).abs() < 1e-4);
+        // The audio and decal frames carry no tyre state: the same
+        // lateral slide, the reading the skids have always had.
+        let plain = frame(&d, Vec3::new(7.5, 0., -20.), vec![]);
+        assert!((skid_strength(&d, &plain, 0) - 0.5).abs() < 1e-4);
     }
 }

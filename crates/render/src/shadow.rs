@@ -80,6 +80,10 @@
 //! vehicles and items draw every frame into their own, coarser faces; a
 //! receiver is lit by the lamp only where neither shades it.
 //! Inside a million-brick build this keeps lamp shadows to a few percent.
+use crate::far_tiles::{
+    FAR_INDEX_SLOTS, FAR_PAGE_TEXELS, FarCell, FarIndexEntry, FarTiles, FarWant, MAX_FAR_PAGES,
+    far_index_build,
+};
 use crate::map_lighting::MAX_LIGHTS;
 use crate::scene::{FAR_DEPTH, NEAR_DEPTH};
 use anyhow::{Result, ensure};
@@ -110,10 +114,20 @@ pub(crate) const CASTER_REACH: f32 = 400.0;
 /// Map surfaces this far beyond a cascade toward the sun still shade it
 /// (the map layer): past the stock maps' extent.
 const MAP_REACH: f32 = 10000.0;
-/// The far map deliberately fits the whole-map box into a sub-region of its
-/// layer (twice fewer texels across it), so shadows past the last cascade
-/// read as low quality - present and steady, but visibly cheap.
-const FAR_TEXEL_SCALE: f32 = 2.0;
+/// The virtualized far coverage: a world-anchored grid of cells - fine for
+/// static content, coarse for the ground (see `crate::far_tiles`) - each
+/// resident cell holding one `FAR_PAGE_TEXELS`-square page packed as a tile
+/// of the one far layer. A page fits its own cell, so distant shadows keep
+/// a steady texel size everywhere instead of one whole-map fit coarsening
+/// with the map's extent - and coverage can never move with the eye, because
+/// a receiver's cell is a pure function of its position.
+/// One page's world margin, in page texels: keeps the cell's extreme
+/// surfaces off the page's edges and inside its depth range, room enough
+/// for the receiver bias push that scales with the coarse texel.
+const FAR_PAGE_MARGIN_TEXELS: f32 = 4.0;
+/// The stride of one `FarPageEntry`, pinned to the WGSL `FarPage` struct in
+/// `scene.wgsl`/`scene_original.wgsl`: cell, tile, matrix, texel, padding.
+pub(crate) const FAR_PAGE_STRIDE: u64 = 96;
 /// Caster uniform stride; dynamic offsets must be 256-byte aligned.
 const CASTER_STRIDE: u64 = 256;
 /// Caster uniform: light matrix, then the occluder gap (padded to a vec4).
@@ -133,17 +147,49 @@ pub const PCSS_SUN_TAN: f32 = 0.03;
 /// Occluders must lie this many world units past a caster to stop its
 /// shadow, so the brick a player stands on still receives it.
 const OCCLUDER_GAP: f32 = 0.1;
-/// World units the far map layer reaches past the map's bounds on every
-/// side, so its edge texels and depth range never cut a wall.
-const FAR_MARGIN: f32 = 4.0;
 /// Caster slot of the first plane view's matrices: after the player's
 /// cascades, lamp faces, map layers, map light cube faces and kept brick
 /// layers.
 const VIEW_SLOTS: usize =
     MAX_CASCADES * 3 + MAX_LAMPS * FACES + crate::map_lighting::MAX_LIGHTS * FACES;
-/// Caster slot of the far map layer's matrix, after every other slot (the
-/// plane views' casters and map layers included).
+/// Caster slot of the first far page's matrix, after every other slot (the
+/// plane views' casters and map layers included). Each resident page draws
+/// through a slot of its own - two writes to one slot before a submission
+/// would leave the last one for every page's draws.
 const FAR_SLOT: usize = VIEW_SLOTS + 2 * MAX_CASCADES * (FITTED_VIEWS - 1);
+/// One entry of the receiver's far page table: the cell the page holds
+/// (its grid level picks which grid the coordinates live on), its tile
+/// rectangle in the far layer, the matrix its depth was drawn with, and the
+/// world size of one of its texels. Exactly [`FAR_PAGE_STRIDE`] bytes,
+/// mirrored by the WGSL `FarPage`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct FarPageEntry {
+    /// The grid cell `(x, z)` the page answers lookups for.
+    pub cell: [i32; 2],
+    /// The tile's origin in the far layer `(x, y)` and its texel size.
+    pub tile: [u32; 2],
+    /// The projection the page's depth was rendered under.
+    pub matrix: [[f32; 4]; 4],
+    /// The world size of one page texel.
+    pub texel: f32,
+    /// The cell's grid level (0 fine, 1 coarse).
+    pub level: u32,
+    /// Padding to the pinned stride.
+    pub pad: [f32; 2],
+}
+const _: () = assert!(std::mem::size_of::<FarPageEntry>() == FAR_PAGE_STRIDE as usize);
+/// One far page to draw this frame (`ShadowMaps::plan_far_pages`): the
+/// slot it lives in, the cell it holds, its texel rectangle in the far
+/// layer, the projection to draw it under, and the world size of one of
+/// its texels.
+pub struct FarDraw {
+    pub slot: usize,
+    pub cell: FarCell,
+    pub tile: [u32; 3],
+    pub matrix: Mat4,
+    pub texel: f32,
+}
 
 /// Sun shadow quality: the number and square resolution of the fitted
 /// cascades and their distance from the eye.
@@ -355,10 +401,12 @@ pub(crate) struct ShadowUniform {
     /// x: 1 when the map layers (and the lamps' map faces) hold the map
     /// this frame; y: the lamps' first map layer (laid out as `lamp_dynamic`).
     map_params: [f32; 4],
-    /// The far map layer (`ShadowSettings::far_layer`): its matrix; then
-    /// x 1 while it holds the map, y its layer, z the world size of one of
-    /// its texels, w one texel in map coordinates.
-    far_matrix: [f32; 16],
+    /// The virtualized far coverage (`ShadowSettings::far_layer`, whose
+    /// layer holds the pages): x the resident pages this frame, y the layer
+    /// they are packed in, z one map texel in map coordinates, w one page
+    /// texel in page coordinates. Each page's cell, tile, matrix and world
+    /// texel travel in the receiver's far page table (`FarPageEntry`), so
+    /// no whole-map matrix rides the uniform any more.
     far_params: [f32; 4],
 }
 
@@ -688,26 +736,38 @@ impl CubeCache {
     }
 }
 
-type FarFields = ([f32; 16], [f32; 4]);
-/// The projection and geometry last drawn, and the receiver fields last written.
-struct FarMap {
-    drawn: Option<(Mat4, u64, u64)>,
-    fields: FarFields,
+/// The page fitting one grid cell: the cell's XZ square extruded through
+/// the cell's Y range (what stands over it), squared so its texels are, and
+/// the world size of one texel. A cell with no content yet still fits its
+/// empty square, so a page never changes size with what it holds - only
+/// with the sun and its neighbours' heights.
+pub(crate) fn far_page_fit(cell: FarCell, y_range: Option<(f32, f32)>, sun: Vec3) -> (Mat4, f32) {
+    let origin = cell.origin_xz();
+    let (lo_x, lo_z) = (origin.x, origin.y);
+    let (lo_y, hi_y) = y_range.unwrap_or((0.0, 0.0));
+    let edge = cell.size();
+    far_box_fit(
+        (
+            Vec3::new(lo_x, lo_y, lo_z),
+            Vec3::new(lo_x + edge, hi_y, lo_z + edge),
+        ),
+        sun,
+    )
 }
-impl Default for FarMap {
-    fn default() -> Self {
-        Self {
-            drawn: None,
-            fields: (Mat4::IDENTITY.to_cols_array(), [0.0; 4]),
-        }
-    }
+/// The far coverage's reach box: the square light-space fit of `bounds` -
+/// the union of the paged content's extents - with a page's margins. A
+/// body inside it stays built: the pages rasterize only static geometry,
+/// but the far coverage answers the receivers past the last cascade, and
+/// the world-static box keeps those bodies from popping in and out of
+/// being built at the far coverage's edge as the eye moves.
+pub(crate) fn far_reach_fit(bounds: (Vec3, Vec3), sun: Vec3) -> Mat4 {
+    far_box_fit(bounds, sun).0
 }
-
-/// The far map layer's view-projection over the map `bounds` (world) from
-/// sun direction `sun`, square so its texels are, at `resolution` texels
-/// across; and the world size of one texel. Margins on every side keep the
-/// map's extreme surfaces off its edges and inside its depth range.
-pub(crate) fn far_fit(bounds: (Vec3, Vec3), sun: Vec3, resolution: u32) -> (Mat4, f32) {
+/// The square light-space fit of one world box from `sun`: squared so its
+/// texels are equal across both light axes, a margin of page texels off
+/// every edge, and the depth range reaching [`CASTER_REACH`] toward the sun
+/// so cross-box casters stay in range; and the world size of one texel.
+fn far_box_fit(bounds: (Vec3, Vec3), sun: Vec3) -> (Mat4, f32) {
     let sun = sun.normalize_or_zero();
     let rotation = light_rotation(if sun == Vec3::ZERO { Vec3::NEG_Y } else { sun });
     let (lo, hi) = bounds;
@@ -724,31 +784,31 @@ pub(crate) fn far_fit(bounds: (Vec3, Vec3), sun: Vec3, resolution: u32) -> (Mat4
         max = max.max(light);
     }
     let centre = (min + max) * 0.5;
-    // The margin also leaves room for the receiver bias push, which scales
-    // with the coarser texel.
-    let margin = FAR_MARGIN * FAR_TEXEL_SCALE;
-    let half = ((max.x - min.x).max(max.y - min.y)) * 0.5 + margin;
-    // The box fits into a central sub-region of the layer: `FAR_TEXEL_SCALE`
-    // times fewer texels across it, so distant shadows are deliberately
-    // coarse (low quality at range by design).
-    let view_half = half * FAR_TEXEL_SCALE;
-    let texel = 2.0 * half / (resolution.max(1) as f32 / FAR_TEXEL_SCALE);
+    // A margin of `FAR_PAGE_MARGIN_TEXELS` page texels off every edge,
+    // solved with the half it widens (one texel is the half over 128), so
+    // the cell's extreme surfaces stay off the page's edges and inside its
+    // depth range - with room for the receiver bias push, which scales with
+    // the coarse texel.
+    let extent_half = ((max.x - min.x).max(max.y - min.y)) * 0.5;
+    let half = extent_half * FAR_PAGE_TEXELS as f32
+        / (FAR_PAGE_TEXELS as f32 - 2.0 * FAR_PAGE_MARGIN_TEXELS);
+    let margin = half / (FAR_PAGE_TEXELS as f32 / (2.0 * FAR_PAGE_MARGIN_TEXELS));
     // Right-handed view looks down -Z: depth along the sun is -z.
     let projection = glam::camera::rh::proj::directx::orthographic(
-        centre.x - view_half,
-        centre.x + view_half,
-        centre.y - view_half,
-        centre.y + view_half,
-        // Casters (bricks, players, vehicles) are not part of the map's bounds:
-        // a tall build or a flyer can stand well toward the sun of the map's
-        // highest surface, and would be cut by the near plane and missing from
-        // this layer while still in the cascades - their distant shadow then
-        // faded out over the hand off ramp and never came back. Reach toward
-        // the sun as far as the cascades' casters do.
+        centre.x - half,
+        centre.x + half,
+        centre.y - half,
+        centre.y + half,
+        // Casters (bricks, players, vehicles) stand beyond a cell's own
+        // surfaces: a tall build or a flyer can reach well toward the sun of
+        // the cell's highest surface, and would be cut by the near plane and
+        // missing from this page while still in the cascades - its distant
+        // shadow then vanished at the hand off. Reach toward the sun as far
+        // as the cascades' casters do.
         -max.z - margin - CASTER_REACH,
         -min.z + margin,
     );
-    (projection * rotation, texel)
+    (projection * rotation, 2.0 * half / FAR_PAGE_TEXELS as f32)
 }
 
 /// Shadow map textures, uniforms and caster pipelines. Disabled shadows keep
@@ -779,8 +839,18 @@ pub(crate) struct ShadowMaps {
     /// Per live plane (view 1 and up): its own cascades, while it fits them
     /// this frame (kept from frame to frame as `cascades_after`'s previous).
     views: Vec<(bool, Vec<Cascade>)>,
-    /// The sun direction the cascades were fitted to (normalized).
+    /// The sun direction the cascades were fitted to (normalized): the live
+    /// sun, which the cascades track exactly - they refit and snap every
+    /// frame anyway.
     pub sun: Vec3,
+    /// The far grid's latched sun ([`crate::far_tiles::latch_far_sun`]):
+    /// what the far pages are fitted to, stepping toward the live sun only
+    /// in [`crate::far_tiles::FAR_SUN_LATCH_DEGREES`] increments so a day
+    /// cycle cannot redraw every far page every frame.
+    pub far_sun: Vec3,
+    /// Bumped every time the latched far sun steps: the far pages'
+    /// redraw-all signal (`crate::far_tiles::FarTiles::due`).
+    sun_version: u64,
     /// Per slot, the lamp casting there (a lamp keeps its slot while it
     /// casts, so its kept faces stay valid).
     pub lamps: Vec<Option<Lamp>>,
@@ -805,8 +875,20 @@ pub(crate) struct ShadowMaps {
     /// Per map light face (Dynamic mode): the matrix its cube face was
     /// drawn with, and the map it was drawn from.
     cubes: std::cell::RefCell<CubeCache>,
-    /// The far map layer: what it was drawn from and with.
-    far: std::cell::RefCell<FarMap>,
+    /// The virtualized far coverage: which cells hold pages and which owe a
+    /// redraw (see `crate::far_tiles`).
+    pub(crate) far_tiles: std::cell::RefCell<FarTiles>,
+    /// The receiver's far page table: one [`FarPageEntry`] per slot of the
+    /// tier's far layer, rewritten wholesale every planning frame;
+    /// receivers find their cell's page through the index beside it.
+    pub far_pages: wgpu::Buffer,
+    /// The receiver's page-lookup index ([`crate::far_tiles`]): an
+    /// open-addressing hash over the frame's drawn pages, rewritten
+    /// wholesale beside the table every planning frame. Receivers probe
+    /// it instead of scanning the table - the lookup v0.4.7's whole-map
+    /// fit answered with one uniform read, which paging must not turn
+    /// into a per-fragment scan of every resident page.
+    pub far_index: wgpu::Buffer,
 }
 impl ShadowMaps {
     pub fn new(
@@ -874,10 +956,30 @@ impl ShadowMaps {
             contents: &receivers,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
+        // One caster slot per far page: every resident page draws through
+        // its own, never sharing the single slot a whole-map fit had.
         let caster = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("sun shadow caster matrices"),
-            size: CASTER_STRIDE * (FAR_SLOT + 1) as u64,
+            size: CASTER_STRIDE * (FAR_SLOT + MAX_FAR_PAGES) as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        // The receiver's far page table, wholesale-rewritten every planning
+        // frame (see `FarPageEntry`).
+        let far_pages = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("sun shadow far pages"),
+            size: FAR_PAGE_STRIDE * MAX_FAR_PAGES as u64,
+            usage: wgpu::BufferUsages::UNIFORM
+                | wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        // The receiver's page index, rebuilt beside the table every
+        // planning frame (see `crate::far_tiles::far_index_build`).
+        let far_index = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("sun shadow far page index"),
+            size: FAR_INDEX_SLOTS as u64 * std::mem::size_of::<FarIndexEntry>() as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let caster_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -1119,6 +1221,8 @@ impl ShadowMaps {
             player: ShadowUniform::zeroed_disabled(),
             views: vec![(false, Vec::new()); FITTED_VIEWS - 1],
             sun: Vec3::ZERO,
+            far_sun: Vec3::ZERO,
+            sun_version: 0,
             lamps: Vec::new(),
             drawn: Vec::new(),
             stale: Vec::new(),
@@ -1127,7 +1231,19 @@ impl ShadowMaps {
             dynamic_tiles: Default::default(),
             clear_pipeline,
             map_faces: Default::default(),
-            far: Default::default(),
+            // The tier's page count: its far layer holds
+            // `(resolution / FAR_PAGE_TEXELS)^2` tiles and never grows, so
+            // lower qualities simply page less (16 at 1024, 64 at 2048).
+            far_tiles: {
+                let mut tiles = FarTiles::default();
+                tiles.set_capacity(settings.map_or(MAX_FAR_PAGES, |s| {
+                    let tiles = s.tiles_of(FAR_PAGE_TEXELS) as usize;
+                    (tiles * tiles).clamp(1, MAX_FAR_PAGES)
+                }));
+                std::cell::RefCell::new(tiles)
+            },
+            far_pages,
+            far_index,
             cubes: Default::default(),
         }
     }
@@ -1148,7 +1264,24 @@ impl ShadowMaps {
         });
         let mut uniform = ShadowUniform::zeroed_disabled();
         self.cascades.clear();
-        self.sun = sun.normalize_or_zero();
+        let sun = sun.normalize_or_zero();
+        // Bit-exact, so no sub-ulp drift leaks into a redraw.
+        if sun.to_array().map(f32::to_bits) != self.sun.to_array().map(f32::to_bits) {
+            self.sun = sun;
+            // The far grid's sun latches instead of tracking: a day cycle
+            // turns the sun every frame, and a bit-exact version bump per
+            // frame would redraw every resident far page every frame -
+            // emptying the cache exactly when it should pay off. The latch
+            // steps to the live sun once it has moved a whole
+            // [`crate::far_tiles::FAR_SUN_LATCH_DEGREES`] from it, and each
+            // step redraws every page at once (pages drawn under different
+            // suns would seam where they meet).
+            let latched = crate::far_tiles::latch_far_sun(self.far_sun, sun);
+            if latched.to_array().map(f32::to_bits) != self.far_sun.to_array().map(f32::to_bits) {
+                self.sun_version += 1;
+                self.far_sun = latched;
+            }
+        }
         if let (Some(settings), Some((cascades, forward))) = (self.settings, fitted) {
             self.write_cascades(queue, 0, &mut uniform, &settings, &cascades, forward, eye);
             self.cascades = cascades;
@@ -1250,7 +1383,6 @@ impl ShadowMaps {
             uniform.origin = eye.extend(1.0).to_array();
         }
         self.lamps = slots;
-        (uniform.far_matrix, uniform.far_params) = self.far_fields();
         // Every view reads the player's shadows until it fits its own.
         for view in 0..FITTED_VIEWS {
             queue.write_buffer(
@@ -1333,7 +1465,6 @@ impl ShadowMaps {
             return false;
         };
         let mut uniform = self.player;
-        (uniform.far_matrix, uniform.far_params) = self.far_fields();
         self.write_cascades(
             queue,
             view,
@@ -1411,9 +1542,9 @@ impl ShadowMaps {
         ((MAX_CASCADES * 2 + MAX_LAMPS * FACES + light * FACES + face) as u64 * CASTER_STRIDE)
             as u32
     }
-    /// The far map layer's matrix, after every other slot.
-    pub fn far_offset() -> u32 {
-        (FAR_SLOT as u64 * CASTER_STRIDE) as u32
+    /// Far page `page`'s matrix, after every other slot: one slot per page.
+    pub fn far_offset(page: usize) -> u32 {
+        ((FAR_SLOT + page) as u64 * CASTER_STRIDE) as u32
     }
     /// Writes a map light's cube face matrix for its draw.
     pub fn set_cube_matrix(&self, queue: &wgpu::Queue, light: usize, face: usize, matrix: Mat4) {
@@ -1510,71 +1641,135 @@ impl ShadowMaps {
     pub fn forget_map_faces(&self) {
         self.map_faces.borrow_mut().1.clear();
         *self.cubes.borrow_mut() = CubeCache::default();
-        *self.far.borrow_mut() = FarMap::default();
+        self.far_tiles.borrow_mut().reset();
     }
-    pub fn fit_far_map(&self, bounds: Option<(Vec3, Vec3)>) -> Option<(Mat4, f32)> {
-        let settings = self.settings?;
-        bounds.map(|bounds| far_fit(bounds, self.sun, settings.resolution))
-    }
-
-    /// Refresh the fixed distant map when its projection or geometry changes.
-    pub fn far_map(
+    /// Plans this frame's far pages: assigns the wanted cells (priority,
+    /// then distance from the eye), redraws the due ones - every one when
+    /// the latched sun stepped, at most
+    /// [`crate::far_tiles::FAR_REDRAW_BUDGET`] nearest first otherwise -
+    /// fits each redrawn page to its cell, writes its
+    /// matrix to the page's own caster slot, and refreshes the receiver's
+    /// page table when the drawn entries change. Returns the pages to
+    /// draw this frame; a page mid-queue keeps answering lookups under the
+    /// matrix its depth was rendered with until its redraw lands.
+    pub fn plan_far_pages(
         &self,
         queue: &wgpu::Queue,
-        bounds: Option<(Vec3, Vec3)>,
-        map_sig: u64,
-        casters_sig: u64,
-    ) -> Option<Mat4> {
-        let mut far = self.far.borrow_mut();
-        let fit = self.fit_far_map(bounds);
-        let current = fit.map(|(matrix, _)| (matrix, map_sig, casters_sig));
-        let draw = current
-            .filter(|_| far.drawn != current)
-            .map(|(matrix, _, _)| matrix);
-        far.drawn = current;
-        let fields = match (self.settings, fit) {
-            (Some(s), Some((matrix, texel))) => (
-                matrix.to_cols_array(),
-                // w: one (hardware) texel in map coordinates - the fixed
-                // 4-tap filter keeps its usual width even though the box now
-                // occupies a sub-region of the layer (see `far_fit`).
-                [1.0, s.far_layer() as f32, texel, 1.0 / s.resolution as f32],
-            ),
-            _ => (Mat4::IDENTITY.to_cols_array(), [0.0; 4]),
+        eye: Vec3,
+        wanted: &[FarWant],
+        cell_version: impl Fn(FarCell) -> u64,
+        y_range: impl Fn(FarCell) -> Option<(f32, f32)>,
+    ) -> Vec<FarDraw> {
+        let Some(settings) = self.settings else {
+            return Vec::new();
         };
-        if far.fields != fields {
-            far.fields = fields;
-            self.write_far_fields(queue, fields);
+        let mut tiles = self.far_tiles.borrow_mut();
+        let previous = tiles.drawn().count();
+        tiles.assign(eye, wanted);
+        let due = tiles.due(
+            eye,
+            self.sun_version,
+            cell_version,
+            crate::far_tiles::FAR_REDRAW_BUDGET,
+        );
+        // Assignment only removes drawn entries. Only mark_drawn below
+        // can add or replace one. With neither event, both GPU tables
+        // still match. The per-view uniform is refreshed every frame.
+        if due.is_empty() && tiles.drawn().count() == previous {
+            self.set_far_params(queue, previous);
+            return Vec::new();
         }
-        if let Some(matrix) = draw {
+        let mut draws = Vec::with_capacity(due.len());
+        for &(slot, cell) in &due {
+            let (matrix, texel) = far_page_fit(cell, y_range(cell), self.far_sun);
+            // The page draws through a caster slot of its own: two pages
+            // sharing one slot would leave the last write for every page's
+            // draws (the buffer applies writes in submission order).
             let mut caster = [0.0f32; 20];
             caster[..16].copy_from_slice(&matrix.to_cols_array());
             queue.write_buffer(
                 &self.caster,
-                u64::from(Self::far_offset()),
+                u64::from(Self::far_offset(slot)),
                 bytemuck::bytes_of(&caster),
             );
+            tiles.mark_drawn(slot, (matrix, texel));
+            let (_, tile) = settings.tile_in(FAR_PAGE_TEXELS, settings.far_layer(), slot);
+            draws.push(FarDraw {
+                slot,
+                cell,
+                tile,
+                matrix,
+                texel,
+            });
         }
-        draw
+        // The receiver's page table: every drawn page, the fine tier's first
+        // in slot order, then the coarse tier's. Receivers reach a page
+        // through the lookup index built beside it, keyed by the cell -
+        // the order no longer decides an answer, the fine tier's head
+        // position is only a stable layout. The count (`far_params.x`)
+        // still guards the receiver's reads: past it nothing is written
+        // nor read.
+        let mut table: Vec<FarPageEntry> = Vec::with_capacity(MAX_FAR_PAGES);
+        for level in [crate::far_tiles::FAR_FINE, crate::far_tiles::FAR_COARSE] {
+            for (slot, cell, matrix, texel) in tiles.drawn() {
+                if cell.level != level {
+                    continue;
+                }
+                let (_, tile) = settings.tile_in(FAR_PAGE_TEXELS, settings.far_layer(), slot);
+                table.push(FarPageEntry {
+                    cell: [cell.x, cell.z],
+                    tile: [tile[0], tile[1]],
+                    // Column-major, one column per inner array: matches the
+                    // WGSL `mat4x4<f32>` the receiver reads back.
+                    matrix: matrix.to_cols_array_2d(),
+                    texel,
+                    level: level as u32,
+                    pad: [0.0; 2],
+                });
+            }
+        }
+        drop(tiles);
+        queue.write_buffer(&self.far_pages, 0, bytemuck::cast_slice(&table));
+        // The lookup index beside it: the table's position of every drawn
+        // page keyed by the cell it answers, so a receiver probes straight
+        // to its page instead of scanning the table (see `far_tiles`).
+        // Empty when nothing is drawn - the index empties with it.
+        let keys: Vec<(i32, i32, u32, u32)> = table
+            .iter()
+            .enumerate()
+            .map(|(i, page)| (page.cell[0], page.cell[1], page.level, i as u32))
+            .collect();
+        queue.write_buffer(
+            &self.far_index,
+            0,
+            bytemuck::cast_slice(&far_index_build(&keys)),
+        );
+        self.set_far_params(queue, table.len());
+        draws
     }
-    fn write_far_fields(&self, queue: &wgpu::Queue, (matrix, params): FarFields) {
+    /// How many far pages the receiver's table holds this frame (written
+    /// after planning, before the frame is submitted - only planning knows
+    /// the count), with the layer they are packed in and the filter widths:
+    /// one map texel in map coordinates, and one page texel in page
+    /// coordinates (the plain 4-tap filter's half-step).
+    pub fn set_far_params(&self, queue: &wgpu::Queue, pages: usize) {
+        let Some(settings) = self.settings else {
+            return;
+        };
+        let params = [
+            pages as f32,
+            settings.far_layer() as f32,
+            1.0 / settings.resolution as f32,
+            1.0 / FAR_PAGE_TEXELS as f32,
+        ];
         for view in 0..FITTED_VIEWS {
-            let base = view as u64 * RECEIVER_STRIDE;
             queue.write_buffer(
                 &self.receiver,
-                base + std::mem::offset_of!(ShadowUniform, far_matrix) as u64,
-                bytemuck::bytes_of(&matrix),
-            );
-            queue.write_buffer(
-                &self.receiver,
-                base + std::mem::offset_of!(ShadowUniform, far_params) as u64,
+                view as u64 * RECEIVER_STRIDE
+                    + std::mem::offset_of!(ShadowUniform, far_params) as u64,
                 bytemuck::bytes_of(&params),
             );
         }
-    }
-    /// The far fields every receiver uniform carries this frame.
-    fn far_fields(&self) -> FarFields {
-        self.far.borrow().fields
     }
     /// The map lights' cube faces to draw this frame from `map` (identified
     /// by `key`), at most `budget`, lights in order, marking them drawn; and
@@ -1614,7 +1809,8 @@ impl ShadowUniform {
             map_scale: [1.0; 4],
             map_offset: [0.0; 4],
             map_params: [0.0; 4],
-            far_matrix: Mat4::IDENTITY.to_cols_array(),
+            // x 0: no far pages until planning writes the count (and y..w
+            // with it), so receivers skip the far path meanwhile.
             far_params: [0.0; 4],
         }
     }
@@ -1634,8 +1830,8 @@ mod tests {
     /// wgpu validation panic in `Queue::write_buffer`).
     #[test]
     fn caster_slots_are_distinct_and_inside_the_buffer() {
-        let size = CASTER_STRIDE * (FAR_SLOT + 1) as u64;
-        let mut offsets = vec![ShadowMaps::far_offset()];
+        let size = CASTER_STRIDE * (FAR_SLOT + MAX_FAR_PAGES) as u64;
+        let mut offsets: Vec<u32> = (0..MAX_FAR_PAGES).map(ShadowMaps::far_offset).collect();
         for cascade in 0..MAX_CASCADES {
             offsets.push(ShadowMaps::kept_offset(cascade));
             for view in 0..FITTED_VIEWS {
@@ -1701,7 +1897,7 @@ mod tests {
                 .map(|plane| plane.parent)
                 .collect::<Vec<_>>()
         );
-        let size = CASTER_STRIDE * (FAR_SLOT + 1) as u64;
+        let size = CASTER_STRIDE * (FAR_SLOT + MAX_FAR_PAGES) as u64;
         for view in 1..=p.planes.len() {
             assert!(view < FITTED_VIEWS, "plane view {view} has no shadow slots");
             for cascade in 0..MAX_CASCADES {
@@ -1710,44 +1906,66 @@ mod tests {
                     ShadowMaps::map_offset(view, cascade),
                 ] {
                     assert!(u64::from(offset) + CASTER_SIZE <= size, "view {view}");
-                    assert_ne!(offset, ShadowMaps::far_offset(), "view {view}");
+                    assert!(
+                        offset < ShadowMaps::far_offset(0),
+                        "view {view} overruns into the far pages"
+                    );
                 }
             }
         }
     }
 
     #[test]
-    fn far_fit_holds_every_corner_of_the_map_with_room_to_spare() {
-        let bounds = (
-            Vec3::new(-700.0, -20.0, -500.0),
-            Vec3::new(900.0, 400.0, 650.0),
-        );
-        for sun in [
-            Vec3::new(0.3, -1.0, 0.2),
-            Vec3::new(-0.9, -0.1, 0.4),
-            Vec3::NEG_Y,
+    fn far_page_fit_holds_every_corner_of_its_cell_with_room_to_spare() {
+        for cell in [
+            FarCell::new(0, 0, crate::far_tiles::FAR_FINE),
+            FarCell::new(-3, 5, crate::far_tiles::FAR_FINE),
+            FarCell::new(12, -9, crate::far_tiles::FAR_FINE),
+            FarCell::new(0, 0, crate::far_tiles::FAR_COARSE),
+            FarCell::new(-1, 2, crate::far_tiles::FAR_COARSE),
+            FarCell::new(7, -6, crate::far_tiles::FAR_COARSE),
         ] {
-            let (matrix, texel) = far_fit(bounds, sun, 2048);
-            let (lo, hi) = bounds;
-            for i in 0..8 {
-                let corner = Vec3::new(
-                    if i & 1 == 0 { lo.x } else { hi.x },
-                    if i & 2 == 0 { lo.y } else { hi.y },
-                    if i & 4 == 0 { lo.z } else { hi.z },
-                );
-                let clip = matrix.project_point3(corner);
-                assert!(
-                    clip.x.abs() < 1.0 && clip.y.abs() < 1.0 && clip.z > 0.0 && clip.z < 1.0,
-                    "{sun:?} {corner:?} -> {clip:?}"
-                );
+            // A cell with content over it, and one the fit knows nothing
+            // about yet: both hold their corners with the same margin.
+            for y_range in [None, Some((10.0, 300.0))] {
+                for sun in [
+                    Vec3::new(0.3, -1.0, 0.2),
+                    Vec3::new(-0.9, -0.1, 0.4),
+                    Vec3::NEG_Y,
+                ] {
+                    let (matrix, texel) = far_page_fit(cell, y_range, sun);
+                    let origin = cell.origin_xz();
+                    let (lo_x, lo_z) = (origin.x, origin.y);
+                    let edge = cell.size();
+                    let (lo_y, hi_y) = y_range.unwrap_or((0.0, 0.0));
+                    let (lo, hi) = (
+                        Vec3::new(lo_x, lo_y, lo_z),
+                        Vec3::new(lo_x + edge, hi_y, lo_z + edge),
+                    );
+                    for i in 0..8 {
+                        let corner = Vec3::new(
+                            if i & 1 == 0 { lo.x } else { hi.x },
+                            if i & 2 == 0 { lo.y } else { hi.y },
+                            if i & 4 == 0 { lo.z } else { hi.z },
+                        );
+                        let clip = matrix.project_point3(corner);
+                        assert!(
+                            clip.x.abs() < 1.0
+                                && clip.y.abs() < 1.0
+                                && clip.z > 0.0
+                                && clip.z < 1.0,
+                            "{sun:?} {corner:?} -> {clip:?}"
+                        );
+                    }
+                    // Square, and no coarser than the cell's longest
+                    // diagonal (plus the margin's slack) over the page.
+                    let span = (hi - lo).max_element() * 3f32.sqrt();
+                    assert!(
+                        texel > 0.0 && texel <= span * 1.1 / FAR_PAGE_TEXELS as f32,
+                        "{texel}"
+                    );
+                }
             }
-            // Square and no coarser than the map's longest side plus margins,
-            // times the deliberate far-map coarsening.
-            let span = (hi - lo).max_element() * 3f32.sqrt() + 2.0 * FAR_MARGIN;
-            assert!(
-                texel > 0.0 && texel <= span * FAR_TEXEL_SCALE / 2048.0,
-                "{texel}"
-            );
         }
     }
 

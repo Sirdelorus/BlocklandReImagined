@@ -8,9 +8,9 @@ Players should start with the [tester guide](TESTER-GUIDE.md), [features](FEATUR
 ## Release state
 
 <!-- latest-release:start -->
-Published release [v0.4.7](https://github.com/MaxHastings/BlocklandReImagined/releases/tag/v0.4.7)
-on 2026-11-24T15:02:16Z from [`728520aaabf814e0ddc927426080c2bebe2ab65e`](https://github.com/MaxHastings/BlocklandReImagined/commit/728520aaabf814e0ddc927426080c2bebe2ab65e).
-[Release checksums](https://github.com/MaxHastings/BlocklandReImagined/releases/download/v0.4.7/SHA256SUMS).
+Published release [v0.5.0](https://github.com/MaxHastings/BlocklandReImagined/releases/tag/v0.5.0)
+on 2026-12-17T08:26:02Z from [`df48e2eb291b460e075169727b2014eb3338337f`](https://github.com/MaxHastings/BlocklandReImagined/commit/df48e2eb291b460e075169727b2014eb3338337f).
+[Release checksums](https://github.com/MaxHastings/BlocklandReImagined/releases/download/v0.5.0/SHA256SUMS).
 <!-- latest-release:end -->
 
 Interactive playtest acceptance and the full alpha contract remain open.

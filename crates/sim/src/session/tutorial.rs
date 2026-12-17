@@ -205,7 +205,7 @@ impl Session {
             "The tutorial must be installed before players join"
         );
         ensure!(
-            self.simulation.state().map_id == crate::tutorial::MAP_ID,
+            crate::tutorial::is_map(&self.simulation.state().map_id),
             "The tutorial rules belong to the Tutorial map"
         );
         // Every lesson starts empty-handed; tools come from the item bricks.
@@ -257,6 +257,50 @@ impl Session {
             self.weapons.equip(ActorId(owner), None)?;
         }
         self.notify(owner, super::Notice::PutAway);
+        Ok(())
+    }
+
+    /// The minigames' `cancel_building` for one living member (v21's
+    /// `updateEnableBuilding`, allGameScripts.cs:23141): the game turned
+    /// building off. The ghost (`%player.tempBrick`) is deleted and the
+    /// mounted brick image comes off — v21 checks the datablock first, so a
+    /// tool or a can in hand is not building and stays — and the client
+    /// empties its brick cart ([`super::Notice::BuildingCancelled`]), as
+    /// v21's per-slot `MsgSetInvData(0)` reaches it. Joining a disabled
+    /// game never gets here (v21's `addMember` only sends the flag), so a
+    /// cart bought before joining survives.
+    pub(super) fn cancel_building(&mut self, owner: OwnerId) -> Result<()> {
+        self.set_ghost_brick(owner, None)?;
+        let mut hand = self
+            .peers
+            .get(&owner)
+            .context("No such player")?
+            .tutorial
+            .hand;
+        hand.stocked = false;
+        hand.equipped = false;
+        hand.ghost = false;
+        self.set_brick_hand(owner, hand)?;
+        self.notify(owner, super::Notice::BuildingCancelled);
+        Ok(())
+    }
+
+    /// The minigames' `unmount_paint` for one living member (v21's
+    /// `updateEnablePainting`): the game turned painting off and a spray
+    /// can is in hand. v21 checks the mounted image's name for "SprayCan";
+    /// every BRI paint and FX can mounts a `*spraycanimage` datablock.
+    /// Nothing is sent — the client's paint box stows on the replicated
+    /// flag, as `clientCmdSetPaintingDisabled` does.
+    pub(super) fn unmount_paint(&mut self, owner: OwnerId) -> Result<()> {
+        let can = self
+            .weapons
+            .image_state(ActorId(owner), 0)
+            .is_some_and(|(image, _)| {
+                image.id == SPRAY_CAN_IMAGE || FX_CAN_IMAGES.contains(&image.id.as_str())
+            });
+        if can {
+            self.weapons.equip(ActorId(owner), None)?;
+        }
         Ok(())
     }
 

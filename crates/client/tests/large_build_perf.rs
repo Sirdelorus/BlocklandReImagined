@@ -603,7 +603,7 @@ fn with_bots(root: &Path, overlay: &Path) -> Result<Overlay> {
             std::fs::copy(root.join(list), &to)?;
         }
     }
-    bri_client::add_ons::set_enabled(overlay, "blockhead_bot", true)?;
+    bri_client::add_ons::set_enabled(overlay, "bot_blockhead", true)?;
     Ok(guard)
 }
 /// Recreates `from` at `to`, hard-linking each file (copying when the two
@@ -643,11 +643,11 @@ fn bot_overlay_turns_the_add_on_on_without_touching_the_content() -> Result<()> 
     let scratch = std::env::temp_dir().join(format!("bri-bot-overlay-{}", std::process::id()));
     let (root, overlay) = (scratch.join("content"), scratch.join("state/content"));
     let _ = std::fs::remove_dir_all(&scratch);
-    let bot = root.join("addons/blockhead_bot");
+    let bot = root.join("addons/bot_blockhead");
     std::fs::create_dir_all(bot.join("assets"))?;
     for file in ["package.json", "assets/bots.json"] {
         std::fs::copy(
-            workspace.join("packages/blockhead_bot").join(file),
+            workspace.join("packages/bot_blockhead").join(file),
             bot.join(file),
         )?;
     }
@@ -655,12 +655,12 @@ fn bot_overlay_turns_the_add_on_on_without_touching_the_content() -> Result<()> 
     let on = |at: &Path| {
         bri_package::library::Library::scan(at)
             .ok()
-            .and_then(|l| l.get("blockhead_bot").map(|e| e.enabled))
+            .and_then(|l| l.get("bot_blockhead").map(|e| e.enabled))
     };
     let (in_overlay, in_root) = (on(&overlay), on(&root));
     // A package's files must resolve inside it (`content::contained`).
     let inside = overlay
-        .join("addons/blockhead_bot/assets/bots.json")
+        .join("addons/bot_blockhead/assets/bots.json")
         .canonicalize()?
         .starts_with(overlay.canonicalize()?);
     drop(guard);

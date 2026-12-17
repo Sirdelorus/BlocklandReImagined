@@ -2924,7 +2924,7 @@ mod tests {
     #[test]
     fn typed_hold_with_an_independent_native_script_attack_keeps_combat_fallback() {
         let pack = bri_weapons::Pack::from_json(include_bytes!(
-            "../../../../../packages/showcase/gravity-gun-tool/assets/weapons.json"
+            "../../../../../packages/showcase/gravity-gun/content/assets/weapons.json"
         ))
         .unwrap();
         let mut image = pack.images.values().next().unwrap().clone();

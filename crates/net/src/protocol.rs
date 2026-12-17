@@ -268,6 +268,10 @@ pub enum DownloadRequest {
     Environment,
     /// The file listing of one offered package, by package hash.
     Listing { hash: String },
+    /// The files one offered package streams on demand, by package id:
+    /// the ones its identity and listing leave out, each with the size and
+    /// hash its bytes are fetched and checked as.
+    StreamManifest { id: String },
     /// Bytes of one file of an offered package, by file hash.
     Object {
         sha256: String,
@@ -279,6 +283,7 @@ pub enum DownloadRequest {
 pub enum DownloadReply {
     Environment(Vec<bri_package::environment::PackageRef>),
     Listing(Box<bri_package::sync::Listing>),
+    StreamManifest(Vec<bri_package::sync::FileEntry>),
     Object(#[serde(with = "serde_bytes")] Vec<u8>),
     Refused(String),
 }
@@ -577,23 +582,26 @@ pub struct RemotePose {
     pub archetype: bri_sim::archetype::ArchetypeId,
     /// None for the normal size.
     pub scale: Option<f32>,
-    /// A movement controller's animation intent and the heading it turned
-    /// the body to, so others see Mario's triple jump facing his own way;
-    /// none for a body whose controller state is blank. Its memory stays
-    /// the owner's. Last and left out when none, so an ordinary pose
-    /// costs no byte for it.
+    /// A movement controller's animation intent, heading and jump-flight
+    /// provenance; none for a body whose controller state and jump signal
+    /// are blank. Its memory stays the owner's. Omitted when none, so an
+    /// ordinary pose costs no byte for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub controller: Option<RemoteController>,
 }
-/// The part of [`bri_sim::archetype::ControllerState`] others draw, and the part
-/// of [`bri_sim::player::Posture`] they draw too: whether the body lies prone
-/// and how far it leans in hundredths (-100 fully left to 100 fully right).
-/// The one trailing pose field, so a pose of an upright body with a blank
-/// controller still costs no byte (two skipped trailing fields would shift).
+/// The part of [`bri_sim::archetype::ControllerState`] others draw, and the
+/// part of [`bri_sim::player::Posture`] they draw too: whether the body lies
+/// prone and how far it leans in hundredths (-100 fully left to 100 fully
+/// right). It also carries ordinary jump-flight provenance. Its optional
+/// trailing posture field is omitted for an upright body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteController {
     pub intent: u8,
     pub heading: Option<i16>,
+    /// An accepted ordinary jump started this flight. Kept separate from
+    /// velocity so ramps and other brief contact losses do not invent jumps.
+    #[serde(default)]
+    pub jump_flight: bool,
     /// Last and left out when upright, so a controller costs what it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub posture: Option<RemotePosture>,
@@ -643,9 +651,10 @@ impl RemotePose {
                     .controller
                     .filter(|c| c.intent != 0 || c.heading.is_some());
                 let posed = p.posture.prone || p.posture.lean != 0.0 || p.posture.climbing;
-                (controller.is_some() || posed).then(|| RemoteController {
+                (controller.is_some() || posed || p.jump.jump_flight).then(|| RemoteController {
                     intent: controller.map_or(0, |c| c.intent),
                     heading: controller.and_then(|c| c.heading),
+                    jump_flight: p.jump.jump_flight,
                     posture: posed.then(|| RemotePosture {
                         prone: p.posture.prone,
                         lean: (p.posture.lean * 100.0).round().clamped(-100.0, 100.0) as i8,
@@ -677,6 +686,7 @@ impl RemotePose {
                 jetting: self.flags & Self::JETTING != 0,
                 jump: bri_sim::player::JumpState {
                     jet_flight: self.flags & Self::JET_FLIGHT != 0,
+                    jump_flight: self.controller.is_some_and(|c| c.jump_flight),
                     ..Default::default()
                 },
                 archetype: self.archetype,

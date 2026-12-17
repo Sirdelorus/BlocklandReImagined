@@ -18,12 +18,14 @@ python tools/build_npc_reactions.py --download --output content/addons/npc_popcu
 is `%LOCALAPPDATA%/BlocklandReImagined/audio-cache/npc-reactions-v1`. It survives
 worktree cleanup. A changed source fails its pinned hash rather than silently
 replacing a reference. The builder refuses to overwrite directories it did not
-create. It creates the shared recording package and a server-only
-`npc_popculture_rules` companion. Enable **NPC Pop-Culture Reactions** in Add-Ons;
-the companion follows automatically. No save edit or new game mode is needed.
+create. It creates one co-located Add-On folder — the shared recording package
+in `content/` and the server-only `npc_popculture_rules` policy in `server/`,
+beside one `addon.json`, the layout docs/modding/co-located-addons.md describes.
+Enable **NPC Pop-Culture Reactions** in Add-Ons; the companion follows
+automatically. No save edit or new game mode is needed.
 For an existing generated content directory use its absolute path as `--output`.
 
-`audition.html` in the generated recording package plays every processed clip.
+`audition.html` in the generated Add-On's `content/` folder plays every processed clip.
 It is a listening handoff, not evidence that every clip has been auditioned or
 cleared. The processing is mono PCM16/22.05 kHz, explicit catalog excerpts,
 silence trimming with margins, DC removal, bounded RMS/peak normalization and
@@ -81,4 +83,4 @@ receipt; this default does not assert that source rights have been verified.
 Network access, copyrighted assets and source-game installations are unnecessary
 for the ordinary test suite. Check native imported clips with `bri-addon-check`
 and use the ten-minute probe documented in the gameplay progress entry with
-`BRI_DRIVE_ADDONS=blockhead_bot,gamemode_slayer,gamemode_slayer_ctf,weapon_hegrenade,npc_popculture`.
+`BRI_DRIVE_ADDONS=bot_blockhead,gamemode_slayer,gamemode_slayer_ctf,weapon_hegrenade,npc_popculture`.

@@ -78,6 +78,7 @@ fn session() -> Session {
                 collision,
                 shape,
                 indestructible: false,
+                terrain: false,
                 special: Default::default(),
                 reflection: None,
                 link: None,

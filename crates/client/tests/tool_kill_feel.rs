@@ -345,6 +345,7 @@ async fn kills_on_every_screen(f: &HostContent) -> Result<()> {
             client,
             host: Some(server),
             mods: Default::default(),
+            stream_source: None,
         },
     )
     .await?;
@@ -356,6 +357,7 @@ async fn kills_on_every_screen(f: &HostContent) -> Result<()> {
             client,
             host: None,
             mods: Default::default(),
+            stream_source: None,
         },
     )
     .await?;

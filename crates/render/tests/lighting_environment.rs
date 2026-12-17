@@ -19,7 +19,8 @@ fn a_changed_environment_relights_the_maps_lightmaps() -> Result<()> {
     let (device, queue) = gpu()?;
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let (width, height) = (128u32, 128u32);
-    let mut renderer = SceneRenderer::with_settings(&device, format, 1, Some(ShadowSettings::LOW));
+    let mut renderer =
+        SceneRenderer::with_settings(&device, format, 1, Some(ShadowSettings::LOW), false);
     let sun = Vec3::new(0.0, -1.0, 1.0);
     let map = renderer.upload(&device, &queue, &floor(sun, 0.6))?;
     let mut camera = Camera::perspective([0., 22., 0.1], [0., 0., 0.], 1.0, 1.4, 0.05, 400.0);
@@ -115,7 +116,7 @@ fn water_follows_the_live_day_night_environment() -> Result<()> {
             false,
             |_, _| None,
         )?;
-        let mut renderer = SceneRenderer::with_settings(&device, format, 1, None);
+        let mut renderer = SceneRenderer::with_settings(&device, format, 1, None, false);
         let mesh = renderer.upload(&device, &queue, &scene)?;
         for mode in [0.0, 3.0] {
             for distance in [12.0, 100.0] {
@@ -166,6 +167,93 @@ fn water_follows_the_live_day_night_environment() -> Result<()> {
     Ok(())
 }
 
+/// The Environment picker creates planes, not native WaterBlocks. Check both
+/// authored pigment modes as well as the intentionally self-lit Lava control.
+#[test]
+fn picked_water_darkens_at_night_except_lava() -> Result<()> {
+    use bri_content::environment_pack::Water;
+    use bri_content::scene::Plate;
+    use bri_render::environment_planes::{Planes, append};
+
+    let (device, queue) = gpu()?;
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let target = color_target(&device, format, 128, 128);
+    let mut renderer = SceneRenderer::with_settings(&device, format, 1, None, false);
+    let picture = Image {
+        file: "white.png".into(),
+        source: "fixture".into(),
+        package: None,
+        sha256: "0".repeat(64),
+        width: 1,
+        height: 1,
+    };
+    for (label, color_multiply, kill, color) in [
+        ("Brick", false, false, [0.55, 0.7, 1.0, 0.7]),
+        ("White", true, false, [1.0, 1.0, 1.0, 0.5]),
+        ("Lava", true, true, [1.0; 4]),
+    ] {
+        let water = Water {
+            id: label.into(),
+            label: label.into(),
+            thumbnail: picture.clone(),
+            top: picture.clone(),
+            bottom: picture.clone(),
+            loops_per_unit: 0.15,
+            color,
+            overlay_color: [0.; 4],
+            color_multiply,
+            height: 0.0,
+            kill,
+            scroll: [0.; 2],
+        };
+        let mut scene = SceneData::default();
+        append(
+            &mut scene,
+            &Plate {
+                min: [-20.0; 2],
+                max: [20.0; 2],
+                top: 0.0,
+            },
+            &Planes {
+                ground: None,
+                water: Some(Some((&water, color, 0.0))),
+            },
+            None,
+            Some((SceneImage::white(), SceneImage::white())),
+        );
+        let mesh = renderer.upload(&device, &queue, &scene)?;
+        for mode in [0.0, 3.0] {
+            let mut camera = Camera::perspective([0., 12., 0.1], [0.; 3], 1.0, 1.0, 0.05, 100.);
+            camera.sun_direction = [0.0, -1.0, 0.0, 0.0];
+            camera.sun_color = [0.6, 0.6, 0.6, 1.0];
+            camera.ambient = [0.3, 0.3, 0.3, mode];
+            let mut brightness = |camera: &Camera| -> Result<u32> {
+                renderer.update_camera(&queue, camera);
+                let pixels = render(&device, &queue, &mut renderer, &target, &[&mesh], &[], &[])?;
+                let middle = (64 * 128 + 64) * 4;
+                Ok(pixels[middle..middle + 3]
+                    .iter()
+                    .map(|&c| u32::from(c))
+                    .sum())
+            };
+            let day = brightness(&camera)?;
+            camera.sun_color = [0.01, 0.01, 0.02, 0.0];
+            camera.ambient = [0.02, 0.025, 0.04, mode];
+            let night = brightness(&camera)?;
+            assert!(day > 100, "{label} mode={mode} did not draw");
+            if kill {
+                assert!(
+                    day.abs_diff(night) <= 3,
+                    "{label} mode={mode}: {day} / {night}"
+                );
+            } else {
+                assert!(night * 3 < day, "{label} mode={mode}: {day} / {night}");
+            }
+        }
+    }
+    Ok(())
+}
+
 // "Sky: Enhanced": the procedural atmosphere follows the real sun, Original
 // keeps the map's own sky textures, and far geometry fogs toward whichever sky
 // is drawn.
@@ -192,6 +280,7 @@ fn sky_with(fog_start: f32, bottom: bool) -> SceneData {
         faces.push(Image {
             file: format!("face-{i}.png"),
             source: format!("face-{i}"),
+            package: None,
             sha256: "0".repeat(64),
             width: 1,
             height: 1,
@@ -242,7 +331,8 @@ impl Shot {
 fn shoot(sun: Vec3, scene: &SceneData, extra: Option<&SceneData>) -> Result<Shot> {
     let (device, queue) = gpu()?;
     let format = wgpu::TextureFormat::Rgba8Unorm;
-    let mut renderer = SceneRenderer::with_settings(&device, format, 1, Some(ShadowSettings::LOW));
+    let mut renderer =
+        SceneRenderer::with_settings(&device, format, 1, Some(ShadowSettings::LOW), false);
     let target = color_target(&device, format, SIZE.0, SIZE.1);
     let sky = renderer.upload(&device, &queue, scene)?;
     let uploaded = extra
@@ -283,19 +373,19 @@ enum Occlusion {
 /// A floor meeting a wall ahead of the camera, with a half-transparent red
 /// pane (drawn after the occlusion) over the left half of the crease.
 fn occlusion_frame(order: Occlusion) -> Result<Vec<u8>> {
-    occlusion_case(order, 1, false, false, false, false)
+    occlusion_case(order, 1, false, false, None, false)
 }
 fn occlusion_case(
     order: Occlusion,
     samples: u32,
     glow: bool,
     fog: bool,
-    soft: bool,
+    sky: Option<(bool, f32)>,
     hidden_glow: bool,
 ) -> Result<Vec<u8>> {
     let (device, queue) = gpu()?;
     let format = wgpu::TextureFormat::Rgba8Unorm;
-    let mut renderer = SceneRenderer::with_settings(&device, format, samples, None);
+    let mut renderer = SceneRenderer::with_settings(&device, format, samples, None, false);
     let target = color_target(&device, format, SIZE.0, SIZE.1);
     let mut floor = cuboid(Vec3::new(-20., -1., -2.), Vec3::new(20., 0., 30.));
     let mut wall = cuboid(Vec3::new(-20., 0., 8.), Vec3::new(20., 6., 9.));
@@ -326,9 +416,10 @@ fn occlusion_case(
     let scenes: Vec<&GpuScene> = scenes.iter().collect();
     let mut camera = Camera::perspective([0., 2., 0.], [0., 0.5, 8.], 1.0, 1.0, 0.1, 200.0);
     camera.ambient = [0.7, 0.7, 0.7, 1.0];
-    if soft {
+    if let Some((tint, direct)) = sky {
+        camera.sun_color = [direct, direct, direct, 0.0];
         camera.sky_bands = [[[0.2, 0.5, 0.9, 1.0]; 8]; 16];
-        camera.set_sky_ambient(true);
+        camera.set_sky_ambient(tint);
     }
     if fog {
         camera.atmosphere = [0.0, 0.5, 0.0, 1.0];
@@ -414,8 +505,8 @@ fn ambient_occlusion_darkens_creases_and_off_draws_as_before() -> Result<()> {
 fn glow_faces_keep_their_light_with_ao_with_and_without_msaa() -> Result<()> {
     for samples in [1, 4] {
         assert_eq!(
-            occlusion_case(Occlusion::Off, samples, true, false, false, false)?,
-            occlusion_case(Occlusion::BeforeBlended, samples, true, false, false, false)?
+            occlusion_case(Occlusion::Off, samples, true, false, None, false)?,
+            occlusion_case(Occlusion::BeforeBlended, samples, true, false, None, false)?
         );
     }
     Ok(())
@@ -423,25 +514,36 @@ fn glow_faces_keep_their_light_with_ao_with_and_without_msaa() -> Result<()> {
 #[test]
 fn occlusion_disappears_in_complete_fog() -> Result<()> {
     assert_eq!(
-        occlusion_case(Occlusion::Off, 1, false, true, false, false)?,
-        occlusion_case(Occlusion::BeforeBlended, 1, false, true, false, false)?
+        occlusion_case(Occlusion::Off, 1, false, true, None, false)?,
+        occlusion_case(Occlusion::BeforeBlended, 1, false, true, None, false)?
     );
     Ok(())
 }
 #[test]
 fn sky_tinted_floor_and_walls_never_get_brighter() -> Result<()> {
-    let off = occlusion_case(Occlusion::Off, 1, false, false, false, false)?;
-    let soft = occlusion_case(Occlusion::Off, 1, false, false, true, false)?;
+    // In direct sun 0.7 ambient + 0.7 direct clips the white floor.
+    // Keep the full-sun comparison and also measure the tint below clipping.
+    let frame =
+        |tint, direct| occlusion_case(Occlusion::Off, 1, false, false, Some((tint, direct)), false);
+    let bright = frame(false, 0.7)?;
+    let tinted = frame(true, 0.7)?;
+    assert!(tinted.iter().zip(&bright).all(|(a, b)| a <= b));
+    let off = frame(false, 0.2)?;
+    let soft = frame(true, 0.2)?;
     assert!(soft.iter().zip(&off).all(|(a, b)| a <= b));
-    assert_ne!(soft, off);
+    // A blue sky must visibly lower red on the floor while preserving blue.
+    // A single rounding difference anywhere in the image is insufficient.
+    assert!(soft.chunks_exact(4).zip(off.chunks_exact(4)).any(|(a, b)| {
+        a[0].saturating_add(5) < b[0] && a[2] == b[2] && a[0] < a[1] && a[1] < a[2]
+    }));
     Ok(())
 }
 
 #[test]
 fn glow_behind_the_floor_does_not_exempt_the_floor_from_ao() -> Result<()> {
     assert_eq!(
-        occlusion_case(Occlusion::BeforeBlended, 1, false, false, false, false)?,
-        occlusion_case(Occlusion::BeforeBlended, 1, false, false, false, true)?
+        occlusion_case(Occlusion::BeforeBlended, 1, false, false, None, false)?,
+        occlusion_case(Occlusion::BeforeBlended, 1, false, false, None, true)?
     );
     Ok(())
 }
@@ -456,8 +558,6 @@ fn roofs_block_sky_tint_and_moving_roofs_do_not_leave_cached_shade() -> Result<(
     let target = color_target(&device, format, 128, 128);
     for mode in [1.0, 3.0] {
         let mut renderer = SceneRenderer::new(&device, format);
-        // A change (the roof) must show the same frame here.
-        renderer.sky_exposure_budget(9);
         let floor = renderer.upload(
             &device,
             &queue,
@@ -473,7 +573,11 @@ fn roofs_block_sky_tint_and_moving_roofs_do_not_leave_cached_shade() -> Result<(
         camera.sun_color = [0.; 4];
         camera.sky_bands = [[[0.2, 0.5, 0.9, 1.0]; 8]; 16];
         let mut moving = GpuInstances::new(&device, 1)?;
-        let mut frame = |soft: bool, covered: bool, moving: &GpuInstances| -> Result<Vec<u8>> {
+        let mut frame = |renderer: &mut SceneRenderer,
+                         soft: bool,
+                         covered: bool,
+                         moving: &GpuInstances|
+         -> Result<Vec<u8>> {
             camera.set_sky_ambient(soft);
             renderer.update_camera(&queue, &camera);
             let persistent = if covered {
@@ -507,8 +611,8 @@ fn roofs_block_sky_tint_and_moving_roofs_do_not_leave_cached_shade() -> Result<(
             read_back(&device, &queue, encoder, &target)
         };
         let centre = |p: &[u8]| p[(64 * 128 + 64) * 4..(64 * 128 + 64) * 4 + 3].to_vec();
-        let original = frame(false, false, &moving)?;
-        let open = frame(true, false, &moving)?;
+        let original = frame(&mut renderer, false, false, &moving)?;
+        let open = frame(&mut renderer, true, false, &moving)?;
         assert!(
             centre(&open)[0] + 20 < centre(&original)[0],
             "open sky tints the floor"
@@ -517,19 +621,55 @@ fn roofs_block_sky_tint_and_moving_roofs_do_not_leave_cached_shade() -> Result<(
             open.iter().zip(&original).all(|(a, b)| a <= b),
             "nothing brightens"
         );
+        // The normal budget refreshes one direction per frame. Cancel
+        // halfway through a roof build, then build it again. Neither the
+        // unfinished field nor the cancelled work may leak into the view.
+        for _ in 0..4 {
+            assert_eq!(
+                frame(&mut renderer, true, true, &moving)?,
+                open,
+                "partial field"
+            );
+        }
         assert_eq!(
-            centre(&frame(true, true, &moving)?),
+            frame(&mut renderer, true, false, &moving)?,
+            open,
+            "cancelled roof"
+        );
+        for _ in 0..8 {
+            assert_eq!(
+                frame(&mut renderer, true, true, &moving)?,
+                open,
+                "pending roof"
+            );
+        }
+        assert_eq!(
+            centre(&frame(&mut renderer, true, true, &moving)?),
             centre(&original),
             "roof preserves indoor ambient"
         );
+        for _ in 0..8 {
+            assert_eq!(
+                centre(&frame(&mut renderer, true, false, &moving)?),
+                centre(&original),
+                "pending removal"
+            );
+        }
         assert_eq!(
-            frame(true, false, &moving)?,
+            frame(&mut renderer, true, false, &moving)?,
             open,
-            "removing a build refreshes exposure"
+            "complete removal"
         );
+        // At the full budget an edit still takes effect in one frame.
+        renderer.sky_exposure_budget(9);
+        assert_eq!(
+            centre(&frame(&mut renderer, true, true, &moving)?),
+            centre(&original)
+        );
+        assert_eq!(frame(&mut renderer, true, false, &moving)?, open);
         moving.update(&queue, &[SceneTransform::default()])?;
         assert_eq!(
-            centre(&frame(true, false, &moving)?),
+            centre(&frame(&mut renderer, true, false, &moving)?),
             centre(&original),
             "moving roof blocks sky"
         );
@@ -541,13 +681,13 @@ fn roofs_block_sky_tint_and_moving_roofs_do_not_leave_cached_shade() -> Result<(
             }],
         )?;
         assert_eq!(
-            frame(true, false, &moving)?,
+            frame(&mut renderer, true, false, &moving)?,
             open,
             "moving away restores exposure"
         );
         moving.update(&queue, &[])?;
         assert_eq!(
-            frame(true, false, &moving)?,
+            frame(&mut renderer, true, false, &moving)?,
             open,
             "removal clears the moving overlay"
         );

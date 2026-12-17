@@ -2675,6 +2675,7 @@ fn pack_water(id: &str, kill: bool) -> bri_content::environment_pack::Water {
     let image = bri_content::environment::Image {
         file: format!("{id}.png"),
         source: id.into(),
+        package: None,
         sha256: "0".repeat(64),
         width: 1,
         height: 1,

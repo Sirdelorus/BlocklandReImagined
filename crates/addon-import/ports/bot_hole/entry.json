@@ -1,0 +1,53 @@
+{
+  "addon": "Bot_Hole",
+  "title": "Hole Bots",
+  "port": "bot_hole",
+  "status": "partial",
+  "sha256": [
+    "500b917ca1f62f71e5a4c43f8c1097478e71d974e9adddb9cd04d88a3aa80220"
+  ],
+  "covers": {
+    "AIPlayer::lookAtPlayer": {
+      "throttled": "hEventLastLookTime\\s*\\+\\s*600\\s*>\\s*getSimTime\\s*\\(\\s*\\)"
+    },
+    "AIPlayer::lookAtBrick": {
+      "aims_at_named_brick": "setAimLocation\\s*\\(\\s*%tBrick\\.getPosition\\s*\\(\\s*\\)\\s*\\)"
+    },
+    "AIPlayer::goToBrick": {
+      "paths_to_named_brick": "hPathBrick\\s*=\\s*%tBrick"
+    },
+    "AIPlayer::setRunSpeed": {
+      "sets_speed": "setMoveSpeed\\s*\\(\\s*%speed\\s*\\)"
+    },
+    "AIPlayer::playGesture": {
+      "gesture_table": "\\$holeBotGestures\\s*\\[\\s*%list\\s*\\]"
+    },
+    "AIPlayer::setActivateDirection": {
+      "stores_facing": "hActivateDirection\\s*=\\s*%dir"
+    },
+    "fxDTSBrick::setBotType": {
+      "respawn_guard": "hLastSpawnTime\\s*\\+\\s*500"
+    },
+    "AIPlayer::SetIdleBehavior": {
+      "idle_table": "\\$hBotIdleEvent\\s*\\[\\s*%list\\s*\\]"
+    },
+    "AIPlayer::dropItem": {
+      "chance_drop": "schedulePop\\s*\\("
+    },
+    "AIPlayer::setWeapon": {
+      "puts_away": "unMountImage\\s*\\(\\s*0\\s*\\)"
+    },
+    "AIPlayer::setTeam": {
+      "team_list": "%aList\\[\\s*%a\\+\\+\\s*\\]\\s*=\\s*\"neutral\""
+    },
+    "AIPlayer::setRandomAppearance": {
+      "skin_pool": "getRandomBotSkinColor\\s*\\(\\s*\\)"
+    },
+    "AIPlayer::setAppearance": {
+      "blockhead_look": "%obj\\.llegColor\\s*=\\s*\"0\\.2\\s+0\\s+0\\.8\\s+1\""
+    }
+  },
+  "tests": [
+    "crates/addon-import/tests/bot_holes.rs the_hole_port_applies_with_its_rules_beside_the_import"
+  ]
+}

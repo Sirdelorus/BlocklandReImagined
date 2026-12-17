@@ -17,7 +17,7 @@ use glam::{Quat, Vec3};
 use rapier3d::prelude::*;
 use std::path::Path;
 
-const SLIDES: &str = "0a885afb52ad3e873315d260a0a19e94630a1c61bde8c0e6a62d3bd4721aee5c.world.json";
+const SLIDES: &str = "Mr.Block's Slides.world.json";
 /// Every `stride`th case of the save, a spread over the whole tower that
 /// runs in a few seconds; `BRI_SLIDES_FULL=1` runs every case (a minute in
 /// release).

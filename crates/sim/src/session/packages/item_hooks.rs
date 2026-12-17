@@ -51,8 +51,13 @@ pub(in crate::session) struct ItemHooks {
 }
 
 /// Whether `package` may speak for `id` (`namespace:kind/name`): its own
-/// content, a dependency's or an enabled optional dependency's.
+/// content, a dependency's or an enabled optional dependency's. The base
+/// game's content (`v20.kind.name`) belongs to the game itself, so any
+/// running Add-On may use it - as every op but this gate already does.
 pub(in crate::session) fn owns(catalog: &Catalog, package: &str, id: &str) -> bool {
+    if id.starts_with("v20.") {
+        return true;
+    }
     catalog.uses(package, id.split(':').next().unwrap_or_default())
 }
 

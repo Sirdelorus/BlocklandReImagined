@@ -103,6 +103,8 @@ pub struct AddOnPanel {
     view: View,
     /// The panel shown: its package, id and controls, for events.
     shown: PanelView,
+    /// A list the rules let a field filter, as (field id, list node).
+    filters: Vec<(String, crate::view::NodeId)>,
 }
 
 /// Where a text or list item stands: its own place if the rules gave one,
@@ -347,6 +349,8 @@ impl AddOnPanel {
                 }
             }
         }
+        // A list's bound filter field, by the list node it keeps in step with.
+        let mut filters = Vec::new();
         for item in &shown.items {
             if let PanelItemView::List {
                 id,
@@ -355,6 +359,7 @@ impl AddOnPanel {
                 icons,
                 color,
                 back,
+                filter,
                 ..
             } = item
                 && let Some(n) = view.id(&format!("{LIST}{id}"))
@@ -370,10 +375,17 @@ impl AddOnPanel {
                     .map(|(i, r)| (r.clone(), i as i64))
                     .collect();
                 view.select(n, selected.map(i64::from));
+                if let Some(f) = filter {
+                    filters.push((f.clone(), n));
+                }
             }
         }
         view.relayout();
-        Self { view, shown }
+        Self {
+            view,
+            shown,
+            filters,
+        }
     }
 
     /// Every field's text and list's pick, as the panel stands.
@@ -437,6 +449,30 @@ impl AddOnPanel {
         });
     }
 
+    /// Keep only `list`'s rows matching `query`, as its bound field filters
+    /// them in the client; the pick, stored by row id, survives a filter that
+    /// hides it.
+    fn refilter(&mut self, list: crate::view::NodeId, query: &str) {
+        for item in &self.shown.items {
+            if let PanelItemView::List { id, rows, .. } = item
+                && self.view.id(&format!("{LIST}{id}")) == Some(list)
+            {
+                let all: Vec<(String, i64)> = rows
+                    .iter()
+                    .enumerate()
+                    .map(|(i, r)| (r.clone(), i as i64))
+                    .collect();
+                let kept: Vec<(String, i64)> = crate::view::filter_popup_items(&all, query)
+                    .into_iter()
+                    .map(|i| all[i].clone())
+                    .collect();
+                self.view.state(list).items = kept;
+                // A new search starts at the top of what it kept.
+                self.view.state(list).scroll_y = 0;
+            }
+        }
+    }
+
     /// The list id a panel list's node stands for.
     fn list_id(&self, node: crate::view::NodeId) -> Option<String> {
         self.view
@@ -476,6 +512,18 @@ impl Screen for AddOnPanel {
             self.close(core);
             return true;
         }
+        // Enter applies the panel's one list at its current pick (a panel
+        // with several lists has no single answer to apply).
+        if matches!(key, Key::Return | Key::NumpadEnter) {
+            let mut lists = self.shown.items.iter().filter_map(|item| match item {
+                PanelItemView::List { id, .. } => Some(id.clone()),
+                _ => None,
+            });
+            if let (Some(id), None) = (lists.next(), lists.next()) {
+                self.send(&id, core);
+                return true;
+            }
+        }
         false
     }
     fn on_event(&mut self, ev: &ViewEvent, core: &mut Core) {
@@ -505,6 +553,18 @@ impl Screen for AddOnPanel {
             EventKind::Changed => {
                 if let Some(id) = name.strip_prefix(LIST) {
                     self.send(id, core);
+                } else if let Some(field_id) = name.strip_prefix(FIELD) {
+                    // A field a list binds as its filter keeps the rows matching.
+                    let query = self.view.edit_text(ev.node);
+                    let lists: Vec<crate::view::NodeId> = self
+                        .filters
+                        .iter()
+                        .filter(|(bound, _)| bound == field_id)
+                        .map(|(_, list_node)| *list_node)
+                        .collect();
+                    for list_node in lists {
+                        self.refilter(list_node, &query);
+                    }
                 }
             }
             EventKind::Drop => {
@@ -533,6 +593,67 @@ impl Screen for AddOnPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::{Settings, UiAction};
+    use crate::ui::{Ui, UiConfig};
+
+    fn fixture() -> Ui {
+        let mut ui = Ui::new(
+            crate::testing::screens_pack(),
+            UiConfig {
+                size: (1024, 768),
+                scale: Some(1.0),
+                platform: crate::binds::Platform::Windows,
+            },
+            Settings {
+                binds: Some(vec![]),
+                ..Default::default()
+            },
+        );
+        ui.core.cmds.clear();
+        ui.drain_actions();
+        ui
+    }
+
+    /// Show `items` as the current panel and build its screen, as Play does.
+    fn show_panel(ui: &mut Ui, items: Vec<PanelItemView>) -> AddOnPanel {
+        ui.core.panel = Some(PanelView {
+            package: "vehicle-stereo".into(),
+            id: "stereo".into(),
+            title: "Vehicle Stereo".into(),
+            width: 320,
+            height: 420,
+            items,
+            border: true,
+            modal: false,
+            background: None,
+        });
+        AddOnPanel::new(&ui.core)
+    }
+
+    fn list(id: &str, rows: &[&str], selected: Option<u16>) -> PanelItemView {
+        PanelItemView::List {
+            id: id.into(),
+            rows: rows.iter().map(|r| (*r).into()).collect(),
+            selected,
+            height: 280,
+            drag: false,
+            filter: None,
+            columns: vec![],
+            icons: vec![],
+            place: None,
+            color: None,
+            back: None,
+        }
+    }
+
+    type PanelEvent = (String, Vec<(String, Option<u16>)>);
+
+    fn panel_event(ui: &mut Ui) -> Option<PanelEvent> {
+        ui.drain_actions().into_iter().find_map(|(_, a)| match a {
+            UiAction::PanelEvent { control, lists, .. } => Some((control, lists)),
+            _ => None,
+        })
+    }
 
     #[test]
     fn panel_text_never_becomes_markup_and_keeps_its_lines() {
@@ -540,5 +661,51 @@ mod tests {
             plain_lines("<b>Shop</b>\nPick one"),
             "‹b›Shop‹/b›<br>Pick one"
         );
+    }
+
+    #[test]
+    fn enter_applies_a_single_list_panel_at_its_current_pick() {
+        let items = || {
+            vec![
+                PanelItemView::Text {
+                    text: "Pick a track.".into(),
+                    style: PanelTextView::default(),
+                },
+                list("track", &["Creepy", "Stress"], Some(1)),
+            ]
+        };
+
+        for key in [Key::Return, Key::NumpadEnter] {
+            let mut ui = fixture();
+            let mut s = show_panel(&mut ui, items());
+            assert!(s.on_key(key, Modifiers::NONE, &mut ui.core));
+            let (control, lists) = panel_event(&mut ui).expect("Enter sends the list's pick");
+            assert_eq!(control, "track");
+            assert_eq!(lists, vec![("track".to_string(), Some(1))]);
+        }
+    }
+
+    #[test]
+    fn enter_does_nothing_without_exactly_one_list() {
+        // No list: nothing to apply.
+        let mut ui = fixture();
+        let mut s = show_panel(
+            &mut ui,
+            vec![PanelItemView::Text {
+                text: "Just words.".into(),
+                style: PanelTextView::default(),
+            }],
+        );
+        assert!(!s.on_key(Key::Return, Modifiers::NONE, &mut ui.core));
+        assert!(panel_event(&mut ui).is_none());
+
+        // Two lists: no single answer to apply.
+        let mut ui = fixture();
+        let mut s = show_panel(
+            &mut ui,
+            vec![list("one", &["a"], None), list("two", &["b"], Some(0))],
+        );
+        assert!(!s.on_key(Key::NumpadEnter, Modifiers::NONE, &mut ui.core));
+        assert!(panel_event(&mut ui).is_none());
     }
 }

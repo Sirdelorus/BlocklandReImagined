@@ -63,10 +63,10 @@ const ADD_ONS: [(&str, &str, Side); 14] = [
         "playground/playground-buggy",
         Side::Shared,
     ),
-    ("blockhead_bot", "blockhead_bot", Side::Shared),
+    ("bot_blockhead", "bot_blockhead", Side::Shared),
     (
         "playground-stomper",
-        "playground/playground-stomper",
+        "playground/playground-stomper/content",
         Side::Shared,
     ),
     (
@@ -76,7 +76,7 @@ const ADD_ONS: [(&str, &str, Side); 14] = [
     ),
     (
         "playground-fizzer",
-        "playground/playground-fizzer",
+        "playground/playground-fizzer/content",
         Side::Shared,
     ),
     (
@@ -86,12 +86,12 @@ const ADD_ONS: [(&str, &str, Side); 14] = [
     ),
     (
         "playground-fizzer-rules",
-        "playground/playground-fizzer-rules",
+        "playground/playground-fizzer/server",
         Side::Server,
     ),
     (
         "playground-stomper-rules",
-        "playground/playground-stomper-rules",
+        "playground/playground-stomper/server",
         Side::Server,
     ),
     (
@@ -145,8 +145,8 @@ fn weapons() -> bri_weapons::Pack {
     let (pack, problems) = load("playground/playground-rifle/assets").merge(
         [
             "playground/playground-buggy/assets",
-            "playground/playground-fizzer/assets",
-            "playground/playground-stomper/assets",
+            "playground/playground-fizzer/content/assets",
+            "playground/playground-stomper/content/assets",
         ]
         .map(|dir| (dir.into(), load(dir)))
         .into(),
@@ -188,9 +188,9 @@ fn bot_kinds() -> Vec<bri_sim::bot_kind::BotKind> {
             .unwrap()
     };
     bri_sim::bot_kind::BotPack::merge([
-        load("blockhead_bot/assets/bots.json"),
-        load("playground/playground-stomper/bots.json"),
-        load("playground/playground-fizzer/bots.json"),
+        load("bot_blockhead/assets/bots.json"),
+        load("playground/playground-stomper/content/bots.json"),
+        load("playground/playground-fizzer/content/bots.json"),
     ])
     .unwrap()
 }
@@ -236,6 +236,7 @@ fn definitions() -> Definitions {
                 collision,
                 shape,
                 indestructible: false,
+                terrain: false,
                 special: Default::default(),
                 reflection: None,
                 link: None,
@@ -516,7 +517,7 @@ fn each_add_on_stands_alone_and_names_no_other() {
         ],
         &["playground-rifle"],
         &["playground-buggy"],
-        &["blockhead_bot"],
+        &["bot_blockhead"],
         &["playground-fizzer", "playground-fizzer-look"],
         &[
             "playground-fizzer",
@@ -549,7 +550,7 @@ fn each_add_on_stands_alone_and_names_no_other() {
         ),
         ("playground-rifle", &["playground-rifle"]),
         ("playground-buggy", &["playground-buggy"]),
-        ("blockhead_bot", &["blockhead_bot"]),
+        ("bot_blockhead", &["bot_blockhead"]),
         ("playground-fizzer", &FIZZER_FAMILY[..]),
         ("playground-fizzer-look", &FIZZER_FAMILY),
         ("playground-fizzer-rules", &FIZZER_FAMILY),
@@ -797,7 +798,7 @@ fn a_runner_killed_by_the_carbine_respawns_as_the_runner_with_it() {
 /// fights the Runners: within a minute it hurts one of them, using the
 /// carbine the mode hands out or its own.
 #[test]
-fn a_blockhead_bot_fights_the_runners() {
+fn a_bot_blockhead_fights_the_runners() {
     let mut world = World::new("Playground".into(), "playground".into(), vec![[1.0; 4]]);
     fort(&mut world);
     bot_spawn(&mut world, [12.0, 0.1, -6.25]);
@@ -941,7 +942,7 @@ fn a_carbine_pressed_into_a_wall_fires_from_the_eye() {
 /// rig's hands here) fires it from its own hand, not the Runner's grip
 /// and not its eye.
 #[test]
-fn a_blockhead_bot_fires_the_carbine_from_its_own_hand() {
+fn a_bot_blockhead_fires_the_carbine_from_its_own_hand() {
     let mut world = World::new("Playground".into(), "playground".into(), vec![[1.0; 4]]);
     fort(&mut world);
     bot_spawn(&mut world, [12.0, 0.1, -6.25]);

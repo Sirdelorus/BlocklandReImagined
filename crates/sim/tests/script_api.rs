@@ -131,6 +131,8 @@ fn on_damage(victim, attacker, amount, info) {
 }
 fn cmd_hold(p, held) { hold_respawn(p, held); }
 fn cmd_watch(p, target) { if target < 0 { watch(p, ()); } else { watch(p, target); } }
+fn cmd_lock(p) { lock_camera(p, [10.0, 5.0, -20.0], [0.0, 0.0, 0.0]); }
+fn cmd_unlock(p) { lock_camera(p); }
 fn cmd_orbit(p, target, distance) { orbit_camera(p, target, distance); }
 fn cmd_orbit_zoom(p, target, near, far, distance) { orbit_camera(p, target, near, far, distance); }
 fn cmd_orbit_back(p) { orbit_camera(p, ()); }
@@ -246,6 +248,8 @@ fn behaviour() -> Value {
             command("dart", &["float", "float", "float", "float"]),
             json!({ "name": "hold", "args": ["bool"], "while_dead": true }),
             json!({ "name": "watch", "args": ["int"], "while_dead": true }),
+            json!({ "name": "lock", "args": [], "while_dead": true }),
+            json!({ "name": "unlock", "args": [], "while_dead": true }),
             command("orbit", &["int", "float"]),
             command("orbit_zoom", &["int", "float", "float", "float"]),
             command("orbit_back", &[]),
@@ -1671,6 +1675,29 @@ fn an_orbit_camera_either_lets_the_body_act_or_freezes_it() {
     assert_eq!(g.s.control(a), Some(ControlObject::Corpse));
 }
 
+/// A rule-locked camera (`lock_camera`, V21 Event_Camera_Control) outlives
+/// its body: a crash during the victory pause keeps the locked view, and
+/// only the Add-On that set it releases it - even from the corpse. Death of
+/// an unlocked player still hands control to the corpse camera (session.rs).
+#[test]
+fn a_locked_camera_outlives_the_body() {
+    let mut g = Game::new();
+    let a = g.join(Vec3::new(0.0, 0.05, 0.0));
+    g.run(a, "lock", vec![]);
+    assert_eq!(g.s.control(a), Some(ControlObject::Locked));
+    // Death does not hand the view back to the corpse.
+    g.send(a, Command::Suicide).unwrap();
+    g.steps(60);
+    let v = &g.s.vitals()[&a];
+    assert!(!v.alive);
+    assert_eq!(g.s.control(a), Some(ControlObject::Locked));
+    // The mirror still carries the locked view for a dead player.
+    assert!(v.camera_lock.is_some());
+    // Only the Add-On that set it takes it back, even from a corpse.
+    g.run(a, "unlock", vec![]);
+    assert_eq!(g.s.control(a), Some(ControlObject::Corpse));
+}
+
 /// `mount_image(p, image, slot, #{ keep: true })`: while the image is worn
 /// no other Add-On replaces or takes it off (Slayer CTF's
 /// `Player::mountImage` and `unMountImage` overrides guarding a carried
@@ -1734,7 +1761,7 @@ fn a_mini_games_rules_add_rest_arm_and_take_away_their_own_bots() {
     let mut g = Game::new();
     g.s.set_bot_kinds(
         bri_sim::bot_kind::BotPack::from_json(include_bytes!(
-            "../../../packages/blockhead_bot/assets/bots.json"
+            "../../../packages/bot_blockhead/assets/bots.json"
         ))
         .unwrap()
         .bots,
@@ -1899,7 +1926,7 @@ fn a_rules_bots_long_name_is_cut_to_the_limit_not_refused() {
     let mut g = Game::new();
     g.s.set_bot_kinds(
         bri_sim::bot_kind::BotPack::from_json(include_bytes!(
-            "../../../packages/blockhead_bot/assets/bots.json"
+            "../../../packages/bot_blockhead/assets/bots.json"
         ))
         .unwrap()
         .bots,
@@ -1943,7 +1970,7 @@ fn a_bot_that_cannot_join_is_told_and_the_rest_of_the_fill_joins() {
     let mut g = Game::new();
     g.s.set_bot_kinds(
         bri_sim::bot_kind::BotPack::from_json(include_bytes!(
-            "../../../packages/blockhead_bot/assets/bots.json"
+            "../../../packages/bot_blockhead/assets/bots.json"
         ))
         .unwrap()
         .bots,

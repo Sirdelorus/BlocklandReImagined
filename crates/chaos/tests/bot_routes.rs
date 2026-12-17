@@ -32,7 +32,7 @@ fn session() -> Session {
 /// The Blockhead kind, changed by `change`, as the only kind.
 fn only_kind(s: &mut Session, change: impl FnOnce(&mut bri_sim::bot_kind::BotKind)) {
     let mut kinds = bri_sim::bot_kind::BotPack::from_json(include_bytes!(
-        "../../../packages/blockhead_bot/assets/bots.json"
+        "../../../packages/bot_blockhead/assets/bots.json"
     ))
     .unwrap()
     .bots;
@@ -505,17 +505,19 @@ fn soccer(extra: impl FnOnce(OwnerId) -> Vec<Brick>) -> (Session, OwnerId, u64) 
     (s, human, sequence)
 }
 
-/// One tick of that soccer, played on: a goal wins the round, and the host
-/// resets the game at once (the Mini-Game window's Reset), so the ball game
-/// goes on for as long as a test watches. `rounds` counts the goals seen.
-fn play_on(s: &mut Session, human: OwnerId, sequence: &mut u64, rounds: &mut usize) {
+/// Keep observing every tick. A fast goal can arrive before the host's
+/// five-second reset cooldown expires, so defer that reset until it is legal.
+fn play_on(s: &mut Session, human: OwnerId, sequence: &mut u64, last_reset: &mut Option<u64>) {
     steps(s, &[human], 1, sequence);
-    let ended = s.round_results().count();
-    if ended > *rounds {
-        *rounds = ended;
+    let tick = s.simulation().state().tick;
+    let result = s.round_results().next_back().map(|r| (r.tick, r.round));
+    if let Some((ended, round)) = result
+        && last_reset.is_none_or(|at| ended > at && tick - at >= 5 * bri_world::TICKS_PER_SECOND)
+    {
+        *last_reset = Some(tick);
         s.command(
             human,
-            1000 + ended as u64,
+            1000 + round,
             Command::MiniGame(MiniGameRequest::Reset),
         )
         .unwrap();
@@ -528,9 +530,9 @@ fn play_on(s: &mut Session, human: OwnerId, sequence: &mut u64, rounds: &mut usi
 #[test]
 fn unarmed_bots_with_only_a_ball_to_play_never_take_off() {
     let (mut s, human, mut sequence) = soccer(|_| Vec::new());
-    let (mut played, mut rounds) = (false, 0);
+    let (mut played, mut last_reset) = (false, None);
     for tick in 0..120 * 30 {
-        play_on(&mut s, human, &mut sequence, &mut rounds);
+        play_on(&mut s, human, &mut sequence, &mut last_reset);
         let snapshot = s.snapshot();
         for p in snapshot.players.iter().filter(|p| s.is_bot(p.owner)) {
             // A jump clears a couple of units; only jets climb past four.
@@ -557,9 +559,9 @@ fn unarmed_bots_with_only_a_ball_to_play_never_take_off() {
 fn a_vehicle_that_does_not_serve_the_ball_game_attracts_no_bot() {
     let (mut s, human, mut sequence) =
         soccer(|human| vec![spawn_brick(JEEP, [-2.0, 0.1, 52.0], human)]);
-    let (mut played, mut rounds) = (false, 0);
+    let (mut played, mut last_reset) = (false, None);
     for tick in 0..120 * 30 {
-        play_on(&mut s, human, &mut sequence, &mut rounds);
+        play_on(&mut s, human, &mut sequence, &mut last_reset);
         for t in s.bot_thoughts() {
             played |= t.objective_detail.is_some();
             assert!(

@@ -5,8 +5,9 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// Schema 2 adds the target models and their textures.
-pub const PACK_SCHEMA: u32 = 2;
+/// Schema 3 records each texture's SHA-256 beside its file name; schema 2
+/// named the files by their hash instead.
+pub const PACK_SCHEMA: u32 = 3;
 pub const PACK_INDEX: &str = "tutorial.json";
 
 /// `TutorialTarget`, `TutorialTargetM` and the `...Hit` datablocks
@@ -40,11 +41,16 @@ pub struct PackIndex {
     pub targets: Vec<TargetLaunch>,
     /// When the schedule reaches the end of `targetSetup.txt`.
     pub targets_end_ms: u32,
-    /// Native shape file of each of [`TARGET_SHAPES`], by asset id.
+    /// Native shape file of each of [`TARGET_SHAPES`], by asset id; each
+    /// value is pack-relative, bare or under `models/`.
     pub shapes: BTreeMap<String, String>,
     /// The target shapes' textures and skins, by lower-case material file
-    /// name as the shapes name them (`gray50.png`, `m1.target.png`).
+    /// name as the shapes name them (`gray50.png`, `m1.target.png`); each
+    /// value is pack-relative, bare or under `textures/`.
     pub textures: BTreeMap<String, String>,
+    /// The SHA-256 of each texture's stored bytes, keyed like
+    /// [`Self::textures`]. Schema 2 embedded the hash in the file name.
+    pub texture_sha256: BTreeMap<String, String>,
 }
 /// One `launchTarget(row, speed, type)` call of the target practice.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,6 +86,17 @@ fn plain_file(file: &str, suffix: &[&str]) -> bool {
         && !file.contains(['/', '\\', ':'])
         && !file.starts_with('.')
         && file.len() <= 128
+}
+
+/// A pack-relative file value: a bare name (what a regenerated pack stores)
+/// or the same name one directory down under `dir`, for packs that sort
+/// their shapes and textures into subfolders. The remainder still has to
+/// pass [`plain_file`], so `..`, separators and dotfiles stay out.
+fn packed_file(file: &str, suffix: &[&str], dir: &str) -> bool {
+    plain_file(file, suffix)
+        || file
+            .strip_prefix(&format!("{dir}/"))
+            .is_some_and(|rest| plain_file(rest, suffix))
 }
 
 impl PackIndex {
@@ -118,7 +135,7 @@ impl PackIndex {
                 && self
                     .shapes
                     .values()
-                    .all(|f| plain_file(f, &[".glb", ".shape.json"])),
+                    .all(|f| packed_file(f, &[".glb", ".shape.json"], "models")),
             "The tutorial pack needs exactly the four target shapes"
         );
         ensure!(
@@ -127,9 +144,18 @@ impl PackIndex {
                     name.len() <= 64
                         && *name == name.to_ascii_lowercase()
                         && !name.contains(['/', '\\', ':'])
-                        && plain_file(file, &[".png", ".jpg"])
+                        && packed_file(file, &[".png", ".jpg"], "textures")
                 }),
             "Invalid tutorial target textures"
+        );
+        ensure!(
+            self.textures.keys().collect::<Vec<_>>()
+                == self.texture_sha256.keys().collect::<Vec<_>>()
+                && self
+                    .texture_sha256
+                    .values()
+                    .all(|sha| sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit())),
+            "Every tutorial texture needs its SHA-256 checksum"
         );
         Ok(())
     }
@@ -138,6 +164,22 @@ impl PackIndex {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn packed_files_allow_one_subfolder_and_stay_traversal_safe() {
+        assert!(packed_file("target.glb", &[".glb"], "models"));
+        assert!(packed_file("models/target.glb", &[".glb"], "models"));
+        assert!(packed_file("models/board shape.glb", &[".glb"], "models"));
+        assert!(!packed_file("models/target.dae", &[".glb"], "models"));
+        assert!(!packed_file("../models/target.glb", &[".glb"], "models"));
+        assert!(!packed_file("models/../target.glb", &[".glb"], "models"));
+        assert!(!packed_file("models/.hidden.glb", &[".glb"], "models"));
+        assert!(!packed_file("textures/target.glb", &[".glb"], "models"));
+        assert!(packed_file(
+            "textures/red.png",
+            &[".png", ".jpg"],
+            "textures"
+        ));
+    }
     #[test]
     fn launch_types_pick_the_datablock_and_skin_like_launch_target() {
         let look = |kind: &str| {

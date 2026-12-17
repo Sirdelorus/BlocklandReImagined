@@ -7,6 +7,8 @@
 //! settings) over the map's own, with its look; `BRI_GROUND`, `BRI_WATER`
 //! and `BRI_WATER_HEIGHT` lay a ground and water over a flat map's plate.
 //! `BRI_ENV_PACK` names the environment pack they come from.
+//! `BRI_CONTENT_ROOT` names the content root whose `addons/` folders and
+//! `packages.json` resolve the pack's pictures that live in Add-On folders.
 use anyhow::{Context, Result, ensure};
 use bri_render::{
     scene::{Camera, SceneRenderer, create_depth},
@@ -35,9 +37,22 @@ fn main() -> Result<()> {
     let mut look = None;
     if var("BRI_SKY").is_some() || var("BRI_GROUND").is_some() || var("BRI_WATER").is_some() {
         let pack = var("BRI_ENV_PACK").map(PathBuf::from);
+        // The pack's pictures that live in Add-On folders resolve from
+        // the content root's packages.json and addons/ folders.
+        let addons = match var("BRI_CONTENT_ROOT") {
+            Some(content) => {
+                let content = PathBuf::from(content);
+                Some(bri_render::environment_choices::Addons::new(
+                    content.clone(),
+                    bri_package::packages::PackageSet::load_root(&content)?,
+                ))
+            }
+            None => None,
+        };
         let choices = bri_render::environment_choices::Choices::load(
-            &PathBuf::from(&args[0]),
+            Some(PathBuf::from(&args[0]).as_path()),
             pack.as_deref(),
+            addons,
         )?;
         let settings = bri_content::atmosphere::Settings {
             sky: var("BRI_SKY"),

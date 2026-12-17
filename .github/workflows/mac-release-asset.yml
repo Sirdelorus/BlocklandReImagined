@@ -1,10 +1,10 @@
 # Builds the macOS zip. It builds the client on an Apple silicon runner,
-# takes the content and the bundled original Add-Ons from the same draft
-# releases the Windows build fetches (tools/ci_content.py,
-# tools/addon_bundle.py), packages with tools/package_mac.sh (an ad-hoc
-# signed .app) and keeps the zip as the mac-release artifact. release.yml
-# calls it alongside the Windows build; run on its own with publish on, it
-# adds the zip to an existing release. It never replaces an asset.
+# takes the content — the release's Add-Ons included — from the same draft
+# releases the Windows build fetches (tools/ci_content.py), packages with
+# tools/package_mac.sh (an ad-hoc signed .app) and keeps the zip as the
+# mac-release artifact. release.yml calls it alongside the Windows build;
+# run on its own with publish on, it adds the zip to an existing release.
+# It never replaces an asset.
 name: mac-release-asset
 
 on:
@@ -76,11 +76,6 @@ jobs:
       # is byte-identical before a release is published.
       - name: Fetch the generated v20 content
         run: python3 tools/ci_content.py fetch
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-
-      - name: Fetch the Add-On bundle
-        run: python3 tools/addon_bundle.py fetch
         env:
           GITHUB_TOKEN: ${{ github.token }}
 

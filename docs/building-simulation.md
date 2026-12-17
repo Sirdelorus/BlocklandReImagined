@@ -70,7 +70,7 @@ with warnings denied.
 
 ## Audit follow-up and expanded catalog
 
-`content/stock-catalog-004` resolves 170 definitions and native collision bodies:
+`content/base/stock-catalog-004` resolves 170 definitions and native collision bodies:
 the original 145 plus Arch 12, V15 4, Halloween 5, Treasure Chest 2, Checkpoint 1 and
 Teledoor 1. Four are hidden states, leaving 166 selector entries. Selector code
 must use `CatalogEntry::selectable()`; retain hidden definitions for state changes.

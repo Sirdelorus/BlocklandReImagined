@@ -126,6 +126,7 @@ fn store(out: &Path, source: &str, bytes: &[u8]) -> Result<Image> {
     Ok(Image {
         file,
         source: source.into(),
+        package: None,
         sha256: hash,
         width: decoded.width(),
         height: decoded.height(),

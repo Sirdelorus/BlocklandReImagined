@@ -4,10 +4,10 @@
   "reference_source_commit": "030b43a03 (candidate origin/main baseline; packaged v0.4.1 inventory separately inspected)",
   "maps": [
     {
-      "id": "v20/add-ons/map_bedroom/bedroom.mis",
+      "id": "map_bedroom:map/map_bedroom",
       "name": "Bedroom",
       "shipped_enabled": true,
-      "reference": "ui-pack-005/images/add-ons/map_bedroom/bedroom.jpg",
+      "reference": "base/client/ui/images/add-ons/map_bedroom/bedroom.jpg",
       "reference_sha256": "b7ba34383140e1c359a5407c70191f839bbb392efbd88f335cd116c7f1ab265a",
       "visual_assessment": "Sheltered carpeted room, large furniture and daylight through a window. Keep the bed nearly subliminal; exterior treatment needs shelter transitions.",
       "candidates": [
@@ -16,10 +16,10 @@
       "acceptance": "Listening and in-game mix pending; imagery inspected, not interactive acceptance."
     },
     {
-      "id": "v20/add-ons/map_bedroomdark/bedroomdark.mis",
+      "id": "map_bedroomdark:map/map_bedroomdark",
       "name": "Bedroom - Dark",
       "shipped_enabled": true,
-      "reference": "ui-pack-005/images/add-ons/map_bedroomdark/bedroomdark.jpg",
+      "reference": "base/client/ui/images/add-ons/map_bedroomdark/bedroomdark.jpg",
       "reference_sha256": "a0b80b4cbac77d37be1e65c26000c71f5b81ac4bb7f7a2cfc32817cba661803b",
       "visual_assessment": "Same furnished room under isolated lamp light. Less exterior activity; no added horror drone.",
       "candidates": [
@@ -28,30 +28,30 @@
       "acceptance": "Listening and in-game mix pending; imagery inspected, not interactive acceptance."
     },
     {
-      "id": "v20/add-ons/map_construct/construct.mis",
+      "id": "map_construct:map/map_construct",
       "name": "Construct",
       "shipped_enabled": true,
-      "reference": "ui-pack-005/images/add-ons/map_construct/construct.jpg",
+      "reference": "base/client/ui/images/add-ons/map_construct/construct.jpg",
       "reference_sha256": "c4d3bae90592fece4d1fe1452ebdec5f0faede0a5aff8d65dd127a561d00e7d4",
       "visual_assessment": "The actual packaged preview is blank white. An abstract building space; deliberate quiet pending evidence for any specific environmental source.",
       "candidates": [],
       "acceptance": "Listening and in-game mix pending; imagery inspected, not interactive acceptance."
     },
     {
-      "id": "v20/add-ons/map_destruct/destruct.mis",
+      "id": "map_destruct:map/map_destruct",
       "name": "Destruct",
       "shipped_enabled": true,
-      "reference": "ui-pack-005/images/add-ons/map_destruct/destruct.jpg",
+      "reference": "base/client/ui/images/add-ons/map_destruct/destruct.jpg",
       "reference_sha256": "741d8bf69a2580a290bcba967bddd3f2ed6e272e594cf961f8eea9abfc9eb5e4",
       "visual_assessment": "The actual packaged preview is blank black. Preserve quiet; no invented machinery or destruction sounds.",
       "candidates": [],
       "acceptance": "Listening and in-game mix pending; imagery inspected, not interactive acceptance."
     },
     {
-      "id": "v20/add-ons/map_halloween_slate/halloweenslate.mis",
+      "id": "map_halloween_slate:map/map_halloween_slate",
       "name": "Halloween Slate",
       "shipped_enabled": true,
-      "reference": "ui-pack-005/images/add-ons/map_halloween_slate/halloweenslate.jpg",
+      "reference": "base/client/ui/images/add-ons/map_halloween_slate/halloweenslate.jpg",
       "reference_sha256": "e2dc81cf36d1f7399674ce2a2bf85bf8b54b325ee349a713c375cca824cf51d3",
       "visual_assessment": "Orange clouded horizon and open empty expanse. Sparse low air, with no Halloween novelty cries or music.",
       "candidates": [
@@ -60,10 +60,10 @@
       "acceptance": "Listening and in-game mix pending; imagery inspected, not interactive acceptance."
     },
     {
-      "id": "v20/add-ons/map_kitchen/kitchen.mis",
+      "id": "map_kitchen:map/map_kitchen",
       "name": "Kitchen",
       "shipped_enabled": true,
-      "reference": "ui-pack-005/images/add-ons/map_kitchen/kitchen.jpg",
+      "reference": "base/client/ui/images/add-ons/map_kitchen/kitchen.jpg",
       "reference_sha256": "12ae9a0060c5a7a68a4438c21da75a9fc28845486ed40ec054b5652dd2e2fc8d",
       "visual_assessment": "Large tiled kitchen, refrigerator, cabinets, illuminated fluorescent fixture and window openings. Quiet room bed; compressor belongs at the refrigerator, not throughout the map.",
       "candidates": [
@@ -73,10 +73,10 @@
       "acceptance": "Listening and in-game mix pending; imagery inspected, not interactive acceptance."
     },
     {
-      "id": "v20/add-ons/map_kitchendark/kitchendark.mis",
+      "id": "map_kitchendark:map/map_kitchendark",
       "name": "Kitchen - Dark",
       "shipped_enabled": true,
-      "reference": "ui-pack-005/images/add-ons/map_kitchendark/kitchendark.jpg",
+      "reference": "base/client/ui/images/add-ons/map_kitchendark/kitchendark.jpg",
       "reference_sha256": "dadc8520c6be843c27f9151a94e27075d1324169a00336b5ef6692506f816c9c",
       "visual_assessment": "Same kitchen under artificial light. Keep appliance identity, softer room bed; light buzz is an optional powered-fixture detail.",
       "candidates": [
@@ -86,10 +86,10 @@
       "acceptance": "Listening and in-game mix pending; imagery inspected, not interactive acceptance."
     },
     {
-      "id": "v20/add-ons/map_skylands/skylands.mis",
+      "id": "map_skylands:map/map_skylands",
       "name": "Skylands",
       "shipped_enabled": true,
-      "reference": "ui-pack-005/images/add-ons/map_skylands/skylands.jpg",
+      "reference": "base/client/ui/images/add-ons/map_skylands/skylands.jpg",
       "reference_sha256": "d9b3c7994af5a0dc504a9db46dd501e26bee4d7f969fe3015be6cf62ae8df6da",
       "visual_assessment": "Open bright sky with cloud layers and reflected-looking horizon. Gentle exposed air; the picture alone does not establish an ocean shore.",
       "candidates": [
@@ -98,10 +98,10 @@
       "acceptance": "Listening and in-game mix pending; imagery inspected, not interactive acceptance."
     },
     {
-      "id": "v20/add-ons/map_slate/slate.mis",
+      "id": "map_slate:map/map_slate",
       "name": "Slate",
       "shipped_enabled": true,
-      "reference": "ui-pack-005/images/add-ons/map_slate/slate.jpg",
+      "reference": "base/client/ui/images/add-ons/map_slate/slate.jpg",
       "reference_sha256": "00f71dce04d3f1117efe9a339355b7a6b776cbd6e75fe5121d981a8668f741a6",
       "visual_assessment": "Huge empty blue/clouded horizon. Air only, quiet enough for long building sessions; no invented birds.",
       "candidates": [
@@ -110,10 +110,10 @@
       "acceptance": "Listening and in-game mix pending; imagery inspected, not interactive acceptance."
     },
     {
-      "id": "v20/add-ons/map_slate_desert/slatedesert.mis",
+      "id": "map_slate_desert:map/map_slate_desert",
       "name": "Slate Desert",
       "shipped_enabled": true,
-      "reference": "ui-pack-005/images/add-ons/map_slate_desert/slatedesert.jpg",
+      "reference": "base/client/ui/images/add-ons/map_slate_desert/slatedesert.jpg",
       "reference_sha256": "e5286c2db7bf39ff3d4669f49047d8436ce4991168e09582f1b128e36086f2cd",
       "visual_assessment": "Flat sandy expanse under yellow hazy daylight. Low dry gusts; no city, insects or sandstorm impacts.",
       "candidates": [
@@ -122,10 +122,10 @@
       "acceptance": "Listening and in-game mix pending; imagery inspected, not interactive acceptance."
     },
     {
-      "id": "v20/add-ons/map_slate_sea_revised/slatesearevised.mis",
+      "id": "map_slate_sea_revised:map/map_slate_sea_revised",
       "name": "Slate Sea Revised",
       "shipped_enabled": true,
-      "reference": "ui-pack-005/images/add-ons/map_slate_sea_revised/slatesearevised.jpg",
+      "reference": "base/client/ui/images/add-ons/map_slate_sea_revised/slatesearevised.jpg",
       "reference_sha256": "42c3ac19f32776f51e82160368515083189f21dcd8a661184ab3b1cbdb4fb6db",
       "visual_assessment": "Broad calm water to the horizon in pale pink daylight. Gentle water wash and very low air; avoid nearby beach breakers in open water.",
       "candidates": [
@@ -135,10 +135,10 @@
       "acceptance": "Listening and in-game mix pending; imagery inspected, not interactive acceptance."
     },
     {
-      "id": "v20/add-ons/map_slate_storm_revised/slatestormrevised.mis",
+      "id": "map_slate_storm_revised:map/map_slate_storm_revised",
       "name": "Slate Storm Revised",
       "shipped_enabled": true,
-      "reference": "ui-pack-005/images/add-ons/map_slate_storm_revised/slatestormrevised.jpg",
+      "reference": "base/client/ui/images/add-ons/map_slate_storm_revised/slatestormrevised.jpg",
       "reference_sha256": "bd0d6225add4773db5adb561fbb881da0e1468cfed08f3917499aa88f0338c82",
       "visual_assessment": "Dark overcast open water with visible slanted rain. One rain bed; restrained distant thunder already in the candidate, no second weather loop.",
       "candidates": [
@@ -147,10 +147,10 @@
       "acceptance": "Listening and in-game mix pending; imagery inspected, not interactive acceptance."
     },
     {
-      "id": "v20/add-ons/map_slopes/slopes.mis",
+      "id": "map_slopes:map/map_slopes",
       "name": "The Slopes",
       "shipped_enabled": true,
-      "reference": "ui-pack-005/images/add-ons/map_slopes/slopes.jpg",
+      "reference": "base/client/ui/images/add-ons/map_slopes/slopes.jpg",
       "reference_sha256": "1b0b62573ecf67496dff79be2087ad7a27e087cd5f21d9747f072c14b83d9166",
       "visual_assessment": "Bare snow-covered mountain ridges and falling snow. Variable cold air, no foliage rustle or continuous crunching snow.",
       "candidates": [
@@ -159,10 +159,10 @@
       "acceptance": "Listening and in-game mix pending; imagery inspected, not interactive acceptance."
     },
     {
-      "id": "v20/add-ons/map_tutorial/tutorial.mis",
+      "id": "map_tutorial:map/map_tutorial",
       "name": "Tutorial",
       "shipped_enabled": true,
-      "reference": "ui-pack-005/images/add-ons/map_tutorial/tutorial.jpg",
+      "reference": "base/client/ui/images/add-ons/map_tutorial/tutorial.jpg",
       "reference_sha256": "e7a6c8099d7c5b5818dbfe8b7b25cb6477d85f2ef5ce2ed536c534e9b0701196",
       "visual_assessment": "Maxwell supplied an overhead gameplay capture on 2026-10-29: open roof framing, exposed walkways and teaching areas within grassy surrounding slopes. Use a very quiet outdoor breeze as the baseline, with only local partial shelter behind walls. Do not classify roof beams or the whole instructional structure as a sealed indoor room. Preserve teaching/UI cue intelligibility; occasional distant outdoor details require separate source selection.",
       "candidates": [

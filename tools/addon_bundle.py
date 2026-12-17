@@ -2,22 +2,21 @@
 """Bundled originals: the classic community Add-Ons our releases carry.
 
 packages/default-addons.json lists them ("original" entries) in load order,
-with the authors the credits name and the sha256 of each copy pinned for
-bundling. Their files never enter this public repository. This tool finds
+with the authors the credits name and the sha256 of each copy pinned. Their
+files never enter this public repository. This tool finds
 Maxwell's own copies, imports each with Import Add-On (bri-import-addon, which
-applies the port whose crates/addon-import/ports/<port>/entry.json names it), credits
-its authors and packs the result into one private zip. The Windows release
-workflow downloads that zip from a draft release, the way it gets the
-generated v20 content (tools/ci_content.py, docs/release-builds.md); the
-Mac and Linux ones take the originals back out of that Windows release,
-as they take its base game, so every platform ships the same ones.
+applies the port whose crates/addon-import/ports/<port>/entry.json names it),
+credits its authors and stages the result in one private zip (dist/addon-bundle
+by default), which `install` copies into a checkout's content/addons. The
+releases carry them from the content (tools/ci_content.py,
+docs/release-builds.md): whatever content/addons holds, listed or not, ships.
 
     python tools/addon_bundle.py find    [--search DIR]...  where each original is, its sha256, port, and brick names shared
     python tools/addon_bundle.py build   [--search DIR]... [--v20 DIR] [--importer EXE] [--content-root DIR] [--missing-ok]
     python tools/addon_bundle.py upload  [build options]    build, then replace the draft release's zip
     python tools/addon_bundle.py fetch                      (CI) download and unpack it into dist/addon-bundle
     python tools/addon_bundle.py from-release RELEASE_DIR   (CI) take it back out of an unpacked Windows release
-    python tools/addon_bundle.py install [--content DIR]    put the bundle into a checkout's content/addons
+    python tools/addon_bundle.py install [--content DIR]    copy the bundle into a checkout's content/addons
     python tools/addon_bundle.py sources [--bundle DIR]     (packagers) every default Add-On's folder, as JSON
     python tools/addon_bundle.py verify-release CONTENT_DIR --credits FILE   (packagers) check a release
 
@@ -402,10 +401,14 @@ def credits_text(entries):
     ]
     for entry in entries:
         if entry.get('generated'):
-            receipt = generated_addons.RECIPES[entry['generated']].get('receipt', 'npc-reactions-generated.json')
+            # The release credits name the receipt where it actually ships
+            # (receipt_path, relative to the content root); bundle staging
+            # keeps the flat addons/<id> layout.
+            receipt = entry.get('receipt_path') or \
+                f"addons/{entry['id']}/{generated_addons.receipt_name(entry['generated'])}"
             lines.append(f"- **{entry['title']}**: generated recipe {entry['generated']} "
                          f"(sha256 {entry['sha256']}); on at start. Original recording attribution, "
-                         f"source URLs, hashes and notices: content/addons/{entry['id']}/{receipt}.")
+                         f"source URLs, hashes and notices: content/{receipt}.")
             continue
         port = f", port {entry['port']}" if entry.get('port') else ''
         state = 'on at start' if entry['enabled'] else 'installed, off at start'

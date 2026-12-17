@@ -10,7 +10,7 @@
 //! request; the picture is made from the player's own game files.
 //!
 //! The look is the model's own colour, lit, with an optional veined skin
-//! over it: the Gravity Gun's alien shell (`gravity-gun-tool/assets/skins/
+//! over it: the Gravity Gun's alien shell (`gravity-gun/content/assets/skins/
 //! alien.wgsl`), ported here so the icon matches the gun as drawn in play.
 //! All CPU, deterministic, and small: icons are 128 pixels or less.
 //!

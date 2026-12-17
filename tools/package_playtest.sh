@@ -1,17 +1,16 @@
 #!/usr/bin/env bash
 # Linux counterpart of package_playtest.ps1: the same release folder (the
 # client, the Add-On importer, the dedicated server, the Add-On checker and
-# runner for modders, every pack the package list selects, the
-# default Add-Ons turned on, the tester docs and a checksummed manifest) plus
-# the zip players download. The bundled original Add-Ons come from the
-# Add-On bundle (tools/addon_bundle.py; dist/addon-bundle by default), with
-# their CREDITS.md. As on Windows and Mac, the zip is the download, and
+# runner for modders, every pack the package list selects, every Add-On
+# folder the content carries — on or off as the content's own lists say —
+# the tester docs, the CREDITS.md naming the Add-On authors
+# (tools/release_credits.py) and a checksummed manifest) plus the zip
+# players download. As on Windows and Mac, the zip is the download, and
 # launch.sh starts the game from the unzipped folder.
 #
 #   tools/package_playtest.sh --version 2026-10-02-a19 --sha256 <release-client-sha256> [--stress-lab]
 #   tools/package_playtest.sh --validate-only [--stress-lab]
 #   tools/package_playtest.sh --verify dist/BlocklandReImagined-<version>-linux
-#   [--addon-bundle DIR] [--without-originals]   (the latter only for packaging tests)
 #
 # Build the client first with BRI_VERSION set to the version, as on Windows:
 #   BRI_VERSION=<version> cargo build --release --locked -p bri-client --bin bri-client -p bri-addon-import --bin bri-import-addon -p bri-net --bin bri-server -p bri-package-runtime --bin bri-addon-check -p bri-sim --bin bri-addon-run
@@ -22,7 +21,6 @@ executable="$repo/target/release/bri-client"
 importer=""
 destination="$repo/dist"
 version="" expected="" validate_only=0 verify="" stress_lab=0 skip_version_check=0
-addon_bundle="$repo/dist/addon-bundle" without_originals=0
 
 die() { echo "package_playtest: $*" >&2; exit 1; }
 while [[ $# -gt 0 ]]; do
@@ -33,13 +31,11 @@ while [[ $# -gt 0 ]]; do
         --importer) importer="$2"; shift 2 ;;
         --destination) destination="$2"; shift 2 ;;
         --stress-lab) stress_lab=1; shift ;;
-        --addon-bundle) addon_bundle="$2"; shift 2 ;;
-        --without-originals) without_originals=1; shift ;;
         --validate-only) validate_only=1; shift ;;
         --verify) verify="$2"; shift 2 ;;
         # Packaging tests use a stand-in executable that cannot report a version.
         --skip-version-check) skip_version_check=1; shift ;;
-        -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
         *) die "unknown argument $1" ;;
     esac
 done
@@ -48,7 +44,6 @@ command -v python3 >/dev/null || die "python3 is required"
 export BRI_REPO="$repo" BRI_EXECUTABLE="$executable" BRI_IMPORTER="${importer:-$(dirname "$executable")/bri-import-addon}" BRI_SERVER="$(dirname "$executable")/bri-server"
 export BRI_ADDON_CHECK="$(dirname "$executable")/bri-addon-check" BRI_ADDON_RUN="$(dirname "$executable")/bri-addon-run"
 export BRI_DESTINATION="$destination" BRI_VERSION_ARG="$version" BRI_EXPECTED="$expected"
-export BRI_ADDON_BUNDLE="$addon_bundle" BRI_WITHOUT_ORIGINALS="$without_originals"
 export BRI_VALIDATE_ONLY="$validate_only" BRI_VERIFY="$verify" BRI_STRESS_LAB="$stress_lab" BRI_SKIP_VERSION_CHECK="$skip_version_check"
 
 exec python3 - <<'PY'
@@ -57,13 +52,15 @@ import hashlib, json, os, pathlib, re, shutil, stat, subprocess, sys, zipfile
 env = os.environ
 repo = pathlib.Path(env['BRI_REPO'])
 sys.path.insert(0, str(repo / 'tools'))
-import addon_bundle  # noqa: E402
 import content_packs  # noqa: E402
-bundle = pathlib.Path(env['BRI_ADDON_BUNDLE']).resolve()
-without_originals = env['BRI_WITHOUT_ORIGINALS'] == '1'
-FIELDS = ['map_bundle', 'brick_catalog', 'geometry', 'effects', 'worlds', 'ui_pack', 'brick_materials', 'avatar',
-          'effects_runtime', 'audio', 'weather', 'foliage', 'weapons', 'item_presentation', 'weapon_debris',
-          'vehicles', 'events', 'tutorial']
+import release_credits  # noqa: E402
+# The roles the restructured content model still gives base packs
+# (docs/progress/2026-12-14-content-restructure.md): the reference maps are
+# Add-On rows under addons/map_* rather than a map_bundle pack, item
+# presentation and weapon debris merged into the weapons pack, and vehicles
+# left the base list — maps, vehicles and items ship as Add-Ons now.
+FIELDS = ['brick_catalog', 'geometry', 'effects', 'worlds', 'ui_pack', 'brick_materials', 'avatar',
+          'effects_runtime', 'audio', 'weather', 'foliage', 'weapons', 'events', 'tutorial']
 EXECUTABLES = ('bri-client', 'bri-import-addon', 'bri-server', 'bri-addon-check', 'bri-addon-run', 'launch.sh')
 VERSION = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
 
@@ -157,7 +154,7 @@ def verify(root):
         if not os.access(root / name, os.X_OK):
             die(f'{name} is not executable')
     print(f"Verified {len(listed)} files for package version {manifest['version']}.")
-    addon_bundle.verify_defaults(repo, root / 'content', root / addon_bundle.CREDITS, without_originals)
+    release_credits.check_credits(root / 'content', root / 'CREDITS.md', repo)
     content_packs.verify_menu_images(root / 'content', repo)
 
 
@@ -201,31 +198,38 @@ sha = hashlib.sha256(executable.read_bytes()).hexdigest()
 
 listing = effective_packages()
 content = repo / 'content'
-# The default Add-Ons every build ships (content/addons/<id>): our own from
-# packages/, the bundled originals from the Add-On bundle, turned on unless
-# the list carries one turned off; the Stress Lab ones join them with
-# --stress-lab.
-defaults, credits = addon_bundle.default_sources(repo, bundle, without_originals)
-mods = [dict(mod_package(pathlib.Path(a['path']), 'addons'), enabled=a['enabled']) for a in defaults]
+# Every Add-On folder the content carries travels whole (addons/<id>, listed
+# in packages.json or not: the game discovers the unlisted ones for a player
+# to turn on), on or off as the content's own lists say. The Stress Lab ones
+# join them with --stress-lab, from the repository's packages/stresslab.
+addons_root = content / 'addons'
+addon_dirs = sorted(d for d in addons_root.iterdir() if d.is_dir()) if addons_root.is_dir() else []
+for directory in addon_dirs:
+    no_links(directory)
+mods = []
 if stress_lab:
     found = sorted(d for d in (repo / 'packages/stresslab').iterdir() if (d / 'package.json').is_file())
     if not found:
         die('no Add-Ons found in packages/stresslab')
-    mods += [mod_package(d, 'stresslab') for d in found]
+    mods = [mod_package(d, 'stresslab') for d in found]
 
-# Installed source lists can already contain these exact Add-Ons. Validate
-# identities and refresh their defaults before copying anything into a release.
-packages = addon_bundle.release_packages(listing['packages'], mods)
-replaced = {m['id'] for m in mods}
+# The content's own list travels as it is — its Add-On entries name the
+# folders above — with the Stress Lab ones appended when asked for.
+packages = [dict(p) for p in listing['packages']]
+for mod in mods:
+    if any(p.get('id') == mod['id'] or p.get('dir') == mod['dir'] for p in packages):
+        die(f'the package list already carries {mod["id"]}; it cannot ship twice')
+    packages.append({k: mod[k] for k in ('id', 'version', 'side', 'dir')})
 selected, content_files, content_bytes = [], 0, 0
 for package in listing['packages']:
-    if package['id'] in replaced:
-        continue
     directory = content / package['dir']
     if not directory.is_dir() or directory.is_symlink():
         die(f"selected {package['id']} package is missing or a link: {directory}")
     if content.resolve() not in directory.resolve().parents:
         die(f"selected package escapes the content root: {package['dir']}")
+    if package['dir'].startswith('addons/'):
+        # Its whole Add-On folder travels above, not entry by entry.
+        continue
     files = files_under(directory)
     if not files:
         die(f"selected {package['id']} package is empty: {directory}")
@@ -246,7 +250,8 @@ for source, _ in docs:
         die(f'required package file missing: {source}')
 
 if env['BRI_VALIDATE_ONLY'] == '1':
-    print(json.dumps({'package_count': len(selected), 'content_files': content_files, 'content_bytes': content_bytes,
+    print(json.dumps({'package_count': len(selected), 'addon_folders': len(addon_dirs),
+                      'content_files': content_files, 'content_bytes': content_bytes,
                       'client_sha256': sha, 'mod_packages': [m['dir'] for m in mods]}, indent=2))
     sys.exit(0)
 
@@ -294,16 +299,26 @@ try:
         shutil.copyfile(repo / source, release / name)
     import package_guides
     package_guides.copy_guides(repo, release, version)
-    if credits:
-        shutil.copyfile(credits, release / addon_bundle.CREDITS)
+    # The credits name every Add-On the content carries; with no Add-Ons the
+    # release carries no CREDITS.md at all.
+    release_credits.write_credits(content, release / 'CREDITS.md', repo)
     for name in EXECUTABLES:
         (release / name).chmod(0o755)
     for package in selected:
-        shutil.copytree(content / package['dir'], release / 'content' / package['dir'])
+        # dirs_exist_ok: the restructured tree nests one pack inside another
+        # (the effects pack ships inside the effects-runtime pack), and
+        # copying the outer pack first creates the inner pack's destination.
+        shutil.copytree(content / package['dir'], release / 'content' / package['dir'],
+                        dirs_exist_ok=True)
+    for directory in addon_dirs:
+        shutil.copytree(directory, release / 'content' / 'addons' / directory.name)
     for mod in mods:
         shutil.copytree(mod['path'], release / 'content' / mod['dir'])
     (release / 'content/packages.json').write_text(
         json.dumps({'schema_version': listing['schema_version'], 'packages': packages}, indent=2) + '\n', encoding='utf-8')
+    disabled = content / 'packages-disabled.json'
+    if disabled.is_file():
+        shutil.copyfile(disabled, release / 'content' / 'packages-disabled.json')
     content_packs.verify_menu_images(release / 'content', repo)
     entries = []
     for path in files_under(release):

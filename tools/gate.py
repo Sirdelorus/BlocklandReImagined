@@ -21,9 +21,8 @@ Checks, cheapest first, on the exact commit being pushed:
 Explicit --full (required for release candidates) additionally runs:
   3. cargo build --workspace --all-targets --locked
   4. cargo clippy --workspace --all-targets --locked -- -D warnings
-  5. bri-client --check against the main checkout's content; it also
-     refreshes that content's installed default Add-Ons (content/addons)
-     from the build, so a stale copy can't fail a test
+  5. bri-client --check against the main checkout's content exactly as it
+     stands: the gate validates the tree that ships and never rewrites it
   6. cargo test --workspace --locked -- --include-ignored, with failures listed
      in tools/gate-known-failures.toml tolerated
   7. the fixed save corpus (crates/client/tests/save-corpus.json), only when
@@ -691,14 +690,15 @@ def toolchain_id(sha):
     return "\n".join(parts)
 
 
-def content_fingerprint(content):
+def content_fingerprint(content, include_addons=False):
     """Names, sizes and modification times of the content packs and of what
     sits directly in each, plus every regeneration stamp. A regenerated or
     copied-in pack changes it; the installed Add-Ons, which the content check
-    rewrites from each build, do not. Each entry is stat'ed by its path: on
-    Windows a scandir entry's times are the copy in the parent folder's
-    listing, which NTFS updates lazily, so two reads of an unchanged folder
-    could differ."""
+    rewrites from each build, do not (include_addons does count them, for the
+    release's upload decision, where they are what ships). Each entry is
+    stat'ed by its path: on Windows a scandir entry's times are the copy in
+    the parent folder's listing, which NTFS updates lazily, so two reads of
+    an unchanged folder could differ."""
     def line(entry, indent=""):
         stat = os.stat(entry.path)
         size = stat.st_size if entry.is_file() else "-"
@@ -716,6 +716,21 @@ def content_fingerprint(content):
         stamps = Path(content) / "_regeneration" / "stamps"
         for stamp in sorted(stamps.glob("*.json")):
             lines.append(f"{stamp.name} {stamp.read_text(encoding='utf-8', errors='replace')}")
+        if include_addons:
+            addons = Path(content) / "addons"
+            if addons.is_dir():
+                for entry in sorted(os.scandir(addons), key=lambda entry: entry.name):
+                    if not entry.is_dir():
+                        continue
+                    count = total = 0
+                    newest = 0
+                    for folder, _names, files in os.walk(entry.path):
+                        for name in files:
+                            stat = os.stat(os.path.join(folder, name))
+                            count += 1
+                            total += stat.st_size
+                            newest = max(newest, stat.st_mtime_ns)
+                    lines.append(f"addons/{entry.name} {count} {total} {newest}")
     except OSError:
         return None
     return "\n".join(lines)
@@ -1060,13 +1075,14 @@ def full_gate(sha, root, changed=()):
         state = root / "check-state"
         shutil.rmtree(state, ignore_errors=True)
         exe = root / "target" / "debug" / ("bri-client.exe" if os.name == "nt" else "bri-client")
-        # The check also refreshes the default Add-Ons' installed copies with
-        # the binary just built, so a stale copy of an older build's data
-        # never fails a content test.
-        check_env = dict(env, BRI_INSTALL_DEFAULT_ADD_ONS="1")
+        # The check validates the content exactly as it stands: the install
+        # behind BRI_INSTALL_DEFAULT_ADD_ONS copies the roster's Add-Ons flat
+        # under addons/<id>, which grows duplicates beside a tree that lists
+        # them inside its packs. A checkout that wants the install opts into
+        # it itself; the release flow refreshes content before the gate runs.
         check_started = time.time()
         if not run_step("content-check", [exe, "--check", worktree / "content", state], worktree, log,
-                        check_env):
+                        env):
             print(tail(log, "===== content-check ====="))
             return False
         phases["content-check"] = time.time() - check_started
@@ -1585,6 +1601,11 @@ def ci_test(part=(0, 1), tier="full"):
     known = {entry["test"]: entry for entry in data.get("failure", [])}
     skip_args = [arg for entry in data.get("skip", []) + data.get("nightly", [])
                  for arg in ("--skip", entry["test"])]
+    # Both CI platforms draw on software GPUs and both break on the
+    # post-#463 scene shaders (#470): the toml lists the tests, and the
+    # local gate, which runs on real GPUs, keeps executing them.
+    skip_args.extend(arg for entry in data.get("ci_software_skip", [])
+                     for arg in ("--skip", entry["test"]))
     failed = []
     seconds = {}
     for label, executable, cwd, _ in sorted(binaries):

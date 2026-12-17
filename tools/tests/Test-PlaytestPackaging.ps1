@@ -21,8 +21,12 @@ try {
     $fields = @('map_bundle','brick_catalog','geometry','effects','worlds','ui_pack','brick_materials','avatar','effects_runtime','audio','weather','foliage','weapons','item_presentation','weapon_debris','vehicles','events','tutorial')
     $packages = @()
     foreach ($field in $fields) {
-        $packages += [ordered]@{ id = "fixture-$($field.Replace('_','-'))"; version = '1.0.0'; side = 'shared'; dir = "fixture-$field"; role = $field }
-        $packageDir = Join-Path $fixture "content/fixture-$field"
+        # The restructured content nests the effects pack inside the
+        # effects-runtime pack; the fixture mirrors that so the copy must
+        # handle a pack directory inside another pack directory.
+        $dir = if ($field -eq 'effects') { 'fixture-effects-runtime/source' } else { "fixture-$field" }
+        $packages += [ordered]@{ id = "fixture-$($field.Replace('_','-'))"; version = '1.0.0'; side = 'shared'; dir = $dir; role = $field }
+        $packageDir = Join-Path $fixture "content/$dir"
         [IO.Directory]::CreateDirectory($packageDir) | Out-Null
         [IO.File]::WriteAllText((Join-Path $packageDir 'asset.bin'), "fixture-$field")
     }
@@ -140,6 +144,10 @@ try {
     if (Test-Path (Join-Path $package 'Launch-Playtest.cmd')) { throw 'Unexpected old launcher filename.' }
     foreach ($doc in @('README.txt','docs/TESTER-GUIDE.md','docs/FEATURES.md','licenses/WINIT-LICENSE.txt')) { if (-not (Test-Path (Join-Path $package $doc))) { throw "Expected $doc in the release folder." } }
     if (@(Get-ChildItem -LiteralPath $package -Filter 'V0.*').Count -ne 0) { throw 'Historical playtest artifacts leaked into the package.' }
+    # The nested effects fixture (inside the effects-runtime pack) arrives
+    # whole and exactly once: its own asset beside the runtime pack's.
+    $nested = @(Get-ChildItem -LiteralPath (Join-Path $package 'content/fixture-effects-runtime') -Recurse -File)
+    if ($nested.Count -ne 2) { throw "Expected the nested fixture packs to copy exactly (2 files), found $($nested.Count)." }
     & (Join-Path $repo 'tools/package_playtest.ps1') -RepoRoot $fixture -VerifyPackage $package
     # Update the integrity manifest too: semantic absence must still be caught.
     $emptyMenu = Join-Path $temp 'empty-menu'

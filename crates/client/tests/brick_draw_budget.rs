@@ -86,7 +86,8 @@ fn the_largest_stock_build_stays_within_its_draw_budget() -> Result<()> {
 
     let (device, queue) = gpu()?;
     let format = wgpu::TextureFormat::Bgra8Unorm;
-    let mut renderer = SceneRenderer::with_settings(&device, format, 4, Some(ShadowSettings::BEST));
+    let mut renderer =
+        SceneRenderer::with_settings(&device, format, 4, Some(ShadowSettings::BEST), false);
     let gpu_palette = renderer.upload(&device, &queue, &palette.scene)?;
     renderer.reserve_chunks(&chunks.iter().collect::<Vec<_>>())?;
     let gpu_chunks = chunks

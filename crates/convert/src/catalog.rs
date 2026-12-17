@@ -547,6 +547,9 @@ pub fn read_with_globals(
                 )
             })
             .collect();
+        // v21's large baseplate cubes are its terrain class: bricks were
+        // planted into them, so they never count as an overlap.
+        let terrain = category == "Baseplates" && subcategory == "Cube";
         bricks.push(CatalogEntry {
             id: format!("v20/brick/{key}"),
             display_name,
@@ -559,6 +562,7 @@ pub fn read_with_globals(
             orientation_fix,
             can_cover,
             indestructible,
+            terrain,
             special_kind,
             other_properties,
             reflection,

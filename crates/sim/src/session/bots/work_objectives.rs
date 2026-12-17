@@ -1,4 +1,4 @@
-//! Places a package offers to work or guard (`work` and `guard` in
+//! Places a package offers to work, guard or drive to (in
 //! `bot_objectives`), grounded into the shared planner. A `work` offer is
 //! a place to stand and a rules command to hold until a declared counter
 //! rises; a `guard` offer is a place to stand and fight from. Controls are
@@ -9,7 +9,7 @@ use super::objectives::{
 };
 use super::planning::{self, Compare, Effect, EffectGroup, FactValue, Facts, Goal, Predicate};
 use super::*;
-use crate::session::packages::bot_objectives::{GuardOffer, WorkOffer};
+use crate::session::packages::bot_objectives::{DriveOffer, GuardOffer, WorkOffer};
 use crate::session::{Command, PackageArg, PackageCommand};
 use bri_package_runtime::bot_objectives::CounterBinding;
 
@@ -36,8 +36,20 @@ pub(super) struct WorkTask {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Task {
     Work(WorkTask),
+    Drive {
+        vehicle: u64,
+        seat: u8,
+        launch: Option<[u32; 3]>,
+        exit: Option<[u32; 3]>,
+        lookahead: Box<[[u32; 3]]>,
+        next_launch: Option<[u32; 3]>,
+        completion: CounterBinding,
+        baseline: i64,
+    },
     Guard,
 }
+
+type DriveAssignment = (u64, u8, [u32; 3], Option<[u32; 3]>, i64);
 
 /// One offer as one bot found it, valid while the bot's life, game, round
 /// and team stand and the Add-On's state allows it.
@@ -113,6 +125,17 @@ impl PlaceStamp {
         }
         match &self.task {
             Task::Guard => true,
+            Task::Drive {
+                vehicle,
+                seat,
+                completion,
+                ..
+            } => {
+                session.driving_seat(bot, *vehicle) == Some(*seat)
+                    && session
+                        .package_objective_counter(bot, &self.package, completion, false)
+                        .is_some()
+            }
             Task::Work(work) => {
                 session
                     .package_objective_counter(bot, &self.package, &work.completion, false)
@@ -131,16 +154,42 @@ impl PlaceStamp {
         }
         match &self.task {
             Task::Guard => Some(false),
-            Task::Work(work) => session
-                .package_objective_counter(bot, &self.package, &work.completion, false)
-                .map(|n| n > work.baseline),
+            Task::Work(WorkTask {
+                completion,
+                baseline,
+                ..
+            })
+            | Task::Drive {
+                completion,
+                baseline,
+                ..
+            } => session
+                .package_objective_counter(bot, &self.package, completion, false)
+                .map(|n| n > *baseline),
         }
     }
     pub(super) fn is_guard(&self) -> bool {
         matches!(self.task, Task::Guard)
     }
-    fn is_work(&self) -> bool {
-        matches!(self.task, Task::Work(_))
+    pub(super) fn refreshable(&self) -> bool {
+        !matches!(self.task, Task::Work(_))
+    }
+    /// The physical assignment, independent of ranking, braking hints
+    /// and traffic. A new destination, takeoff or progress can retry.
+    pub(super) fn drive_assignment(&self) -> Option<DriveAssignment> {
+        match self.task {
+            Task::Drive {
+                vehicle,
+                seat,
+                launch,
+                baseline,
+                ..
+            } => Some((vehicle, seat, self.at, launch, baseline)),
+            _ => None,
+        }
+    }
+    pub(super) fn drives(&self) -> bool {
+        matches!(self.task, Task::Drive { .. })
     }
     /// What the offer is worth to a bot `distance` away: the rules'
     /// weight, falling with the way to go and, for work, the time it
@@ -151,6 +200,7 @@ impl PlaceStamp {
             Task::Work(work) => {
                 self.weight() * near / (1.0 + work.ticks as f32 * TICK / WORK_TIME_UNIT)
             }
+            Task::Drive { .. } => self.weight() * near,
             Task::Guard => self.weight() * GUARD_SHARE * near,
         }
     }
@@ -159,6 +209,9 @@ impl PlaceStamp {
             + self.id.len()
             + match &self.task {
                 Task::Guard => 0,
+                Task::Drive { completion, .. } => {
+                    completion.key.len() + completion.path.iter().map(String::len).sum::<usize>()
+                }
                 Task::Work(w) => w.command.len() + w.command_package.len() + 64,
             }
     }
@@ -184,6 +237,9 @@ impl Action {
         })
     }
     pub(super) fn advance(&mut self, session: &Session, bot: OwnerId) {
+        if self.stamp.drives() {
+            return;
+        }
         if self.in_reach(session, bot) {
             let tick = session.simulation.state().tick;
             self.arrived.get_or_insert(tick);
@@ -197,7 +253,7 @@ impl Action {
         let arrived = self.arrived?;
         Some(match &self.stamp.task {
             Task::Work(work) => arrived + work.ticks + (WORK_MARGIN_SECONDS / TICK).round() as u64,
-            Task::Guard => tick.saturating_add(objectives::APPROACH_TIMEOUT),
+            Task::Guard | Task::Drive { .. } => tick.saturating_add(objectives::APPROACH_TIMEOUT),
         })
     }
     /// Past most of the job: stopping now would waste the time put in.
@@ -214,7 +270,40 @@ impl Action {
             return None;
         }
         let at = self.stamp.at();
-        Some(objectives::View::locomotion(at, at + Vec3::Y))
+        let mut view = objectives::View::locomotion(at, at + Vec3::Y);
+        if let Task::Drive {
+            vehicle,
+            seat,
+            launch,
+            exit,
+            ref lookahead,
+            next_launch,
+            ..
+        } = self.stamp.task
+        {
+            if session.mounted(bot) == Some((vehicle, seat)) {
+                view.drive = Some((vehicle, seat));
+                view.exit = exit.map(|at| Vec3::from(at.map(f32::from_bits)));
+                view.launch = launch.map(|at| Vec3::from(at.map(f32::from_bits)));
+                view.next_launch = next_launch.map(|at| Vec3::from(at.map(f32::from_bits)));
+                for (slot, point) in view.lookahead.iter_mut().zip(lookahead) {
+                    *slot = Some(Vec3::from(point.map(f32::from_bits)));
+                }
+                view.waiting = session
+                    .vehicles
+                    .powered_down
+                    .contains(&bri_vehicles::VehicleId(vehicle));
+            } else {
+                let v = session.observed_vehicle(vehicle)?;
+                view.point = session.bot_seat_approach(bot, v, seat)?;
+                view.aim = view.point;
+                // Once aboard, the occupied seat is already exclusive. A
+                // boarding lease would expire on a stationary starting grid.
+                view.resource = Some(claims::Resource::Seat { vehicle, seat });
+                view.board = Some((vehicle, seat));
+            }
+        }
+        Some(view)
     }
     pub(super) fn observe(&self, session: &Session, bot: OwnerId) -> Progress {
         if self.stamp.completion(session, bot) == Some(true) {
@@ -228,6 +317,13 @@ impl Action {
     /// Walk to the place (the route does that), then send the command as a
     /// player's key would, held while it stands there.
     pub(super) fn execute(&self, session: &mut Session, bot: OwnerId) -> Result<&'static str> {
+        if let Task::Drive { vehicle, seat, .. } = self.stamp.task {
+            return Ok(if session.mounted(bot) == Some((vehicle, seat)) {
+                "driving"
+            } else {
+                "boarding"
+            });
+        }
         let Task::Work(work) = &self.stamp.task else {
             return Ok(if self.in_reach(session, bot) {
                 "guarding"
@@ -324,10 +420,15 @@ impl Session {
             let objectives::Executor::Place(action) = &step.executor else {
                 return None;
             };
+            // The ordinary seat claim already protects this driver's resource.
+            // Other drivers can use the same destination at the same time.
+            if action.stamp.drives() {
+                return None;
+            }
             Some((
                 action.stamp.key(),
                 brain.behaviour == Behaviour::Objective,
-                action.stamp.is_work(),
+                !action.stamp.refreshable(),
             ))
         });
         if let Some((place, _, _)) = working {
@@ -347,12 +448,32 @@ impl Session {
         }
     }
 
-    /// The package's work and guard offers as desired states, best first.
+    // The shared snapshot follows the vehicle world's BTreeMap order.
+    pub(super) fn observed_vehicle(&self, vehicle: u64) -> Option<&bri_vehicles::VehicleSnapshot> {
+        let objects = &self.bots.objects;
+        let index = objects.binary_search_by_key(&vehicle, |v| v.id.0).ok()?;
+        Some(&objects[index])
+    }
+
+    fn driving_seat(&self, bot: OwnerId, vehicle: u64) -> Option<u8> {
+        let v = self.observed_vehicle(vehicle)?;
+        let world = self.vehicles.world.as_ref()?;
+        let seat = self.ground_driver_seat(bot, v, world.definition_of(v.id)?)?;
+        if self.mounted(bot).is_some_and(|m| m != (vehicle, seat))
+            || self.object_held(ObjectRef::Vehicle(vehicle))
+        {
+            return None;
+        }
+        Some(seat)
+    }
+
+    /// The package's places as desired states, best first.
     pub(super) fn place_desired_states(
         &self,
         bot: OwnerId,
         works: Vec<WorkOffer>,
         guards: Vec<GuardOffer>,
+        drives: Vec<DriveOffer>,
         (game, round, team, spawn_tick, feet): (
             bri_minigames::GameId,
             u64,
@@ -416,6 +537,35 @@ impl Session {
             }
             offered.push((place.utility(place.at().distance(feet)), place));
         }
+        for offer in drives {
+            let goal = offer.goal;
+            let Some(seat) = self.driving_seat(bot, goal.vehicle) else {
+                continue;
+            };
+            let place = stamp(
+                offer.package,
+                goal.id,
+                goal.at,
+                0.0,
+                1,
+                goal.weight,
+                Task::Drive {
+                    vehicle: goal.vehicle,
+                    seat,
+                    exit: goal.exit.map(|at| at.map(f32::to_bits)),
+                    launch: goal.launch.map(|at| at.map(f32::to_bits)),
+                    next_launch: goal.next_launch.map(|at| at.map(f32::to_bits)),
+                    lookahead: goal
+                        .lookahead
+                        .into_iter()
+                        .map(|at| at.map(f32::to_bits))
+                        .collect(),
+                    completion: goal.completion,
+                    baseline: offer.baseline,
+                },
+            );
+            offered.push((place.utility(place.at().distance(feet)), place));
+        }
         for offer in guards {
             let goal = offer.goal;
             let place = stamp(
@@ -432,10 +582,11 @@ impl Session {
         // A place already held by as many as it takes is left to them, and
         // the bot takes the next best (or a guard post).
         offered.retain(|(_, place)| {
-            !self
-                .bots
-                .claims
-                .place_full(place.key(), place.claimants, bot, tick)
+            place.drives()
+                || !self
+                    .bots
+                    .claims
+                    .place_full(place.key(), place.claimants, bot, tick)
         });
         offered.sort_by(|a, b| b.0.total_cmp(&a.0));
         offered
@@ -447,11 +598,13 @@ impl Session {
                         compare: Compare::Equal,
                         value: FactValue::Bool(true),
                     },
-                    Task::Work(ref work) => Predicate {
-                        key: place.fact_key(),
-                        compare: Compare::AtLeast,
-                        value: FactValue::Number(work.baseline.saturating_add(1)),
-                    },
+                    Task::Work(WorkTask { baseline, .. }) | Task::Drive { baseline, .. } => {
+                        Predicate {
+                            key: place.fact_key(),
+                            compare: Compare::AtLeast,
+                            value: FactValue::Number(baseline.saturating_add(1)),
+                        }
+                    }
                 };
                 DesiredState {
                     id: format!("{}:{}", place.package, place.id),
@@ -474,15 +627,27 @@ impl Session {
         }
         let (now, after, label) = match &stamp.task {
             Task::Guard => (FactValue::Bool(false), FactValue::Bool(true), "guard"),
-            Task::Work(work) => {
+            Task::Work(WorkTask {
+                completion,
+                baseline,
+                ..
+            })
+            | Task::Drive {
+                completion,
+                baseline,
+                ..
+            } => {
                 let now = self
-                    .package_objective_counter(bot, &stamp.package, &work.completion, false)
+                    .package_objective_counter(bot, &stamp.package, completion, false)
                     .ok_or(planning::Failure::Unsupported)?;
-                let after = work
-                    .baseline
+                let after = baseline
                     .checked_add(1)
                     .ok_or(planning::Failure::Unsupported)?;
-                (FactValue::Number(now), FactValue::Number(after), "work")
+                (
+                    FactValue::Number(now),
+                    FactValue::Number(after),
+                    if stamp.drives() { "drive" } else { "work" },
+                )
             }
         };
         facts.insert(stamp.fact_key(), now);

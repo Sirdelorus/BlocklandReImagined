@@ -40,8 +40,16 @@ pub struct GameModeInfo {
     pub id: String,
     pub name: String,
     pub description: String,
-    /// The map id it always plays on, or None when the host picks.
+    /// The map id it always plays on, as the map catalog knows it (a mode
+    /// may name a vanilla map by its v20 mission id; the client resolves
+    /// those on the way here), or None when the host picks.
     pub map: Option<String>,
+    /// Package ids the mode runs (its own plus what it needs): the Add-Ons
+    /// screen shows them on and locked while this mode is chosen, except
+    /// ones the mode only optionally depends on, which stay toggleable so
+    /// disabling one does not stop the mode.
+    #[serde(default)]
+    pub add_ons: Vec<String>,
 }
 
 pub const HOST_COLORSET_PREF: &str = "$Pref::Server::ColorSet";
@@ -755,6 +763,9 @@ pub enum UiAction {
     StartTutorial,
     /// Refresh local host colorsets when opening Start Game.
     RefreshHostColorsets,
+    /// Re-scan the content root's `addons/music` folder for drop-in tracks (the
+    /// Music Files screen's Rescan button).
+    RescanMusicFolder,
     /// Open the user's colorsets folder, then refresh the local catalog.
     ColorsetsFolder,
     HostGame {
@@ -907,6 +918,14 @@ pub enum UiAction {
         brick: u64,
         variant: WrenchVariant,
         data: WrenchData,
+    },
+    /// An Add-On's track picker (the wrench Sound dialog opened by
+    /// `music_menu`) chose a track: send that package's command with the
+    /// profile id, NONE with an empty string.
+    MusicPick {
+        track: Option<String>,
+        package: String,
+        command: String,
     },
     /// The fill wrench's settings, with `fields` the ones ticked to put on
     /// every brick.
@@ -1191,6 +1210,10 @@ pub struct AddOnRow {
     pub enabled: bool,
     /// Base game: shown on and cannot be turned off.
     pub locked: bool,
+    /// When `locked` came from a chosen game mode instead of the base game:
+    /// the mode's name, so the screen can say why it stays on.
+    #[serde(default)]
+    pub lock_note: String,
     /// Current package rules prevent changing this row with a category box.
     #[serde(default)]
     pub category_blocked: bool,
@@ -1679,7 +1702,8 @@ pub struct PanelDropView {
 pub enum PanelItemView {
     /// Lines of plain text.
     Text { text: String, style: PanelTextView },
-    /// Rows to pick one of; with `drag`, rows drag to other such lists.
+    /// Rows to pick one of; with `drag`, rows drag to other such lists, and
+    /// with `filter` a field's text keeps the matching rows in the client.
     List {
         id: String,
         /// A row's cells are separated by tabs when there are `columns`.
@@ -1687,6 +1711,9 @@ pub enum PanelItemView {
         selected: Option<u16>,
         height: u16,
         drag: bool,
+        /// The id of a field whose text filters this list's rows; none:
+        /// every row always stands. Picking still names the row of `rows`.
+        filter: Option<String>,
         /// Where each cell column starts, in pixels from the list's left.
         columns: Vec<u16>,
         /// A picture at the left of each row, by row (missing: none).
@@ -1978,6 +2005,10 @@ pub enum UiUpdate {
     Datablocks(DatablockMenus),
     // ---- live game state
     BuildingAllowed(bool),
+    /// Whether the local player may spray-paint right now: a minigame's
+    /// `enable_painting` rule. With it off, E interacts (v21's activateStuff
+    /// fallback) instead of raising the can.
+    PaintingAllowed(bool),
     /// Authoritative brick inventory (brick ids per slot).
     BrickInventory(Vec<Option<String>>),
     /// Authoritative tool slots.
@@ -2131,6 +2162,14 @@ pub enum UiUpdate {
         data: WrenchData,
         admin_override: bool,
         events_allowed: bool,
+    },
+    /// Open the wrench Sound dialog as an Add-On's track picker
+    /// (`music_menu`): its heading reads `title`, and a pick sends that
+    /// package's `command` with the chosen profile id.
+    OpenMusicMenu {
+        title: String,
+        package: String,
+        command: String,
     },
     /// Rows for the events dialog of `brick`.
     OpenEvents {

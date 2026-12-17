@@ -734,6 +734,12 @@ fn super_shift_toggle_shows_the_hud_icon_on_the_bottom_edge() {
     up(&mut u, Key::LAlt);
     u.update(16);
     assert!(!shown(&u).0);
+    // A mini-game that disables building hides the icon even while toggled on.
+    u.apply(UiUpdate::BuildingAllowed(false));
+    down(&mut u, Key::LAlt);
+    up(&mut u, Key::LAlt);
+    u.update(16);
+    assert!(!shown(&u).0);
 }
 #[test]
 fn crosshair_shows_only_in_first_person_and_hides_with_names() {
@@ -921,6 +927,7 @@ fn start_game_hosts_the_chosen_game_mode_on_its_map() {
         name: "Stress Lab".into(),
         description: "Dig.".into(),
         map: Some(strata.into()),
+        add_ons: Vec::new(),
     }]));
     click(&mut u, ScreenId::MainMenu, "start");
     // The picker opens from Start Game; Select keeps Custom.
@@ -950,6 +957,7 @@ fn start_game_hosts_the_chosen_game_mode_on_its_map() {
         name: "Stress Lab".into(),
         description: String::new(),
         map: Some(strata.into()),
+        add_ons: Vec::new(),
     }]));
     u.core.prefs.set(
         bri_ui::screens::modes::GAME_MODE,
@@ -999,6 +1007,7 @@ fn double_clicking_a_game_mode_chooses_it_like_select() {
         name: "Stress Lab".into(),
         description: String::new(),
         map: None,
+        add_ons: Vec::new(),
     }]));
     click(&mut u, ScreenId::MainMenu, "start");
     click(&mut u, ScreenId::StartMission, "SM_GameMode");
@@ -1266,6 +1275,71 @@ fn open_bsd_with_building_disabled_only_says_so() {
             .cmds
             .contains(&bri_ui::ui::StackCmd::Push(ScreenId::BrickSelector))
     );
+}
+
+/// A minigame that disables building refuses every brick pull end to end:
+/// the slot keys and arrows only say so, the wheel keeps v21's tool-bar
+/// path, and a brick already out is stowed when the flag flips.
+#[test]
+fn building_disabled_refuses_brick_pulls_and_stows_what_is_out() {
+    let mut u = ui();
+    play(&mut u);
+    let brick = |id: &str| BrickInfo {
+        id: id.into(),
+        ui_name: id.into(),
+        category: "Bricks".into(),
+        subcategory: "Basic".into(),
+        icon: IconRef::None,
+    };
+    u.apply(UiUpdate::Bricks(vec![brick("a")]));
+    u.apply(UiUpdate::BrickInventory(vec![Some("a".into())]));
+    u.apply(UiUpdate::Tools(vec![Some(ToolInfo {
+        id: "hammer".into(),
+        name: "Hammer".into(),
+        icon: IconRef::None,
+        tint: None,
+    })]));
+
+    // Building on: a slot key pulls the brick out.
+    assert!(u.core.run_command("useSecondSlot", true));
+    assert_eq!(actions(&mut u), vec![UiAction::UseBrickSlot { slot: 0 }]);
+    assert_eq!(u.core.hud.mode, bri_ui::models::hud::ScrollMode::Bricks);
+
+    // The flag flips: v21's `clientCmdSetBuildingDisabled` stows at once.
+    u.apply(UiUpdate::BuildingAllowed(false));
+    assert_eq!(actions(&mut u), vec![UiAction::UnUseTool]);
+    assert_eq!(u.core.hud.mode, bri_ui::models::hud::ScrollMode::None);
+
+    // Slot keys and arrows now only say so.
+    for cmd in [
+        "useFirstSlot",
+        "useSecondSlot",
+        "invUp",
+        "invDown",
+        "invLeft",
+        "invRight",
+    ] {
+        assert!(u.core.run_command(cmd, true));
+        assert!(actions(&mut u).is_empty(), "{cmd} sent an action");
+        assert!(
+            u.core
+                .center_print
+                .as_ref()
+                .is_some_and(|(t, _)| t.contains("Building is currently disabled.")),
+            "{cmd} did not say so"
+        );
+    }
+
+    // The wheel keeps v21's tool-bar path: tools are not building.
+    u.core.binds.bind(BindInput::Wheel, "scrollInventory");
+    u.handle_input(InputEvent::Wheel { delta: -1.0 });
+    assert!(
+        !actions(&mut u)
+            .iter()
+            .any(|a| matches!(a, UiAction::UseBrickSlot { .. })),
+        "the wheel reached bricks"
+    );
+    assert_eq!(u.core.hud.mode, bri_ui::models::hud::ScrollMode::Tools);
 }
 
 /// Playtest (v0.1.12): holding fire with a bow when the game ended showed

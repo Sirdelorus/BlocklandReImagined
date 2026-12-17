@@ -27,8 +27,26 @@ fn recorded_policy_validates_and_all_profiles_are_declared() {
             3 => p.impact.as_mut().unwrap().radius = 1000.,
             _ => p.landing_min_members = 0,
         }
-        assert!(p.validate().is_err());
+        assert!(p.validate("brick_debris_audio").is_err());
     }
+}
+#[test]
+fn a_woosh_response_joins_the_policy_and_validates_with_the_rest() {
+    // The recorded pack names no woosh, and a policy that leaves the
+    // field out parses; one that names it validates and answers with it
+    // like any other response.
+    let pack = recorded();
+    let mut policy = pack.effects.brick_debris_audio.clone().unwrap();
+    assert!(policy.woosh.is_none());
+    policy.woosh = Some(bri_weapons::brick_audio::Response {
+        profile: "debris:woosh".into(),
+        radius: 15.,
+    });
+    policy.validate("brick_debris_audio").unwrap();
+    assert!(policy.responses().any(|r| r.profile == "debris:woosh"));
+    let mut far = policy.clone();
+    far.woosh.as_mut().unwrap().radius = 1000.;
+    assert!(far.validate("brick_debris_audio").is_err());
 }
 #[test]
 fn conflicting_policy_providers_disable_the_slot_and_report_the_conflict() {

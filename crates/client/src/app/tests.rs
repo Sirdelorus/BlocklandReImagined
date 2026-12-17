@@ -438,7 +438,7 @@ fn rolling_the_wheel_with_the_trigger_held_reels_and_never_switches_tools() {
             }
         }
         controls.follow(bri_sim::session::ControlObject::Player, 1, None);
-        super::claim_wheel(ui, &mut tool_wheel, Some("gravity-gun:reel".into()));
+        super::claim_wheel(ui, &mut tool_wheel, Some("gravity-gun-rules:reel".into()));
         actions
     };
     let reels = |actions: &[UiAction]| {
@@ -1615,12 +1615,10 @@ impl Mounts {
         })
     }
     fn content() -> anyhow::Result<Self> {
-        let root = bri_package::testing::pack_dir(
-            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content"),
-            "vehicles",
-        );
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
+        let (base, extras) = crate::testing::vehicle_parts(&root)?;
         Ok(Self {
-            assets: crate::vehicles::VehicleAssets::load(&root)?,
+            assets: crate::vehicles::VehicleAssets::load_with(&root, base.as_deref(), &extras)?,
             predicted: [
                 ("v20.vehicle.jeepvehicle", true),
                 ("v20.vehicle.tankvehicle", true),
@@ -1661,6 +1659,8 @@ fn the_client_predicts_the_live_vehicles_and_mounts_it_controls(fx: &Mounts) -> 
         turret_broken: false,
         scale: 1.0,
         lights: false,
+        powered_off: false,
+        stereo: None,
     };
     let target = |info: &bri_sim::session::VehicleInfo, strafe: bool| {
         super::drive_target(info, assets.definition(&info.definition).unwrap(), strafe)

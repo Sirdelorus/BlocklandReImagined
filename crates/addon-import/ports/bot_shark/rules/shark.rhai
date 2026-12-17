@@ -129,8 +129,11 @@ fn on_minigame(event) {
         release_actor(event.player);
     }
 }
+// V21 zeroes these flags in onPlant only; a map save keeps its own state,
+// and the tracks rely on it (Hydro Plant's fountain pads are saved solid so
+// their sharks stand on them and launch from the touch events).
 fn on_brick(event, id, by, info) {
-    if event in ["planted", "loaded"] { set_brick_shown(id, false, false, false); }
+    if event == "planted" { set_brick_shown(id, false, false, false); }
 }
 fn on_damage(victim_id, attacker, amount, info) {
     let finishing = get("finishing");

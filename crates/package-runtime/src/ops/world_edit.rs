@@ -308,6 +308,27 @@ impl ScriptOp for SetBrickColor {
     }
 }
 
+/// Give a brick another definition (`setDataBlock` from a game's script:
+/// the treasure chest's `openTreasureChest` opening and closing it). The
+/// brick must be the world's, a mini-game's or one the calling player has
+/// full trust on — or one whose current definition is a native special
+/// (checkpoints, teledoors, treasure chests, pumpkins), whose definitions
+/// the engine's own special handling already swaps ungated.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SetBrickDefinition {
+    pub brick: u64,
+    pub definition: String,
+}
+impl ScriptOp for SetBrickDefinition {
+    const CAPABILITY: &str = "world.edit";
+    const NAME: &str = "set_brick_definition";
+    fn bounded(&self) -> bool {
+        let SetBrickDefinition { definition, .. } = self;
+        bri_package::id::is_content_ref(definition, Some("brick"))
+            || definition.starts_with("v20/brick/")
+    }
+}
+
 /// Whether a brick draws, collides and stops rays (`setRendering`,
 /// `setColliding`, `setRayCasting` from a game's script: Slayer's path
 /// nodes hiding as they are planted). The same bricks as

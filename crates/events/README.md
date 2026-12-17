@@ -2,7 +2,7 @@
 
 `bri-events` is a root workspace member. It owns native event programs, typed validation, scheduling and event-local state. It does not own physics, players, vehicles, networking or rendering. There is no Torque reader or VM in its dependency graph. Offline tools are separate Python programs in `crates/events-import`.
 
-Current private catalog: `content/events-pack-002/catalog.json`, schema 1, **16 inputs and 65 outputs**. Every registered output compiles to a native internal operation or typed host intent. This is dispatch coverage; it is not a claim that the shared game has bound every intent. See `docs/research/events-runtime/coverage.csv` for all 65 routes and host obligations.
+Current private catalog: `content/base/events/catalog.json`, schema 1, **16 inputs and 65 outputs**. Every registered output compiles to a native internal operation or typed host intent. This is dispatch coverage; it is not a claim that the shared game has bound every intent. See `docs/research/events-runtime/coverage.csv` for all 65 routes and host obligations.
 
 ## Host setup and execution
 
@@ -85,7 +85,7 @@ Saves are typed offline by `bri-convert`'s `bind_world_events` (`crates/convert/
 cargo test --manifest-path crates/events/Cargo.toml -- --include-ignored
 cargo clippy --manifest-path crates/events/Cargo.toml --all-targets -- -D warnings
 python -m unittest discover -s crates/events-import -p test_import.py
-cargo run --release --manifest-path crates/events/Cargo.toml --example events_probe -- content/events-pack-002/catalog.json artifacts/native-events-runtime/performance.json
+cargo run --release --manifest-path crates/events/Cargo.toml --example events_probe -- content/base/events/catalog.json artifacts/native-events-runtime/performance.json
 ```
 
 Twenty Rust tests (including both private actual-catalog gates) and three importer tests cover all 65 dispatch routes, 4,096 rows, branching and zero-delay cycles, eight active origins, cancellation, host deferral, byte/admission/expansion limits, named scope/generation, timers, source math, boundary conversion and tamper-resistant checkpoint replay. The benchmark is the native scheduler with eight mutation-recording host adapters, not bots/physics/networking. The host binds the engine's intents to bricks, players, clients and minigames in `crates/sim/src/session/events.rs`.

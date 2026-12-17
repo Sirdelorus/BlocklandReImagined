@@ -213,6 +213,8 @@ struct Attempt {
     single: bool,
     ready: bool,
     entered: bool,
+    /// The load-complete report a served game's held entry waits for is sent once per connection.
+    load_reported: bool,
     view: Option<network::View>,
     last_chat: u64,
     /// Players typing in the chat box, in the order they started.
@@ -254,6 +256,10 @@ struct Attempt {
     /// Joins: the connection the host announced the player on, handed to
     /// [`SessionState::arrival`] once open.
     arrival: Arc<std::sync::Mutex<Option<bri_net::client::Arrival>>>,
+    /// Where streamed files can be fetched from (the joined host's address
+    /// and certificate), once the connection said; None for a game this
+    /// computer hosts, whose files are all local.
+    stream_source: Option<(std::net::SocketAddr, bri_net::client::HostPin)>,
 }
 struct PendingAction {
     action: UiAction,
@@ -290,8 +296,11 @@ impl ContentParts {
         icon_cache: &Path,
     ) -> Result<Self> {
         let weapon_pack = Arc::new(content.weapons.pack.clone());
-        let explosion_shapes =
-            crate::explosion_shapes::ExplosionShapes::load(&weapon_pack, &content.paths.weapons)?;
+        let explosion_shapes = crate::explosion_shapes::ExplosionShapes::load(
+            &content.paths.root,
+            &weapon_pack,
+            &content.paths.weapons,
+        )?;
         let explosion_debris = crate::explosion_debris::ExplosionDebris::new(&weapon_pack);
         // Items first: an Add-On's particle textures are among theirs.
         let mut item_assets = crate::items::ItemAssets::load_with(
@@ -334,8 +343,17 @@ impl ContentParts {
             content.weapons.emitter_choices.clone(),
             content.weapons.light_choices.clone(),
         )?;
+        // The game's music-brick loops, then the Add-On loops marked
+        // `music`: the wrench Sound list offers every loop this install has,
+        // as V21's wrench listed every music datablock loaded.
+        let mut music = content.music.clone();
+        for (id, name) in content.weapons.pack.music_loops() {
+            if !music.iter().any(|(have, _)| have == &id) {
+                music.push((id, name));
+            }
+        }
         tool_ui.install_special(
-            content.music.clone(),
+            music,
             content
                 .vehicles
                 .definitions
@@ -368,7 +386,8 @@ impl ContentParts {
             &content.ui_pack,
         )?;
         let vehicle_assets = crate::vehicles::VehicleAssets::load_with(
-            &content.paths.vehicles,
+            &content.paths.root,
+            content.paths.vehicles.as_deref(),
             &content.paths.vehicle_extras,
         )?;
         let world_items = crate::world_items::WorldItems::new(
@@ -478,6 +497,10 @@ fn prepare_map(
     );
     mirror.attach_terrain(native_map.terrain.clone())?;
     mirror.set_breakables(&native_map.breakables);
+    // The mirror resolves wheel rays' surface kinds exactly as the host
+    // does, so `building` gets its own copy (`native_map.surfaces` moves
+    // below).
+    mirror.set_map_surfaces(native_map.surfaces.clone());
     light_volume.set_light_shapes(&native_map.breakables);
     let mut building = crate::building::Building::new(definitions, native_map.colliders)?;
     building.set_map_surfaces(native_map.surfaces);
@@ -554,6 +577,9 @@ pub struct App {
     /// Everything uploaded to the graphics card, and the renderers that draw it.
     gpu: GpuState,
     audio: crate::audio::ClientAudio,
+    /// The time scale last sent to the mixer, so `setTimeScale` only pushes
+    /// when it changes (V20/V21 bent audio pitch with the game speed).
+    audio_time_scale: f32,
     /// Proximity voice chat: the microphone out, other players' voices in.
     voice: crate::voice::VoiceClient,
     /// The voice indicator's pictures.
@@ -1152,6 +1178,9 @@ fn camera_eye(
     };
     match controls.observer().map(|o| o.mode) {
         Some(ObserverMode::Free(position) | ObserverMode::Path(position)) => Ok((position, None)),
+        // A rule's locked camera sits where it was set; its look is aimed at
+        // its target each frame by `Controls::lock_view`.
+        Some(ObserverMode::Locked(at, _)) => Ok((at, None)),
         // `setOrbitMode(target, ..., 0, 8, 8)` from `Observer::setMode("Corpse")`,
         // or an Add-On's own distance. Its boom goes back through a portal
         // behind the focus, as a chase camera's does.
@@ -1872,19 +1901,27 @@ impl PlatformApp for App {
             .graphics
             .with_lighting(self.lighting.light_volume.mode(self.graphics.lighting));
         let (scene_device, shadows) = (device.clone(), effective.shadows);
-        // Unified and Dynamic lighting draw with more pipelines; built here
-        // too, the first game's first frame no longer compiles them.
-        let modern = self.graphics.lighting != 0;
-        let soft_shading = modern && self.graphics.soft_shading;
-        let occlusion = modern && self.graphics.ambient_occlusion;
+        // A live map can require Dynamic despite a Classic preference.
+        // A pending Unified bake can also temporarily draw as Classic.
+        let modern = effective.lighting != 0 || self.graphics.lighting != 0;
+        let soft_shading = self.graphics.soft_shading;
+        let occlusion = self.graphics.ambient_occlusion;
+        let use_specialization = SceneRenderer::prefer_lighting_specialization(device);
         self.gpu.pipelines_requested = None;
         self.gpu.renderer = Some(crate::gpu_build::Building::spawn(
             "scene pipelines",
             move || {
                 let _opens_the_gate = scene_done;
-                let mut renderer =
-                    SceneRenderer::with_settings(&scene_device, format, samples, shadows);
-                renderer.prepare_lighting_pipelines(soft_shading, occlusion);
+                let mut renderer = SceneRenderer::with_settings(
+                    &scene_device,
+                    format,
+                    samples,
+                    shadows,
+                    use_specialization,
+                );
+                if modern {
+                    renderer.prepare_lighting_pipelines(soft_shading, occlusion);
+                }
                 // From here a game never waits on a compile: what a scene needs later builds on workers.
                 renderer.set_background_pipelines(true);
                 renderer

@@ -112,6 +112,7 @@ fn the_game_mode_details_keep_their_scroll_through_unrelated_updates() {
         name: "Long".into(),
         description: long_text("mode"),
         map: None,
+        add_ons: Vec::new(),
     }]));
     u.core
         .prefs

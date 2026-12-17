@@ -5,7 +5,8 @@
 //! to WAV files plus JSON diagnostics. Nothing is played.
 //!
 //! ```text
-//! bri-audio-evidence --pack content/audio-pack-002 --out artifacts/native-audio
+//! bri-audio-evidence --pack content/base/audio --out artifacts/native-audio
+//! (add `--content-root content` when the pack stores clips in Add-On folders)
 //! ```
 
 use std::path::{Path, PathBuf};
@@ -381,8 +382,9 @@ fn run() -> Result<(), String> {
             .and_then(|i| args.get(i + 1))
             .map(PathBuf::from)
     };
-    let pack = get("--pack").ok_or("usage: bri-audio-evidence --pack <dir> --out <dir>")?;
-    let out = get("--out").ok_or("usage: bri-audio-evidence --pack <dir> --out <dir>")?;
+    let usage = "usage: bri-audio-evidence --pack <dir> [--content-root <dir>] --out <dir>";
+    let pack = get("--pack").ok_or(usage)?;
+    let out = get("--out").ok_or(usage)?;
     let pack_id = pack
         .file_name()
         .map(|s| s.to_string_lossy().to_string())
@@ -390,8 +392,17 @@ fn run() -> Result<(), String> {
     let wav_dir = out.join(format!("{pack_id}-renders"));
     std::fs::create_dir_all(&wav_dir).map_err(|e| e.to_string())?;
 
-    let bank =
-        Arc::new(SoundBank::load(&pack, &BankOptions::default()).map_err(|e| e.to_string())?);
+    // Add-On-stored clips (manifest `addon_dir`) need the content root.
+    let bank = Arc::new(
+        SoundBank::load(
+            &pack,
+            &BankOptions {
+                content_root: get("--content-root"),
+                ..Default::default()
+            },
+        )
+        .map_err(|e| e.to_string())?,
+    );
 
     // Every ready sound once, 2D and at 5 units, through the real runtime.
     let mut per_sound = Vec::new();

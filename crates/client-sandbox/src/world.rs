@@ -90,6 +90,9 @@ pub struct Skeleton {
     /// The drawn geometry moving with each node, as a box in the node's
     /// own unscaled frame; `None` where nothing drawn hangs.
     pub bounds: Arc<Vec<Option<Bounds>>>,
+    /// The node the worn hat is drawn on, when one is worn: an Add-On
+    /// that takes a ragdoll apart takes the hat off the head with it.
+    pub hat: Option<usize>,
 }
 impl Skeleton {
     /// The `skeleton` records of up to `capacity` nodes: parent, flags (1
@@ -140,6 +143,12 @@ pub struct Player {
     pub look: [f32; 3],
     pub velocity: [f32; 3],
     pub crouched: bool,
+    /// A lethal blow hit for at least twice their max health took this body
+    /// apart: an Add-On ragdoll's limbs fly free of their joints with it.
+    pub gib: bool,
+    /// The host's gibbing toggle (`Vitals::gibbing`): off, no Add-On
+    /// ragdoll comes apart however hard it falls or is hit.
+    pub gibbing: bool,
     /// Their archetype's id (`namespace:archetype/name` or
     /// `v20.player.<datablock>`).
     pub archetype: String,
@@ -229,10 +238,12 @@ fn kind(kinds: &[String], name: &str) -> f32 {
 }
 
 impl World {
-    /// The `players` records: id, flags (1 the viewer, 2 alive, 4
-    /// crouched), feet, eye, look, velocity, then their archetype and held
-    /// image as indexes into `archetypes` and `images` (the Add-On's
-    /// `archetype_kind` and `image_kind` names; -1 for any other).
+    /// The `players` records: id, flags (1 the viewer, 2 alive, 4 crouched,
+    /// 8 a killing blow of at least twice their max health took them
+    /// apart, 16 the host's gibbing toggle on), feet, eye, look, velocity,
+    /// then their archetype and held image as indexes into `archetypes` and
+    /// `images` (the Add-On's `archetype_kind` and `image_kind` names; -1
+    /// for any other).
     pub fn player_records(
         &self,
         archetypes: &[String],
@@ -244,7 +255,9 @@ impl World {
             let flags = f32::from(
                 u8::from(p.id == self.local)
                     | (u8::from(p.alive) << 1)
-                    | (u8::from(p.crouched) << 2),
+                    | (u8::from(p.crouched) << 2)
+                    | (u8::from(p.gib) << 3)
+                    | (u8::from(p.gibbing) << 4),
             );
             out.extend(finite(
                 [p.id as f32, flags]
@@ -407,6 +420,8 @@ mod tests {
                 look: [0.0, 0.0, -1.0],
                 velocity: [f32::NAN, 0.0, 0.0],
                 crouched: true,
+                gib: false,
+                gibbing: false,
                 archetype: "zoo:archetype/cow".into(),
                 image: String::new(),
                 held: Vec::new(),
@@ -429,6 +444,27 @@ mod tests {
         assert_eq!(&p[14..], &[1.0, -1.0], "archetype and image kinds");
         assert_eq!(p[10], -1.0, "look");
         assert_eq!(p[11], 0.0, "a non-finite number arrives as 0");
+        let gibbed = World {
+            players: vec![Player {
+                id: 3,
+                alive: false,
+                gib: true,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert_eq!(
+            gibbed.player_records(&[], &[], 1)[1],
+            8.0,
+            "a body a huge killing blow took apart is flag bit 3"
+        );
+        let mut toggled = gibbed.clone();
+        toggled.players[0].gibbing = true;
+        assert_eq!(
+            toggled.player_records(&[], &[], 1)[1],
+            24.0,
+            "the host's gibbing toggle is flag bit 4"
+        );
         let v = world.vehicle_records(&["other".into(), "ball:vehicle/ball".into()], 8);
         assert_eq!(v.len(), VEHICLE_RECORD);
         assert_eq!(&v[..2], &[7.0, 1.0]);
@@ -485,7 +521,9 @@ mod tests {
             rig: rig.clone(),
             nodes: vec![glam::Mat4::IDENTITY.to_cols_array(), arm.to_cols_array()],
             bounds: Arc::new(vec![None, Some([[-0.1, -0.5, -0.1], [0.1, 0.0, 0.1]])]),
+            hat: Some(1),
         };
+        assert_eq!(skeleton.hat, Some(1));
         assert_eq!(rig.node("rightarm"), 1);
         assert_eq!(rig.part("RARM"), 1);
         assert_eq!((rig.node("tail"), rig.part("")), (-1, -1));

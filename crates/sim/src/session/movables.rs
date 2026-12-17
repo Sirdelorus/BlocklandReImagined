@@ -215,6 +215,7 @@ impl Session {
                 radius: PLAYER_CENTRE,
                 owner: self.bot_brick_owner(*owner),
                 package: String::new(),
+                liquid: peer.liquid,
             });
         }
         views
@@ -223,6 +224,9 @@ impl Session {
         let Some(world) = &self.vehicles.world else {
             return Vec::new();
         };
+        // One liquids pass per snapshot: how deep each body sits in water or
+        // brick water, for scripts that notice it (a race's lake kills).
+        let liquids = self.simulation.liquids();
         world
             .snapshot(&self.simulation.physics)
             .vehicles
@@ -248,6 +252,12 @@ impl Session {
                         .get(&v.id.0)
                         .cloned()
                         .unwrap_or_default(),
+                    liquid: bri_content::water::submersion(
+                        &liquids,
+                        [centre.x, centre.y - size.y * 0.5, centre.z],
+                        size.y,
+                    )
+                    .map_or(0.0, |(_, c)| c),
                 })
             })
             .collect()

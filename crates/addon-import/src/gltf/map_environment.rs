@@ -58,6 +58,7 @@ pub(super) fn store(
     Ok(Image {
         file,
         source: source.into(),
+        package: None,
         sha256,
         width: decoded.width(),
         height: decoded.height(),

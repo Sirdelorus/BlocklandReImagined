@@ -22,12 +22,12 @@ then what players are asked to trust when your Add-On runs code on their PC
 | A camera of your own, or taking over some controls | [`sample-overhead-camera`](../../packages/samples/sample-overhead-camera) | client code with `camera.control` and `input.capture` ([client sandbox](../architecture/client-sandbox.md)) |
 | A HUD panel for a rule | [`sample-points-hud`](../../packages/samples/sample-points-hud) | a JSON panel each player draws |
 | A weapon | [`sample-bubble-blaster`](../../packages/samples/sample-bubble-blaster) | an `assets/weapons.json` file |
-| A tool that grabs, holds and throws players and vehicles | [`gravity-gun`](../../packages/showcase/gravity-gun) | a rule using the `physics` operations ([Game rules](rules.md)), its tool, and client effects |
-| A new vehicle or loose physics object | [`steel-ball-kit`](../../packages/showcase/steel-ball-kit) | an `assets/vehicles.json` you write ([Other content kinds](content-kinds.md)) |
-| A bot for the Vehicle Spawn brick | [`blockhead_bot`](../../packages/blockhead_bot) | an `assets/bots.json` you write ([Other content kinds](content-kinds.md)) |
+| A tool that grabs, holds and throws players and vehicles | [`gravity-gun`](../../packages/showcase/gravity-gun) | one co-located Add-On: a rule using the `physics` operations ([Game rules](rules.md)), its tool, and client effects |
+| A new vehicle or loose physics object | [`steel-ball`](../../packages/showcase/steel-ball) | an `assets/vehicles.json` you write ([Other content kinds](content-kinds.md)) |
+| A bot for the Vehicle Spawn brick | [`bot_blockhead`](../../packages/bot_blockhead) | an `assets/bots.json` you write ([Other content kinds](content-kinds.md)) |
 | Bot encounters, start switches and timed replacement enemies | [Bot spawner events](bot-spawners.md) | native wrench controls and spawn/death inputs using the existing bot brain |
 | A package-owned bot pickup/return objective | [Experimental bot objectives](bot-objectives.md) | a bounded read-only declaration of existing pickup, carriage, zone and completion policy |
-| Effects drawn on every player's screen | [`gravity-gun-fx`](../../packages/showcase/gravity-gun-fx) | WebAssembly and WGSL shaders reading what the game shows ([Other content kinds](content-kinds.md)) |
+| Effects drawn on every player's screen | [`gravity-gun`](../../packages/showcase/gravity-gun) | WebAssembly and WGSL shaders reading what the game shows ([Other content kinds](content-kinds.md)) |
 | New bricks | a v20-style brick Add-On you import ([Old v20 Add-Ons and new bricks](old-addons.md)) | a brick catalog the importer writes |
 | A brick modelled in Blender: a table, a statue, a sign | [Models from Blender (glTF)](gltf-models.md#bricks) | `bri-import-addon gltf --kind brick` turns a `.glb` into a brick Add-On |
 | A map: a level built in Blender, with spawn points and lights | [`sample-map`](../../packages/samples/sample-map) | `bri-import-addon gltf --kind map` turns a `.glb` into a map Add-On ([Making maps](maps.md)) |
@@ -35,6 +35,7 @@ then what players are asked to trust when your Add-On runs code on their PC
 | A game mode on a world players dig into, with its own mini-game | [`crates/sim/tests/mode_and_voxels.rs`](../../crates/sim/tests/mode_and_voxels.rs) | rules with a generated world, a tool and a mode whose `minigame` block runs the game ([Other content kinds](content-kinds.md)) |
 | A character, weapon or vehicle model made in Blender | [Models from Blender (glTF)](gltf-models.md) | `bri-import-addon gltf` turns a `.glb` into a body Add-On or a model for `weapons.json` and `vehicles.json` |
 | Worlds, creatures, bodies, blocks | [`packages/stresslab`](../../packages/stresslab) | see [Other content kinds](content-kinds.md) |
+| Your own songs in the game, no Add-On needed | the `addons/music/` folder under `content/`, as v20's `Add-Ons/Music/` | drop-in WAV/Ogg tracks the Music Files screen, music bricks and rules play ([Game rules](rules.md), **Music**) |
 | A whole new game on top: bodies, scoped guns, creatures that shoot back, scoring | [`sample-commando`](../../packages/samples/sample-commando) and its four siblings | five Add-Ons: a weapon, a look with client code, rules, a HUD and a mode ([total-conversion.md](../audits/total-conversion.md)) |
 
 Old Blockland v20 Add-Ons (`.zip` files) can be imported. Data conversion and

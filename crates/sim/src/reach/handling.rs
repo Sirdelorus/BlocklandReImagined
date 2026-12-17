@@ -55,6 +55,8 @@ pub struct Handling {
     pub tightest: f32,
     /// (speed, distance from there to a stop under the brake), by speed.
     stops: Vec<(f32, f32)>,
+    /// Distances on the same acceleration runs used to measure braking.
+    run_up: Vec<(f32, f32)>,
     /// (curvature, the fastest it holds a turn that tight), curvature
     /// falling to 0 at its top speed.
     turns: Vec<(f32, f32)>,
@@ -95,7 +97,7 @@ impl Handling {
     }
 
     fn measure_within(definition: &Definition, scale: f32, budget: &mut Budget) -> Option<Self> {
-        let (top, stops) = straight(definition, scale, budget)?;
+        let Straight { top, stops, run_up } = straight(definition, scale, budget)?;
         let mut samples: Vec<(f32, f32)> = LOCKS
             .iter()
             .filter_map(|&lock| turning(definition, scale, lock, budget))
@@ -120,8 +122,45 @@ impl Handling {
             top,
             tightest: 1.0 / tightest,
             stops,
+            run_up,
             turns,
         })
+    }
+
+    /// Measured distance from rest. Do not extrapolate past the last sample.
+    pub(crate) fn run_up_distance(&self, target: f32) -> Option<f32> {
+        let mut lower = (0., 0.);
+        for &(speed, distance) in &self.run_up {
+            if speed >= target {
+                let share = (target * target - lower.0 * lower.0)
+                    / (speed * speed - lower.0 * lower.0).max(f32::EPSILON);
+                return Some(lower.1 + share * (distance - lower.1));
+            }
+            lower = (speed, distance);
+        }
+        None
+    }
+
+    /// Speed to carry into the remaining straight to reach a requested
+    /// speed. Interpolate kinetic energy over distance between measured
+    /// points. Above the last sample, start accelerating immediately.
+    pub fn entry_speed(&self, target: f32, remaining: f32) -> f32 {
+        let target = target.clamp(0., self.top);
+        let Some(run) = self.run_up_distance(target) else {
+            return target;
+        };
+        let need = (run - remaining.max(0.)).max(0.);
+        let mut lower = (0., 0.);
+        for &(speed, distance) in &self.run_up {
+            if distance >= need {
+                let share = (need - lower.1) / (distance - lower.1).max(f32::EPSILON);
+                return (lower.0 * lower.0 + share * (speed * speed - lower.0 * lower.0))
+                    .sqrt()
+                    .min(target);
+            }
+            lower = (speed, distance);
+        }
+        target
     }
 
     /// How far it rolls under the brake from `speed`. Faster than it was
@@ -370,22 +409,27 @@ impl Run {
 /// The speeds it is braked from, as shares of its top speed.
 const BRAKED_FROM: [f32; 6] = [0.15, 0.3, 0.45, 0.6, 0.75, 0.9];
 
+struct Straight {
+    top: f32,
+    stops: Vec<(f32, f32)>,
+    run_up: Vec<(f32, f32)>,
+}
+
 /// Its top speed driving straight, and how far it rolls braking from each
 /// of [`BRAKED_FROM`]'s speeds: driven up to it from rest, then braked. A
 /// brake takes a moment to bite (the tyres' stretch builds), so a stop is
 /// measured from where the brake went on, not read off a braking run
 /// passing through that speed, which would leave that moment out.
-fn straight(
-    definition: &Definition,
-    scale: f32,
-    budget: &mut Budget,
-) -> Option<(f32, Vec<(f32, f32)>)> {
+fn straight(definition: &Definition, scale: f32, budget: &mut Budget) -> Option<Straight> {
     let (vehicles, world) = stand(definition, scale, budget)?;
     let mut run = Run::new(vehicles, world)?;
     let top = run.top_speed(budget)?;
     let mut stops: Vec<(f32, f32)> = vec![];
     let mut state = run.stop(budget)?;
+    let mut run_up = Vec::with_capacity(BRAKED_FROM.len());
+    let mut longest_run = 0.0_f32;
     for share in BRAKED_FROM {
+        let start = state.at;
         // Up to the speed from rest.
         while state.speed < top * share {
             if !budget.spend() {
@@ -397,6 +441,8 @@ fn straight(
             })?;
         }
         let (speed, from) = (state.speed, state.at);
+        longest_run = longest_run.max(flat(from - start).length());
+        run_up.push((speed, longest_run));
         state = run.stop(budget)?;
         stops.push((speed, flat(state.at - from).length()));
     }
@@ -407,7 +453,7 @@ fn straight(
         longest = longest.max(stop.1);
         stop.1 = longest;
     }
-    Some((top, stops))
+    Some(Straight { top, stops, run_up })
 }
 
 /// At `lock` (a share of its full lock), holding each speed
@@ -543,6 +589,11 @@ mod tests {
         assert!((h.stopping_speed(d) - h.top * 0.5).abs() < 0.1);
         assert!(h.arc_speed(h.tightest * 4.0) >= h.manoeuvre_speed(0.0));
         assert!(h.arc_speed(1e6) <= h.top * 1.0001);
+        let (speed, run) = h.run_up[3];
+        assert!((h.entry_speed(speed, 0.) - speed).abs() < 0.01);
+        assert_eq!(h.entry_speed(speed, run + 1.), 0.);
+        let entry = h.entry_speed(speed, run * 0.5);
+        assert!(entry > 0. && entry < speed);
     }
 
     /// The test car is measured whole (every lock read up to the speed it
@@ -598,9 +649,35 @@ mod tests {
     #[ignore = "needs installed content"]
     fn every_installed_wheeled_vehicle_measures() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
-        let pack =
-            Pack::load(bri_package::testing::pack_dir(&root, "vehicles").join("vehicles.json"))
-                .expect("the installed vehicle pack loads");
+        // The hollowed base vehicles stub was removed 2026-12-15: the
+        // installed vehicles are the Add-Ons', merged as the host merges
+        // them (base first when a package still fills the role).
+        let set = bri_package::packages::PackageSet::load_root(&root)
+            .expect("content packages: the installed content loads");
+        let base = match set.role("vehicles") {
+            Ok(entry) => {
+                let dir = bri_package::packages::package_dir(&root, entry)
+                    .expect("vehicles package directory");
+                Pack::load(dir.join("vehicles.json")).expect("the installed vehicle pack loads")
+            }
+            Err(_) => Pack::empty(),
+        };
+        let mut parts = Vec::new();
+        for p in set.packages.iter().filter(|p| p.role.is_none()) {
+            let Ok(dir) = bri_package::packages::package_dir(&root, p) else {
+                continue;
+            };
+            let file = dir.join("assets/vehicles.json");
+            if !file.is_file() {
+                continue;
+            }
+            parts.push((
+                format!("{}/assets", p.dir),
+                Pack::load(&file).expect("the installed vehicle pack loads"),
+            ));
+        }
+        let (pack, problems) = base.merge(parts);
+        assert!(problems.is_empty(), "{problems:?}");
         every_wheeled_chassis_measures(pack);
     }
 

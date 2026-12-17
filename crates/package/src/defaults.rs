@@ -1,7 +1,7 @@
 //! Default Add-Ons: the Add-Ons every copy of the game has on until the
-//! player turns them off (today the Duplicator, the Stunt Plane and the
-//! Mirror), and those it carries turned off for players to turn on
-//! (`"enabled": false`, like the Ragdoll, the Gravity Gun and the New
+//! player turns them off (today the Stunt Plane, the Mirror and the
+//! treasure chest), and those it carries turned off for players to turn on
+//! (`"enabled": false`, like the Ragdoll, the Brick Portal and the New
 //! Duplicator).
 //!
 //! One list, `packages/default-addons.json`, names them in load order. This
@@ -45,6 +45,7 @@
 //! listed in v20's load order, Add-On name order, and the last of them
 //! defining a name wins (`python tools/addon_bundle.py find` lists the names
 //! they share).
+use crate::addon::{FILE as ADDON_FILE, Layout};
 use crate::library::{DISABLED_FILE, IMPORT_DIR, MANIFEST_FILE, read_info, write_atomic};
 use crate::packages::{PACKAGES_FILE, PACKAGES_SCHEMA, PackageEntry, PackageSet};
 use anyhow::{Context, Result, bail, ensure};
@@ -167,8 +168,9 @@ pub fn installed_entry(root: &Path, addon: &DefaultAddOn) -> Option<PackageEntry
 }
 
 /// `addon` installed under `root`, then the companions its manifest names
-/// installed beside it: a bundled original's host rules (`addons/<id>-rules`),
-/// which Import turns on and off with it. Empty when it is not installed.
+/// installed beside it: a bundled original's host rules (`addons/<id>-rules`)
+/// or a co-located Add-On's server component (`addons/<id>/server`), which
+/// Import turns on and off with it. Empty when it is not installed.
 pub fn installed_with_companions(root: &Path, addon: &DefaultAddOn) -> Vec<PackageEntry> {
     let Some((entry, companions)) = installed_at(root, &addon.id) else {
         return vec![];
@@ -182,11 +184,48 @@ pub fn installed_with_companions(root: &Path, addon: &DefaultAddOn) -> Vec<Packa
     out
 }
 
+/// Where the package named `id` is installed under `root`: its folder
+/// relative to the content root, as the lists record it, and the folder
+/// itself. Flat `addons/<id>` first; then a co-located Add-On's component
+/// — the `content/` or `server/` folder its `addon.json` names — whose
+/// manifest names `id`, whether that Add-On is the package's own or only
+/// holds it beside it.
+fn installed_folder(root: &Path, id: &str) -> Option<(String, PathBuf)> {
+    let flat = root.join(IMPORT_DIR).join(id);
+    if read_info(&flat.join(MANIFEST_FILE)).is_some_and(|info| info.id == id) {
+        return Some((format!("{IMPORT_DIR}/{id}"), flat));
+    }
+    let addons = root.join(IMPORT_DIR);
+    for folder in std::fs::read_dir(addons).ok()?.flatten() {
+        let path = folder.path();
+        let Ok(bytes) = std::fs::read(path.join(ADDON_FILE)) else {
+            continue;
+        };
+        let Ok(layout) = Layout::parse(&bytes) else {
+            continue;
+        };
+        for entry in std::iter::once(&layout.content).chain(layout.server.iter()) {
+            let dir = path.join(entry);
+            if read_info(&dir.join(MANIFEST_FILE)).is_some_and(|info| info.id == id) {
+                return Some((
+                    format!(
+                        "{IMPORT_DIR}/{}/{entry}",
+                        folder.file_name().to_string_lossy()
+                    ),
+                    dir,
+                ));
+            }
+        }
+    }
+    None
+}
+
 /// The package `addons/<id>` holds when its manifest names `id`, and the
-/// companions it names.
+/// companions it names. A co-located Add-On's components count as its own:
+/// `addons/<id>/content` and `addons/<id>/server`.
 fn installed_at(root: &Path, id: &str) -> Option<(PackageEntry, Vec<String>)> {
-    let dir = format!("{IMPORT_DIR}/{id}");
-    let info = read_info(&root.join(&dir).join(MANIFEST_FILE))?;
+    let (dir, path) = installed_folder(root, id)?;
+    let info = read_info(&path.join(MANIFEST_FILE))?;
     if info.id != id {
         return None;
     }
@@ -295,7 +334,7 @@ pub fn install(root: &Path, packages: &Path) -> Result<Installed> {
         };
         let source = packages.join(path);
         ensure!(
-            source.join(MANIFEST_FILE).is_file(),
+            source.join(MANIFEST_FILE).is_file() || source.join(ADDON_FILE).is_file(),
             "The default Add-On `{}` is missing from {}",
             addon.id,
             source.display()
@@ -524,6 +563,18 @@ mod tests {
             .collect()
     }
 
+    /// A listed path Add-On's content manifest: the folder's own when it is
+    /// flat, the `content` component its `addon.json` names when co-located.
+    fn path_manifest(path: &str) -> PathBuf {
+        let dir = repo_packages().join(path);
+        if dir.join(ADDON_FILE).is_file() {
+            let layout = Layout::load(&dir).unwrap_or_else(|e| panic!("{path}: {e:#}"));
+            dir.join(layout.content).join(MANIFEST_FILE)
+        } else {
+            dir.join(MANIFEST_FILE)
+        }
+    }
+
     /// What `tools/addon_bundle.py install` leaves for a bundled original:
     /// its import at `addons/<id>`. A stand-in with only a manifest.
     fn install_original(root: &Path, id: &str, version: &str) {
@@ -533,7 +584,7 @@ mod tests {
             dir.join(MANIFEST_FILE),
             format!(
                 r#"{{ "schema_version": 1, "id": "{id}", "version": "{version}", "api": 1,
-                     "authors": ["Kaje", "Ephialtes"], "dependencies": {{ "v20-vehicles": "*" }},
+                     "authors": ["Kaje", "Ephialtes"], "dependencies": {{}},
                      "provides": [{{ "kind": "vehicles", "id": "{id}:vehicles/main", "file": "assets/vehicles.json" }}] }}"#
             ),
         )
@@ -572,16 +623,19 @@ mod tests {
     #[test]
     fn an_original_starts_with_its_host_rules() {
         let root = scratch("rules");
-        install_original_with_rules(&root, "tool_duplicator");
+        install_original_with_rules(&root, "vehicle_stunt_plane");
         let on = installed(&root);
-        assert_eq!(ids(&on), ["tool_duplicator", "tool_duplicator-rules"]);
-        assert_eq!(on[1].dir, "addons/tool_duplicator-rules");
+        assert_eq!(
+            ids(&on),
+            ["vehicle_stunt_plane", "vehicle_stunt_plane-rules"]
+        );
+        assert_eq!(on[1].dir, "addons/vehicle_stunt_plane-rules");
         assert_eq!(on[1].side, crate::packages::Side::Server);
         let base = PackageSet::base().packages.len();
         let set = PackageSet::load_root(&root).unwrap();
         assert_eq!(
             ids(&set.packages[base..]),
-            ["tool_duplicator", "tool_duplicator-rules"]
+            ["vehicle_stunt_plane", "vehicle_stunt_plane-rules"]
         );
 
         // A list written before the rules shipped gains them after it.
@@ -594,7 +648,7 @@ mod tests {
             root.join(PACKAGES_FILE),
             format!(
                 r#"{{ "schema_version": 1, "packages": [{}, {}] }}"#,
-                entry("tool_duplicator"),
+                entry("vehicle_stunt_plane"),
                 entry("brick_mirror")
             ),
         )
@@ -604,12 +658,16 @@ mod tests {
         assert_eq!(
             ids(&listed.packages),
             [
-                "tool_duplicator",
-                "tool_duplicator-rules",
+                "vehicle_stunt_plane",
+                "vehicle_stunt_plane-rules",
                 "brick_mirror",
                 "brick-destruction-audio",
                 "voice_chat",
-                "rule-workshop-toys"
+                "brick_treasure_chest",
+                "gravity-gun",
+                "gravity-gun-rules",
+                "steel-ball",
+                "steel-ball-rules"
             ]
         );
         assert!(install(&root, &repo_packages()).unwrap().is_empty());
@@ -624,7 +682,7 @@ mod tests {
             root.join(DISABLED_FILE),
             format!(
                 r#"{{ "schema_version": 1, "packages": [{}] }}"#,
-                entry("tool_duplicator")
+                entry("vehicle_stunt_plane")
             ),
         )
         .unwrap();
@@ -636,7 +694,11 @@ mod tests {
                 "brick_mirror",
                 "brick-destruction-audio",
                 "voice_chat",
-                "rule-workshop-toys"
+                "brick_treasure_chest",
+                "gravity-gun",
+                "gravity-gun-rules",
+                "steel-ball",
+                "steel-ball-rules"
             ]
         );
         std::fs::remove_dir_all(&root).unwrap();
@@ -647,30 +709,40 @@ mod tests {
         let listed_ids: Vec<&str> = listed().iter().map(|a| a.id.as_str()).collect();
         assert_eq!(
             listed_ids[..3],
-            ["tool_duplicator", "vehicle_stunt_plane", "brick_mirror"]
+            [
+                "vehicle_stunt_plane",
+                "brick_mirror",
+                "brick-destruction-audio"
+            ]
         );
         assert!(ours().contains(&"brick_mirror"));
-        // On by default: the Duplicator, the Stunt Plane and the Mirror,
-        // recorded brick audio and the Workshop vocabulary proof (no tools), the brick packs
+        // On by default: the Stunt Plane and the Mirror, recorded brick
+        // audio, the Treasure Chest port, the brick packs
         // (the_bundled_brick_packs_are_the_chosen_ones_in_v20_order),
         // the Modular Terrain prints their ModTer bricks wear and the
         // community maps the game comes with.
         let on: Vec<&str> = listed()
             .iter()
-            .filter(|a| a.enabled && (!a.id.starts_with("brick_") || a.id == "brick_mirror"))
+            .filter(|a| {
+                a.enabled
+                    && (!a.id.starts_with("brick_")
+                        || a.id == "brick_mirror"
+                        || a.id == "brick_treasure_chest")
+            })
             .map(|a| a.id.as_str())
             .collect();
         assert_eq!(
             on,
             [
-                "tool_duplicator",
                 "vehicle_stunt_plane",
                 "brick_mirror",
                 "brick-destruction-audio",
                 "voice_chat",
+                "brick_treasure_chest",
                 "npc_popculture",
                 "map_ambience",
-                "rule-workshop-toys",
+                "gravity-gun",
+                "steel-ball",
                 "print_modter_default",
                 "map_arcticchallenge3",
                 "map_avp",
@@ -696,7 +768,7 @@ mod tests {
             match (&addon.path, &addon.original, &addon.generated) {
                 (Some(path), None, None) => {
                     assert!(crate::path::problem(path).is_none(), "{path}");
-                    let manifest = repo_packages().join(path).join(MANIFEST_FILE);
+                    let manifest = path_manifest(path);
                     let info =
                         read_info(&manifest).unwrap_or_else(|| panic!("{}", manifest.display()));
                     assert_eq!(info.id, addon.id);
@@ -733,24 +805,38 @@ mod tests {
                 _ => panic!("{} needs exactly one source", addon.id),
             }
         }
-        // Every dependency of our own is the base game or another default.
+        // Every dependency of our own is the base game or another default;
+        // a co-located Add-On's rules depend on its content as well.
         for addon in listed() {
             let Some(path) = &addon.path else {
                 continue;
             };
-            let info = read_info(&repo_packages().join(path).join(MANIFEST_FILE)).unwrap();
-            for (dependency, requirement) in &info.dependencies {
-                let (_, version) = available
-                    .iter()
-                    .find(|(id, _)| id == dependency)
-                    .unwrap_or_else(|| panic!("{} needs {dependency}", addon.id));
-                assert!(
-                    Requirement::parse(requirement)
-                        .unwrap()
-                        .matches(Version::parse(version).unwrap()),
-                    "{} needs {dependency} {requirement}",
-                    addon.id
-                );
+            let dir = repo_packages().join(path);
+            let mut manifests = Vec::new();
+            if dir.join(ADDON_FILE).is_file() {
+                let layout = Layout::load(&dir).unwrap();
+                manifests.push(dir.join(&layout.content).join(MANIFEST_FILE));
+                if let Some(server) = layout.server {
+                    manifests.push(dir.join(server).join(MANIFEST_FILE));
+                }
+            } else {
+                manifests.push(dir.join(MANIFEST_FILE));
+            }
+            for manifest in manifests {
+                let info = read_info(&manifest).unwrap();
+                for (dependency, requirement) in &info.dependencies {
+                    let (_, version) = available
+                        .iter()
+                        .find(|(id, _)| id == dependency)
+                        .unwrap_or_else(|| panic!("{} needs {dependency}", addon.id));
+                    assert!(
+                        Requirement::parse(requirement)
+                            .unwrap()
+                            .matches(Version::parse(version).unwrap()),
+                        "{} needs {dependency} {requirement}",
+                        addon.id
+                    );
+                }
             }
         }
     }
@@ -801,24 +887,35 @@ mod tests {
         assert!(addon.enabled && addon.ships());
         assert_eq!(addon.generated.as_deref(), Some("npc-reactions"));
         let root = scratch("npc-generated-defaults");
-        for (id, template) in [
-            ("npc_popculture", "package.json"),
-            ("npc_popculture_rules", "rules-package.json"),
+        // The builder writes one co-located Add-On: the recording package in
+        // content/, the policy in server/, in one addon.json folder.
+        let folder = root.join("addons").join("npc_popculture");
+        for entry in ["content", "server"] {
+            std::fs::create_dir_all(folder.join(entry)).unwrap();
+        }
+        std::fs::write(
+            folder.join("addon.json"),
+            "{\n  \"schema_version\": 1,\n  \"content\": \"content\",\n  \"server\": \"server\"\n}\n",
+        )
+        .unwrap();
+        for (entry, template) in [
+            ("content", "package.json"),
+            ("server", "rules-package.json"),
         ] {
-            let destination = root.join("addons").join(id);
-            std::fs::create_dir_all(&destination).unwrap();
             std::fs::copy(
                 repo_packages()
                     .parent()
                     .unwrap()
                     .join("tools/npc_reactions")
                     .join(template),
-                destination.join("package.json"),
+                folder.join(entry).join("package.json"),
             )
             .unwrap();
         }
         let on = installed(&root);
         assert_eq!(ids(&on), ["npc_popculture", "npc_popculture_rules"]);
+        assert_eq!(on[0].dir, "addons/npc_popculture/content");
+        assert_eq!(on[1].dir, "addons/npc_popculture/server");
         assert_eq!(on[1].side, crate::packages::Side::Server);
     }
 
@@ -853,13 +950,25 @@ mod tests {
     #[test]
     fn every_showcase_add_on_ships_turned_off_or_is_held_back() {
         const HELD_BACK: [&str; 0] = [];
+        /// The showcase Add-Ons that ship turned on: the two the game's own
+        /// play leans on, each merged into one co-located Add-On.
+        const TURNED_ON: [&str; 2] = ["gravity-gun", "steel-ball"];
         let mut found: Vec<(String, String)> = std::fs::read_dir(repo_packages().join("showcase"))
             .unwrap()
             .map(|e| e.unwrap().path())
-            .filter(|dir| dir.join(MANIFEST_FILE).is_file())
-            .map(|dir| {
-                let id = read_info(&dir.join(MANIFEST_FILE)).unwrap().id;
-                (id, dir.file_name().unwrap().to_string_lossy().into_owned())
+            .filter_map(|dir| {
+                // A flat folder's manifest names it; a co-located Add-On's
+                // content component does, in the entry addon.json names.
+                let manifest = if dir.join(MANIFEST_FILE).is_file() {
+                    dir.join(MANIFEST_FILE)
+                } else if dir.join(ADDON_FILE).is_file() {
+                    let layout = Layout::load(&dir).unwrap();
+                    dir.join(layout.content).join(MANIFEST_FILE)
+                } else {
+                    return None;
+                };
+                let id = read_info(&manifest).unwrap().id;
+                Some((id, dir.file_name().unwrap().to_string_lossy().into_owned()))
             })
             .collect();
         found.sort();
@@ -871,7 +980,12 @@ mod tests {
                         !HELD_BACK.contains(&id.as_str()),
                         "{id} is both listed and held back"
                     );
-                    assert!(!addon.enabled, "showcase Add-On {id} must ship turned off");
+                    assert_eq!(
+                        addon.enabled,
+                        TURNED_ON.contains(&id.as_str()),
+                        "showcase Add-On {id} ships {}turned on",
+                        if addon.enabled { "" } else { "not " }
+                    );
                     assert_eq!(addon.path.as_deref(), Some(&*format!("showcase/{folder}")));
                 }
                 None => assert!(
@@ -891,7 +1005,7 @@ mod tests {
     /// decides between GIANT, BlackDragonIV and its Filler.
     #[test]
     fn the_bundled_brick_packs_are_the_chosen_ones_in_v20_order() {
-        const CHOSEN: [&str; 48] = [
+        const CHOSEN: [&str; 49] = [
             "Brick_DemiansCBFix",
             "Brick_DemiansBP_2x_Tall",
             "Brick_VerticalPlatePack",
@@ -916,6 +1030,7 @@ mod tests {
             "Brick_Fence",
             "Brick_Wedge",
             "Brick_InvertedCorners",
+            "Brick_Large_Cubes",
             "Brick_Pole",
             "Brick_Round_Corners",
             "Brick_Halloween",
@@ -986,7 +1101,11 @@ mod tests {
                 "brick_mirror",
                 "brick-destruction-audio",
                 "voice_chat",
-                "rule-workshop-toys"
+                "brick_treasure_chest",
+                "gravity-gun",
+                "gravity-gun-rules",
+                "steel-ball",
+                "steel-ball-rules"
             ]
         );
         // Installed from the bundle, an original is on in its place.
@@ -999,10 +1118,25 @@ mod tests {
                 "brick_mirror",
                 "brick-destruction-audio",
                 "voice_chat",
-                "rule-workshop-toys"
+                "brick_treasure_chest",
+                "gravity-gun",
+                "gravity-gun-rules",
+                "steel-ball",
+                "steel-ball-rules"
             ]
         );
-        assert!(on.iter().all(|p| p.dir == format!("addons/{}", p.id)));
+        // A flat Add-On lives at `addons/<id>`; a co-located one's
+        // components live in the entries its `addon.json` names.
+        for p in &on {
+            let dir = match p.id.as_str() {
+                "gravity-gun" | "steel-ball" => format!("addons/{}/content", p.id),
+                "gravity-gun-rules" | "steel-ball-rules" => {
+                    format!("addons/{}/server", p.id.strip_suffix("-rules").unwrap())
+                }
+                id => format!("addons/{id}"),
+            };
+            assert_eq!(p.dir, dir, "{}", p.id);
+        }
         assert_eq!(on[0].side, crate::packages::Side::Shared);
         // The Add-Ons screen shows them on, and the Ragdoll there to turn
         // on: drawn on each screen, but the host decides for everyone, so
@@ -1024,21 +1158,33 @@ mod tests {
         assert_eq!(plane.info.as_ref().unwrap().authors, ["Kaje", "Ephialtes"]);
         let ragdoll = library.get("ragdoll").unwrap();
         assert_eq!(ragdoll.package.side, crate::packages::Side::Shared);
+        // The merged Gravity Gun and Steel Ball: on, each with its host
+        // rules beside its content in the one folder.
         for id in [
-            "ragdoll",
-            "brick_portal",
-            "gravity-gun-tool",
             "gravity-gun",
-            "gravity-gun-fx",
-            "blockhead_bot",
+            "gravity-gun-rules",
+            "steel-ball",
+            "steel-ball-rules",
         ] {
+            let entry = library.get(id).unwrap();
+            assert!(entry.problems.is_empty(), "{id}: {:?}", entry.problems);
+            assert!(entry.enabled, "{id} starts on");
+        }
+        for id in ["ragdoll", "brick_portal", "bot_blockhead"] {
             let entry = library.get(id).unwrap();
             assert!(entry.problems.is_empty(), "{id}: {:?}", entry.problems);
             assert!(!is_default(id), "{id} starts off");
         }
-        // Turning on the Gravity Gun's effects brings its rule and tool.
-        let plan = library.plan("gravity-gun-fx", true);
-        assert_eq!(plan.also, ["gravity-gun-tool", "gravity-gun"], "{plan:?}");
+        // The rules turn on and off with their Add-On, never by themselves.
+        let plan = library.plan("gravity-gun", false);
+        assert_eq!(plan.also, ["gravity-gun-rules"], "{plan:?}");
+        assert!(plan.refused.is_empty(), "{plan:?}");
+        let plan = library.plan("gravity-gun-rules", true);
+        assert!(plan.also.is_empty(), "{plan:?}");
+        assert!(
+            plan.refused.iter().any(|d| d.code == "library.companion"),
+            "{plan:?}"
+        );
         // A second start changes nothing, and leaves the original alone.
         assert!(install(&root, &repo_packages()).unwrap().is_empty());
         assert!(
@@ -1103,7 +1249,11 @@ mod tests {
                 "brick_mirror",
                 "brick-destruction-audio",
                 "voice_chat",
-                "rule-workshop-toys"
+                "brick_treasure_chest",
+                "gravity-gun",
+                "gravity-gun-rules",
+                "steel-ball",
+                "steel-ball-rules"
             ]
         );
         let on = PackageSet::load(&root.join(PACKAGES_FILE)).unwrap();
@@ -1113,7 +1263,11 @@ mod tests {
                 "brick_mirror",
                 "brick-destruction-audio",
                 "voice_chat",
-                "rule-workshop-toys"
+                "brick_treasure_chest",
+                "gravity-gun",
+                "gravity-gun-rules",
+                "steel-ball",
+                "steel-ball-rules"
             ]
         );
         let off = PackageSet::load(&root.join(DISABLED_FILE)).unwrap();

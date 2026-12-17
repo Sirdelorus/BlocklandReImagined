@@ -1,0 +1,12 @@
+{
+  "icons": {
+    "add-ons/bot_blockhead/icon_blockhead": {
+      "file": "icons/icon_blockhead.png",
+      "height": 96,
+      "sha256": "7be0905ad403b528272792e7a843231860687be2e7712c86798aff2e495a8fe2",
+      "source": "Add-Ons/Bot_Blockhead/icon_blockhead.png",
+      "width": 96
+    }
+  },
+  "schema_version": 1
+}

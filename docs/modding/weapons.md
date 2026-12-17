@@ -38,7 +38,7 @@ puffed over its model. Put `looks.json` in `assets/`:
 
 ```json
 { "schema_version": 1,
-  "images": { "gravity-gun-tool:image/gravitygun":
+  "images": { "gravity-gun:image/gravitygun":
     { "skin": { "shader": "skins/alien.wgsl", "color": [0.3, 0.95, 1.0],
                 "energy_states": ["Grab"] } } } }
 ```
@@ -57,7 +57,7 @@ shader that is missing or does not compile is logged, and the item draws
 without it. A skin is WGSL, so it is held to the same trust as Add-On code
 ([What players are asked to trust](trust.md)): a server's skins draw on a joiner's screen only once they
 trust that server's code, and the item draws plain until then.
-`skins/alien.wgsl` in `gravity-gun-tool` is the Gravity Gun's.
+`skins/alien.wgsl` in `gravity-gun` is the Gravity Gun's.
 
 A tool whose image has `"paint_tint": true` (below) is dropped in the
 colour it was held in.
@@ -505,8 +505,8 @@ More moments can run commands through the image's `commands`:
 
 ```json
 "commands": {
-  "states": { "ongrab": "gravity-gun:grab", "onrelease": "gravity-gun:release" },
-  "wheel": "gravity-gun:reel"
+  "states": { "ongrab": "gravity-gun-rules:grab", "onrelease": "gravity-gun-rules:release" },
+  "wheel": "gravity-gun-rules:reel"
 }
 ```
 
@@ -529,7 +529,7 @@ the wheel then does not change tools; declare `"args": ["int"]` on that
 command. `mount` runs as the image goes into the holder's hand and
 `unmount` as it leaves (v20's `onMount` and `onUnMount`), so a scope that
 slows its holder can push a slower player type and pop it again. The
-Gravity Gun's `gravity-gun-tool` uses `states` and `wheel`: hold left
+Gravity Gun's image uses `states` and `wheel`: hold left
 click to grab, roll to reel, let go to drop or fling.
 
 `light` and `cancel` take those keys. `shift`, `rotate` and `plant` take

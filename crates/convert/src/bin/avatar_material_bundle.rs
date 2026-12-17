@@ -196,6 +196,7 @@ fn main() -> Result<()> {
             id.clone(),
             Texture {
                 file: file.clone(),
+                package: None,
                 sha256,
                 source,
                 width: dimensions.0,

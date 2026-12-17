@@ -53,10 +53,20 @@ fn shown_buttons(u: &Ui, prefix: &str) -> usize {
 fn every_v20_print_set_is_offered_for_its_aspect() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
     let content = ClientContent::load(&root).unwrap();
-    let materials: Bundle = serde_json::from_slice(
-        &std::fs::read(content.paths.brick_materials.join("brick-materials.json")).unwrap(),
-    )
-    .unwrap();
+    // The merged materials: the base bundle with every Add-On's print
+    // packs after it (the C4 move, 2026-12-15, took the stock prints out
+    // of the base `brick-materials.json`).
+    let materials: Bundle = {
+        let (bundle, notes) = bri_net::content_identity::brick_materials_with(
+            &content.paths.brick_materials,
+            &content.paths.print_extras,
+        )
+        .unwrap();
+        for note in &notes {
+            eprintln!("print merge: {note}");
+        }
+        bundle
+    };
     let tool_ui = ToolUi::new(
         &content.catalog,
         &content.effects,

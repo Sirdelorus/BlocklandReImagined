@@ -181,7 +181,7 @@ impl MapContent {
             .first()
             .context("Native map has no spawn point")?
             .to_array();
-        let tutorial = if map_id == bri_sim::tutorial::MAP_ID {
+        let tutorial = if bri_sim::tutorial::is_map(&map_id) {
             let pack = self.tutorial.as_ref().context("No tutorial pack")?;
             let (index, mut part1, mut part2) =
                 bri_sim::tutorial::load_pack(pack).context("Loading the tutorial pack")?;
@@ -262,17 +262,24 @@ pub fn environments(
 }
 
 /// Every map `packages` makes loadable under `content_root`: the base
-/// bundle's and each enabled Add-On's.
+/// bundle's, when a package fills that role, and each enabled Add-On's.
+/// Vanilla maps may live entirely in Add-On folders; then no package fills
+/// `map_bundle` and the catalog holds only the folders' maps.
 pub fn catalog(content_root: &Path, packages: &PackageSet) -> Result<MapCatalog> {
-    MapCatalog::new(
-        &packages.role_dir(content_root, "map_bundle")?,
-        &crate::content_identity::map_providers(content_root, packages)?,
-    )
+    let base = match packages.role("map_bundle") {
+        Ok(_) => Some(packages.role_dir(content_root, "map_bundle")?),
+        Err(_) => None,
+    };
+    let providers = crate::content_identity::map_providers(content_root, packages)?;
+    match base {
+        Some(base) => MapCatalog::new(&base, &providers),
+        None => MapCatalog::without_base(&providers),
+    }
 }
 
 fn change_map_list(maps: &MapCatalog) -> Vec<MapListing> {
     maps.listed()
-        .filter(|m| m.id != bri_sim::tutorial::MAP_ID)
+        .filter(|m| !bri_sim::tutorial::is_map(&m.id))
         .map(|m| MapListing {
             id: m.id.clone(),
             name: m.name.clone(),
@@ -280,10 +287,11 @@ fn change_map_list(maps: &MapCatalog) -> Vec<MapListing> {
         .collect()
 }
 
-/// A new empty world on the map `name`: its full map id or the map's
-/// short name (`slate`, `bedroom`, `slatedesert`, an Add-On map's own
-/// name), with the game's default paint palette, like choosing a map in
-/// Start Game.
+/// A new empty world on the map `name`: its full map id, its short name
+/// (`slate`, `slatedesert`, an Add-On map's own name), its name ("Slate
+/// Desert"), or — for a vanilla map that lives in an Add-On folder — the
+/// folder's short name (`slopes` for `map_slopes`), with the game's
+/// default paint palette, like choosing a map in Start Game.
 pub fn blank_world(
     maps: &MapCatalog,
     palette: Vec<[f32; 4]>,
@@ -292,7 +300,14 @@ pub fn blank_world(
     let wanted = name.to_ascii_lowercase().replace(['_', ' '], "");
     let map = maps
         .listed()
-        .find(|m| m.id.eq_ignore_ascii_case(name) || short(&m.id) == wanted)
+        .find(|m| {
+            m.id.eq_ignore_ascii_case(name)
+                || short(&m.id) == wanted
+                || m.name.to_ascii_lowercase().replace(['_', ' '], "") == wanted
+                || m.package
+                    .as_deref()
+                    .is_some_and(|package| package.strip_prefix("map_") == Some(wanted.as_str()))
+        })
         .with_context(|| {
             let mut names: Vec<_> = maps.listed().map(|m| short(&m.id)).collect();
             names.sort();
@@ -335,7 +350,26 @@ mod tests {
             ui.join("ui-pack.json"),
             r#"{"data":{"brick_colorset":[{"name":"A","colors":[[1,0,0,1],[0,1,0,1]]},{"name":"B","colors":[[0,0,1,1]]}]}}"#,
         )?;
-        let catalog = MapCatalog::new(&maps, &[])?;
+        // Two folder maps: one whose package short stands in for it
+        // (`map_slopes` for "slopes"), one whose short differs from its
+        // menu name.
+        let mut providers = Vec::new();
+        for (package, name) in [("map_bedroom", "Bedroom"), ("map_slopes", "The Slopes")] {
+            let root = dir.path().join("addons").join(package);
+            std::fs::create_dir_all(&root)?;
+            std::fs::write(
+                root.join("bundle.json"),
+                format!(
+                    r#"{{"schema_version":1,"maps":[{{"id":"{package}:map/{package}","name":"{name}"}}]}}"#
+                ),
+            )?;
+            providers.push(bri_sim::map_catalog::MapProvider {
+                package: package.to_string(),
+                id: format!("{package}:map/{package}"),
+                bundle: root.join("bundle.json"),
+            });
+        }
+        let catalog = MapCatalog::new(&maps, &providers)?;
         Ok((dir, catalog, ui))
     }
 
@@ -352,22 +386,36 @@ mod tests {
             desert.map_id,
             "v20/add-ons/map_slate_desert/slatedesert.mis"
         );
-        // A map in the bundle that does not load natively is not offered.
-        let unknown = blank_world(&maps, vec![[1.0; 4]], "moon")
+        // A folder map answers to its menu name and its package's short.
+        let bedroom = blank_world(&maps, ui_palette(&ui)?, "Bedroom")?;
+        assert_eq!(bedroom.map_id, "map_bedroom:map/map_bedroom");
+        for wanted in ["slopes", "The Slopes"] {
+            let world = blank_world(&maps, ui_palette(&ui)?, wanted)?;
+            assert_eq!(world.map_id, "map_slopes:map/map_slopes");
+        }
+        // Every map the catalog holds is offered, the base bundle's
+        // included: Moon starts a world like the rest.
+        let moon = blank_world(&maps, vec![[1.0; 4]], "Moon")?;
+        assert_eq!(moon.map_id, "v20/add-ons/map_moon/moon.mis");
+        // A name no map answers to is refused, listing what is offered.
+        let unknown = blank_world(&maps, vec![[1.0; 4]], "nowhere")
             .unwrap_err()
             .to_string();
         assert!(
-            unknown.contains("slate, slatedesert, tutorial"),
+            unknown.contains("map_bedroom, map_slopes, moon, slate, slatedesert, tutorial"),
             "{unknown}"
         );
         Ok(())
     }
 
     #[test]
-    fn change_map_offers_the_loadable_maps_but_the_tutorial() -> Result<()> {
+    fn change_map_offers_every_listed_map_but_the_tutorial() -> Result<()> {
         let (_dir, maps, _ui) = fixture()?;
         let listed: Vec<_> = change_map_list(&maps).into_iter().map(|m| m.name).collect();
-        assert_eq!(listed, ["Slate", "Slate Desert"]);
+        assert_eq!(
+            listed,
+            ["Slate", "Slate Desert", "Moon", "Bedroom", "The Slopes"]
+        );
         Ok(())
     }
 }

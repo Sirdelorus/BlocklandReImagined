@@ -207,6 +207,7 @@ impl Player {
                     },
                     seat: 0,
                     prefs: (!start.driver_steering.0, !start.driver_steering.1),
+                    powered_off: false,
                 },
                 start.motion(),
             )))?;
@@ -416,7 +417,7 @@ fn three_in_the_buggy_over_a_bad_connection_do_not_rubber_band() -> Result<()> {
                         p.seen.corrections += 1;
                     }
                 }
-                let (_, position, rotation) = p.motion.driven_frame().unwrap();
+                let (_, position, rotation, _) = p.motion.driven_frame().unwrap();
                 (position, rotation)
             } else {
                 let now = p.motion.server_tick();

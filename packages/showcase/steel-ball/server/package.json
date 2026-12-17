@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "id": "steel-ball-rules",
+  "version": "1.0.0",
+  "api": 1,
+  "name": "Steel Ball (host rules)",
+  "description": "The Steel Ball's policy: /clearballs puts a player's balls away. Only the host runs it; it is turned on and off with the Steel Ball.",
+  "authors": ["Blockland ReImagined"],
+  "license": "CC0-1.0",
+  "provenance": { "source": "original" },
+  "capabilities": ["physics"],
+  "dependencies": { "steel-ball": "=1.0.0" },
+  "provides": [
+    { "kind": "behaviour", "id": "steel-ball-rules:behaviour/main", "file": "behaviour.json" },
+    { "kind": "script", "id": "steel-ball-rules:script/main", "file": "steel.rhai" }
+  ]
+}

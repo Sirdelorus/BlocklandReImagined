@@ -389,3 +389,23 @@ impl ScriptOp for TakePaint {
         true
     }
 }
+
+/// Start loading a saved build from the host's own content, as v20's
+/// `serverDirectSaveFileLoad` did for a gamemode's map: its bricks appear
+/// over the following ticks while the game keeps running. `file` is
+/// relative to the content root (`<pack-dir>/<asset>`), a native save
+/// (`.world.json`). One load at a time; the host bounds it, and
+/// `build_load()` shows its progress until it ends.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LoadWorldSave {
+    pub file: String,
+}
+impl ScriptOp for LoadWorldSave {
+    const CAPABILITY: &str = "build";
+    const NAME: &str = "load_world_save";
+    fn bounded(&self) -> bool {
+        (1..=256).contains(&self.file.len())
+            && self.file.split('/').all(|s| !s.is_empty() && s != "." && s != "..")
+            && !self.file.contains(['\\', ':', '\0'])
+    }
+}

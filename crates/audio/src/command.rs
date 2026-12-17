@@ -114,6 +114,10 @@ pub(crate) enum Command {
     },
     SetMusicGain(f32),
     SetMusicEnabled(bool),
+    /// The game's time scale (`setTimeScale`): every voice plays at this
+    /// multiple of its rate, so sounds speed up and rise in pitch (or drag
+    /// down) with the world, as V20/V21 did.
+    SetTimeScale(f32),
 }
 
 /// Why a voice was not started or was removed early.

@@ -16,8 +16,21 @@ use crate::buffer_init::BufferInit;
 use glam::{Mat4, Vec3};
 
 pub(crate) const DIRECTIONS: usize = 9;
-pub(crate) const SIZE: u32 = 512;
-const RADIUS: f32 = 96.0;
+/// One projector's edge in texels. Scales with `RADIUS` to hold the field's
+/// texel density near one world unit per texel (~1.3 at 384/1024, against
+/// 0.65 at the old 96/512): the measured region had to grow, and growing
+/// the radius alone would have stretched every texel over twice the ground.
+/// The projector's draw cost is fixed at SIZE^2 per direction either way.
+pub(crate) const SIZE: u32 = 1024;
+/// Half the measured region's edge. The nine projectors reach `RADIUS *
+/// sqrt(3)` laterally, and `sky_exposure_at` fades the field out across the
+/// last stretch of that span - beyond the fade `sky_visibility` reads the
+/// point as open sky (round six's fix for issue #459's square on open
+/// ground). At 96 the fade began 141 units from the eye, so every unmeasured
+/// interior past that - Bedroom and Kitchen seen from the cascades' edge -
+/// took the full sky tint: the blue cast. 384 pushes the fade out to
+/// 565-665 units, past the span at which small maps' interiors are seen.
+const RADIUS: f32 = 384.0;
 const STEP: f32 = 8.0;
 const STRIDE: u64 = 256;
 
@@ -290,7 +303,15 @@ impl SkyExposure {
             matrices: matrices.map(|m| m.to_cols_array()),
             directions: directions.map(|d| [d.x, d.y, d.z, 0.0]),
             centre: [centre.x, centre.y, centre.z, RADIUS],
-            params: [SIZE as f32, span * 2.0 / SIZE as f32, 1.0, 0.0],
+            // The projection scales each lateral axis by 1/span and
+            // depth by 1/(reach+span). Precombine the conversion from
+            // projected normal to depth per texel for sky_ambient.wgsl.
+            params: [
+                SIZE as f32,
+                span * 2.0 / SIZE as f32,
+                1.0,
+                span * (2.0 * span / SIZE as f32) / (reach + span),
+            ],
         };
         (matrices, receiver)
     }

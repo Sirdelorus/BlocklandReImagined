@@ -1045,6 +1045,13 @@ impl Session {
                 note(host, diagnostic);
             }
         }
+        // The game mode's mini-game started above, before any Add-On rules
+        // could see it; give them the same `created` event a player-started
+        // game gets, so a mode's rules can set up at once.
+        if let Some(game) = self.minigames.server_game() {
+            self.restore_per_minigame(game, Default::default());
+            self.queue_game_event("created", game.0);
+        }
         self.load_host_data();
         // Their wrench event inputs join the host's catalog.
         if let Err(error) = self.refresh_event_bindings() {
@@ -1430,6 +1437,7 @@ impl Session {
             jet_held: p.input.jet,
             grounded: state.grounded,
             prone: state.posture.prone,
+            liquid: p.liquid,
             mounted: self.seated(owner),
             mount: self.riding_seat(owner).map(|(mount, _)| mount),
             model: self.archetypes.resolve(state.archetype).look.model.clone(),
@@ -1560,6 +1568,13 @@ impl Session {
                 .map(|h| h.catalog.packages.keys().cloned().collect())
                 .unwrap_or_default(),
             peer_state: self.peer_state_view(host.map(|v| &**v)),
+            build_load: self.build_load_view().map(|(label, created, total)| {
+                script::BuildLoadView {
+                    label,
+                    created,
+                    total,
+                }
+            }),
         }
     }
     /// Initialize declared per-player state for an actual participant without
@@ -2857,7 +2872,10 @@ impl Session {
     /// other slash command: the host finds the package that declares it
     /// and reads each word as that command's argument type, a final string
     /// taking the rest of the line. HUD keys name their package already.
-    fn resolve_typed_command(&self, request: PackageCommand) -> Result<PackageCommand> {
+    pub(in crate::session) fn resolve_typed_command(
+        &self,
+        request: PackageCommand,
+    ) -> Result<PackageCommand> {
         if !request.package.is_empty() {
             return Ok(request);
         }
@@ -3546,6 +3564,8 @@ impl Session {
                 .clone()
                 .try_cast::<bri_package_runtime::rhai::ImmutableString>()
             {
+                // A reason is what the player is told; an empty one is a
+                // silent refusal - v20 and v21's rules simply did nothing.
                 anyhow::bail!("{reason}");
             } else {
                 let host = self.packages.as_mut().expect("checked");

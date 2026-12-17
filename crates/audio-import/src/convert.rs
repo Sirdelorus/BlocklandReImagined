@@ -428,6 +428,9 @@ pub fn convert(opts: &Options) -> Result<Converted, String> {
             clips.push(ClipEntry {
                 id: id.clone(),
                 file: file.clone(),
+                // Generated packs keep every clip inside the pack directory;
+                // Add-On placement is a post-import content decision.
+                addon_dir: None,
                 sha256: sha.clone(),
                 bytes: bytes.len() as u64,
                 format,

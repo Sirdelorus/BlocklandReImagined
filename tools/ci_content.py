@@ -14,9 +14,11 @@ own token, so the zip stays private and needs no extra secret.
 Run `upload` once, and again whenever the content changes (after a bootstrap
 run that rebuilt packs, or when crates/package/base-packages.json names a new
 pack). The release workflow stops with a clear error when the zip is missing
-or lacks a pack the game needs. The default Add-Ons are either our own,
-committed under packages/, or bundled originals, which travel in their own
-draft release (tools/addon_bundle.py).
+or lacks a pack the game needs. Every Add-On folder under content/addons/
+travels in this zip too, listed in packages.json or not: a release carries
+each Add-On whole, and the game's Add-Ons screen discovers the unlisted ones
+for a player to turn on. packages-disabled.json (the Add-Ons turned off)
+ships beside the list when the content has one.
 """
 import argparse
 import hashlib
@@ -84,7 +86,19 @@ def pack(content, out):
     members = {}
     if has_override:
         members['packages.json'] = content / 'packages.json'
-    for name in dirs:
+    disabled = content / 'packages-disabled.json'
+    if disabled.is_file():
+        members['packages-disabled.json'] = disabled
+    # Every Add-On folder under addons/ travels whole, listed or not: a
+    # release carries each Add-On on or off as the content's lists say, and
+    # the unlisted ones wait, discovered, for a player to turn on. A listed
+    # entry inside an Add-On (its content/ or server/ folder) is packed with
+    # its whole folder, so the walk takes the top-level folders instead.
+    addon_root = content / 'addons'
+    addon_dirs = ([f'addons/{child.name}' for child in sorted(addon_root.iterdir()) if child.is_dir()]
+                  if addon_root.is_dir() else [])
+    walk = [d for d in dirs if not d.startswith('addons/')] + addon_dirs
+    for name in walk:
         directory = content / name
         if directory.resolve() != content.resolve() and content.resolve() not in directory.resolve().parents:
             fail(f'Pack directory escapes content root: {name}')
@@ -93,7 +107,7 @@ def pack(content, out):
                 fail(f'Packs may not contain links: {path}')
             if path.is_file():
                 members[path.relative_to(content).as_posix()] = path
-    info = {'schema_version': 1, 'packs': dirs, 'packed_at_commit': head, 'files': {}}
+    info = {'schema_version': 1, 'packs': walk, 'packed_at_commit': head, 'files': {}}
     with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
         for name, path in sorted(members.items()):
             # Hash exactly the bytes archived, even if a generator changes a file.
@@ -106,7 +120,7 @@ def pack(content, out):
     size = out.stat().st_size
     if size >= ASSET_LIMIT:
         fail(f'{out} is {size / 1024 ** 3:.2f} GiB, over GitHub\'s 2 GiB asset limit.')
-    print(f'Packed {len(dirs)} packs, {files} files, into {out} ({size / 1024 ** 2:.0f} MiB).')
+    print(f'Packed {len(walk)} packs, {files} files, into {out} ({size / 1024 ** 2:.0f} MiB).')
     return out
 
 

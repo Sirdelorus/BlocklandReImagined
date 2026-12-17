@@ -93,6 +93,13 @@ def obtain(row, cache, download):
     return row, raw
 
 
+def owned(directory):
+    """A directory this generator already shaped: the layout descriptor beside
+    the recording receipt it wrote."""
+    return ((directory / 'addon.json').is_file()
+            and (directory / 'content' / 'npc-reactions-generated.json').is_file())
+
+
 def build(catalog, cache, output, download=False):
     rows = catalog['clips']
     if catalog['schema_version'] != 1 or len({r['id'] for r in rows}) != len(rows):
@@ -101,13 +108,13 @@ def build(catalog, cache, output, download=False):
         if not re.fullmatch('[a-z0-9-]+', row['id']):
             raise ValueError('unsafe recording ID')
     cache.mkdir(parents=True, exist_ok=True)
-    if output.exists() and any(output.iterdir()) and not (output / 'npc-reactions-generated.json').exists():
+    # One co-located Add-On (docs/modding/co-located-addons.md): the shared
+    # recording package in content/, the server-only policy in server/. Only
+    # a directory this generator already shaped may be rebuilt into.
+    if output.exists() and any(output.iterdir()) and not owned(output):
         raise ValueError('refusing to overwrite a directory not owned by this generator')
-    rules = output.with_name('npc_popculture_rules')
-    if rules == output:
-        raise ValueError('--output must name the recording package, not its rules companion')
-    if rules.exists() and any(rules.iterdir()) and not (rules / 'npc-reactions-generated.json').exists():
-        raise ValueError('refusing to overwrite an unowned rules directory')
+    content = output / 'content'
+    server = output / 'server'
     prepared = []
     with ThreadPoolExecutor(max_workers=4) as pool:
         for row, raw in pool.map(lambda r: obtain(r, cache, download), rows):
@@ -116,28 +123,24 @@ def build(catalog, cache, output, download=False):
     too_long = [(r['id'], round(s['seconds'], 2)) for r, _, _, s in prepared if s['seconds'] > r.get('max_seconds', 5.0)]
     if too_long:
         raise ValueError(f'curate explicit excerpts before generating: {too_long}')
-    (output / 'assets' / 'clips').mkdir(parents=True, exist_ok=True)
+    (content / 'assets' / 'clips').mkdir(parents=True, exist_ok=True)
     sounds = {}
     provenance = []
     choices = []
     for row, raw, wav, stats in prepared:
         slug = row['id']
-        (output / 'assets' / 'clips' / (slug + '.wav')).write_bytes(wav)
+        (content / 'assets' / 'clips' / (slug + '.wav')).write_bytes(wav)
         profile = 'npc_popculture:sound/' + slug
         sounds[profile] = {'file': 'clips/' + slug + '.wav', 'seconds': stats['seconds'], 'volume': 1.0}
         provenance.append(dict(row, sha256=sha(raw), processed_sha256=sha(wav), **stats))
         choices.append(dict(id=slug, profile=profile, events=row['events'], tier=row['tier'],
                             iconic=row['iconic'], seconds=stats['seconds']))
-    (output / 'assets' / 'weapons.json').write_text(json.dumps({'schema_version': 5, 'id': 'npc_popculture', 'sounds': sounds}, indent=2))
-    shutil.copyfile(HERE / 'package.json', output / 'package.json')
-    # Earlier local prototypes combined the server scripts with shared audio.
-    # Only these known generator-owned leftovers are removed, never recordings.
-    for file in ['behaviour.json', 'reactions.rhai', 'catalog.rhai']:
-        (output / file).unlink(missing_ok=True)
-    rules.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(HERE / 'rules-package.json', rules / 'package.json')
+    (content / 'assets' / 'weapons.json').write_text(json.dumps({'schema_version': 5, 'id': 'npc_popculture', 'sounds': sounds}, indent=2))
+    shutil.copyfile(HERE / 'package.json', content / 'package.json')
+    server.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(HERE / 'rules-package.json', server / 'package.json')
     for file in ['behaviour.json', 'reactions.rhai']:
-        shutil.copyfile(HERE / file, rules / file)
+        shutil.copyfile(HERE / file, server / file)
     # Constant function, rather than persistent state or per-tick text parsing.
     def rhai(v):
         if isinstance(v, dict):
@@ -151,11 +154,12 @@ def build(catalog, cache, output, download=False):
     for event in events:
         script += 'if event == ' + json.dumps(event) + ' { return ' + rhai([c for c in choices if event in c['events']]) + '; }\n'
     script += '[]\n}\n'
-    (rules / 'catalog.rhai').write_text(script, encoding='utf-8')
-    (rules / 'npc-reactions-generated.json').write_text(json.dumps({'schema_version': 1, 'recordings': output.name}))
-    (output / 'npc-reactions-generated.json').write_text(json.dumps({'schema_version': 1, 'recipe': 'npc-reactions', 'recipe_sha256': generated_addons.recipe_hash(HERE.parent.parent, 'npc-reactions'), 'clips': provenance}, indent=2))
+    (server / 'catalog.rhai').write_text(script, encoding='utf-8')
+    (server / 'npc-reactions-generated.json').write_text(json.dumps({'schema_version': 1, 'recordings': output.name}))
+    (content / 'npc-reactions-generated.json').write_text(json.dumps({'schema_version': 1, 'recipe': 'npc-reactions', 'recipe_sha256': generated_addons.recipe_hash(HERE.parent.parent, 'npc-reactions'), 'clips': provenance}, indent=2))
+    (output / 'addon.json').write_text(json.dumps({'schema_version': 1, 'content': 'content', 'server': 'server'}, indent=2) + '\n')
     buttons = ''.join(f'<p>{html.escape(r["title"])} — {html.escape(", ".join(r["events"]))}<br><audio controls preload="none" src="assets/clips/{r["id"]}.wav"></audio></p>' for r in rows)
-    (output / 'audition.html').write_text('<!doctype html><meta charset="utf-8"><title>NPC reaction audition</title><h1>NPC reaction recordings</h1><p>Original source attribution and notices are in npc-reactions-generated.json.</p>' + buttons, encoding='utf-8')
+    (content / 'audition.html').write_text('<!doctype html><meta charset="utf-8"><title>NPC reaction audition</title><h1>NPC reaction recordings</h1><p>Original source attribution and notices are in npc-reactions-generated.json.</p>' + buttons, encoding='utf-8')
     return provenance
 
 
@@ -164,7 +168,8 @@ def main():
     parser.add_argument('--download', action='store_true')
     parser.add_argument('--catalog', type=Path, default=HERE / 'catalog.json')
     parser.add_argument('--cache', type=Path, default=Path(os.environ.get('LOCALAPPDATA', str(Path.home()))) / 'BlocklandReImagined' / 'audio-cache' / 'npc-reactions-v1')
-    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--output', type=Path, required=True,
+                        help='the co-located Add-On folder to build: addon.json, content/ and server/ inside it')
     parser.add_argument('--inspect', action='store_true', help='download/decode and list durations without building')
     args = parser.parse_args()
     catalog = json.loads(args.catalog.read_text(encoding='utf-8'))

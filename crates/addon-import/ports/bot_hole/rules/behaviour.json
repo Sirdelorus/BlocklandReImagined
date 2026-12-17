@@ -1,0 +1,114 @@
+{
+  "schema_version": 1,
+  "script": "setappearance.rhai",
+  "tick_interval": 5,
+  "state": {
+    "global": {
+      "pushes": {"default": {}, "persist": false},
+      "goto": {"default": {}, "persist": false},
+      "actdir": {"default": {}, "persist": false},
+      "armed": {"default": {}, "persist": false},
+      "aim": {"default": {}, "persist": false},
+      "volley": {"default": {}, "persist": false},
+      "track": {"default": {}, "persist": false}
+    }
+  },
+  "core_brick_inputs": ["onBotReachBrick"],
+  "brick_outputs": [
+    {
+      "name": "SetAppearance",
+      "class": "Player",
+      "params": [
+        {"items":[["Blockhead",0],["Caveman",1],["Cop",2],["Criminal",3],["Nazi",4],["Zombie",5],["Custom",6]],"type":"list"},
+        { "type": "string", "max_length": 200, "width": 19 },
+        { "type": "string", "max_length": 200, "width": 19 },
+        { "type": "string", "max_length": 200, "width": 19 }
+      ]
+    },
+    {
+      "name": "SetWeapon",
+      "class": "Player",
+      "params": [
+        { "type": "string", "max_length": 64, "width": 19 }
+      ]
+    },
+    {
+      "name": "PlayGesture",
+      "class": "Player",
+      "params": [
+        {"items":[["Root",0],["Mov_activate",1],["Ani_activate2",2],["Ani_rotccw",3],["Ani_undo",4],["Ani_wrench",5],["Ani_talk",6],["Ani_head",7],["Ani_headReset",8],["Mov_attack",9],["Mov_sit",10],["Mov_crouch",11],["Mov_jump",12],["Mov_jet",13],["Emo_alarm",14],["Emo_love",15],["Emo_hate",16],["Emo_confusion",17],["Emo_bricks",18],["Arm_ArmUp",19],["Arm_BothArmsUp",20],["Arm_ArmsDown",21]],"type":"list"}
+      ]
+    },
+    {
+      "name": "SetIdleBehavior",
+      "class": "Player",
+      "params": [
+        {"items":[["Off",0],["On",1],["Anim_Off",2],["Anim_On",3],["Emote_Off",4],["Emote_On",5],["Look_Off",6],["Look_On",7],["Spam_Off",8],["Spam_On",9]],"type":"list"}
+      ]
+    },
+    {
+      "name": "SetRandomAppearance",
+      "class": "Player",
+      "params": [
+        {"items":[["City",0],["Space",1]],"type":"list"}
+      ]
+    },
+    {
+      "name": "LookAtPlayer",
+      "class": "Player",
+      "params": [
+        {"items":[["Clear",0],["Activator",1],["Closest",2],["Reset",3]],"type":"list"}
+      ]
+    },
+    {
+      "name": "LookAtBrick",
+      "class": "Player",
+      "params": [
+        { "type": "string", "max_length": 128, "width": 60 }
+      ]
+    },
+    {
+      "name": "GoToBrick",
+      "class": "Player",
+      "params": [
+        { "type": "string", "max_length": 128, "width": 60 }
+      ]
+    },
+    {
+      "name": "SetRunSpeed",
+      "class": "Player",
+      "params": [
+        {"default":1.0,"max":1.0,"min":0.2,"step":0.05,"type":"float"}
+      ]
+    },
+    {
+      "name": "SetBotTeam",
+      "class": "Player",
+      "params": [
+        {"items":[["Enemy",0],["Neutral",1],["Friendly",2],["Mercenary",3],["Owner",4],["Custom",5]],"type":"list"}
+      ]
+    },
+    {
+      "name": "setBotType",
+      "class": "fxDTSBrick",
+      "params": [
+        {"default":0,"max":4096,"min":0,"type":"int"}
+      ]
+    },
+    {
+      "name": "DropItem",
+      "class": "fxDTSBrick",
+      "params": [
+        { "type": "string", "max_length": 64, "width": 40 },
+        {"default":1.0,"max":1.0,"min":0.0,"step":0.05,"type":"float"}
+      ]
+    },
+    {
+      "name": "SetActivateDirection",
+      "class": "Player",
+      "params": [
+        {"items":[["Both",0],["Front",1],["Back",2]],"type":"list"}
+      ]
+    }
+  ]
+}

@@ -411,14 +411,14 @@ fn a_smooth_ball_reflects_the_room_the_right_way_round() -> Result<()> {
     Ok(())
 }
 
-/// A small city block around the Steel Kit's ball, under a sunny sky, as a
+/// A small city block around the Steel Ball, under a sunny sky, as a
 /// picture: set BRI_METAL_SHOT to a .png path to save it.
 #[test]
 fn a_steel_ball_among_bricks() -> Result<()> {
     let mut data = SceneData::default();
     let textures = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../packages/showcase/steel-ball-kit/assets/textures/"
+        "/../../packages/showcase/steel-ball/content/assets/textures/"
     );
     let load = |name: &str, srgb: bool| -> Result<SceneImage> {
         let img = image::open(format!("{textures}{name}"))?.to_rgba8();

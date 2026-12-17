@@ -215,6 +215,7 @@ fn water_depth_mask_and_time_motion_use_one_upload() -> Result<()> {
     let image = Image {
         file: "fixture.png".into(),
         source: "fixture".into(),
+        package: None,
         sha256: "0".repeat(64),
         width: 2,
         height: 1,
@@ -312,6 +313,7 @@ fn sky_fixture() -> (SceneData, bri_content::environment::Environment) {
         faces.push(Image {
             file: format!("face-{i}.png"),
             source: format!("face-{i}"),
+            package: None,
             sha256: "0".repeat(64),
             width: 1,
             height: 1,
@@ -636,6 +638,7 @@ fn cloud_wind_updates_without_geometry_upload_and_calm_stays_still() -> Result<(
             image: Image {
                 file: "cloud.png".into(),
                 source: "fixture".into(),
+                package: None,
                 sha256: "0".repeat(64),
                 width: 2,
                 height: 2,

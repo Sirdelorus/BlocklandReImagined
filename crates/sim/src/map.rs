@@ -13,24 +13,6 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// Native map loading coverage; each map still needs full gameplay/fidelity acceptance.
-pub const LOADABLE_MAPS: &[&str] = &[
-    "v20/add-ons/map_bedroom/bedroom.mis",
-    "v20/add-ons/map_kitchen/kitchen.mis",
-    "v20/add-ons/map_slopes/slopes.mis",
-    "v20/add-ons/map_slate/slate.mis",
-    "v20/add-ons/map_bedroomdark/bedroomdark.mis",
-    "v20/add-ons/map_construct/construct.mis",
-    "v20/add-ons/map_destruct/destruct.mis",
-    "v20/add-ons/map_halloween_slate/halloweenslate.mis",
-    "v20/add-ons/map_kitchendark/kitchendark.mis",
-    "v20/add-ons/map_skylands/skylands.mis",
-    "v20/add-ons/map_slate_desert/slatedesert.mis",
-    "v20/add-ons/map_slate_sea_revised/slatesearevised.mis",
-    "v20/add-ons/map_slate_storm_revised/slatestormrevised.mis",
-    crate::tutorial::MAP_ID,
-];
-
 /// Classification for read-only client environment queries. Simulation replaces
 /// these tags with its own map authority tag when inserting map collision.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -142,6 +124,55 @@ pub use bri_content::surface::{
 };
 /// The most kinds a map may name.
 pub const MAX_SURFACE_KINDS: usize = 64;
+/// What the ground under a vehicle's wheels is made of, as one surface
+/// kind per wheel ray hit ([`bri_vehicles::SurfaceResolver`]): the kinds
+/// the map names for its colliders' triangles, `brick` for every solid
+/// brick, `terrain` for the streamed tiles, and nothing for anything
+/// else no map names (an actor, a vehicle). The host and its prediction
+/// mirror share this one implementation, so both weigh a tyre's grip by
+/// the same kind and a prediction never pops against the host.
+pub struct WheelSurfaces<'a> {
+    /// The map colliders in `NativeMap::colliders` order, as the host
+    /// keeps them or the mirror rebuilds them.
+    pub map_handles: &'a [rapier3d::prelude::ColliderHandle],
+    /// What the map's colliders are made of (`NativeMap::surfaces`).
+    pub map_surfaces: &'a MapSurfaces,
+    /// The streamed terrain tiles, where the session has them.
+    pub terrain: Option<&'a TerrainStream>,
+}
+impl bri_vehicles::SurfaceResolver for WheelSurfaces<'_> {
+    fn kind(
+        &self,
+        world: &PhysicsWorld,
+        collider: rapier3d::prelude::ColliderHandle,
+        triangle: u32,
+    ) -> Option<&str> {
+        let tag = world.colliders.get(collider)?.user_data;
+        if tag == crate::simulation::MAP_TAG {
+            if let Some(index) = self.map_handles.iter().position(|h| *h == collider) {
+                return Some(
+                    self.map_surfaces
+                        .kind(index, triangle)
+                        .unwrap_or(DEFAULT_SURFACE),
+                );
+            }
+            // Streamed terrain shares the map tag; the tiles know their own.
+            if self
+                .terrain
+                .is_some_and(|t| t.is_terrain_collider(collider))
+            {
+                return Some(TERRAIN_SURFACE);
+            }
+            return Some(DEFAULT_SURFACE);
+        }
+        // A solid brick's shared collider: every brick is `brick`.
+        if crate::chunks::is_chunk(tag) {
+            return Some(BRICK_SURFACE);
+        }
+        // An actor, a vehicle, anything else no map names.
+        None
+    }
+}
 /// The climb volume of `physics` holding `point`, if any.
 pub fn climb_collider_at(
     physics: &PhysicsWorld,
@@ -899,6 +930,7 @@ mod tests {
     use super::*;
     use crate::player::{MoveInput, Player, PlayerTuning};
     use bri_content::{TerrainLayer, terrain_field::*};
+    use bri_vehicles::SurfaceResolver;
 
     fn field(repeat: bool) -> Arc<TerrainField> {
         let side = 128u32;
@@ -976,6 +1008,7 @@ mod tests {
                     collision,
                     shape,
                     indestructible: false,
+                    terrain: false,
                     special: Default::default(),
                     reflection: None,
                     link: None,
@@ -1177,6 +1210,71 @@ mod tests {
             stream
                 .cast_ray(Vec3::new(5_000.0, 200.0, 5_000.0), Vec3::NEG_Y, 500.0)
                 .is_none()
+        );
+        Ok(())
+    }
+
+    /// A wheel ray hit names its surface kind the same wherever the
+    /// resolver runs: the kind the map names for the collider's
+    /// triangle, [`DEFAULT_SURFACE`] for a map collider that names none,
+    /// [`TERRAIN_SURFACE`] for the streamed tiles, [`BRICK_SURFACE`] for
+    /// a solid brick's chunk collider, and nothing for anything else no
+    /// map names — an actor, a vehicle
+    /// ([`bri_vehicles::SurfaceResolver`]).
+    #[test]
+    fn wheel_surfaces_name_the_kind_under_each_wheel_ray_hit() -> Result<()> {
+        let mut physics = bri_physics::new_world();
+        let tagged = |tag: u128| ColliderBuilder::cuboid(1.0, 0.5, 1.0).user_data(tag);
+        // Two map colliders: the first names `grass` on triangle 0, the
+        // second names nothing at all.
+        let named = physics.insert_collider(tagged(crate::simulation::MAP_TAG), None);
+        let plain = physics.insert_collider(tagged(crate::simulation::MAP_TAG), None);
+        // A solid brick's shared chunk collider and an actor's collider.
+        let brick = physics.insert_collider(tagged(crate::chunks::CHUNK_TAG | 3), None);
+        let actor = physics.insert_collider(tagged((1u128 << 64) | 7), None);
+        // A streamed terrain tile, sharing the map tag like interiors do.
+        let anchors = vec![Focus {
+            center: Vec3::new(0.0, 20.0, 0.0),
+            radius: 16.0,
+        }];
+        let mut stream =
+            TerrainStream::new(vec![field(false)], crate::simulation::MAP_TAG, anchors)?;
+        stream.update(&mut physics);
+        assert!(stream.active_tiles() > 0);
+        let terrain = physics
+            .colliders
+            .iter()
+            .find(|(handle, _)| stream.is_terrain_collider(*handle))
+            .map(|(handle, _)| handle)
+            .context("a terrain tile loaded")?;
+        let surfaces = MapSurfaces {
+            kinds: vec!["grass".to_string()],
+            triangles: vec![Some(vec![0u16].into()), Some(vec![NO_KIND].into())],
+            ..Default::default()
+        };
+        let resolver = WheelSurfaces {
+            map_handles: &[named, plain],
+            map_surfaces: &surfaces,
+            terrain: Some(&stream),
+        };
+        // The map's own kinds, by triangle: what it names, and
+        // `default` for a triangle or a collider it names no kind for.
+        assert_eq!(resolver.kind(&physics, named, 0), Some("grass"));
+        assert_eq!(resolver.kind(&physics, named, 1), Some(DEFAULT_SURFACE));
+        assert_eq!(resolver.kind(&physics, plain, 0), Some(DEFAULT_SURFACE));
+        // Streamed tiles are terrain; solid bricks are brick.
+        assert_eq!(resolver.kind(&physics, terrain, 0), Some(TERRAIN_SURFACE));
+        assert_eq!(resolver.kind(&physics, brick, 0), Some(BRICK_SURFACE));
+        // An actor — anything else no map names.
+        assert_eq!(resolver.kind(&physics, actor, 0), None);
+        // A handle the world does not know names nothing.
+        assert_eq!(
+            resolver.kind(
+                &physics,
+                rapier3d::prelude::ColliderHandle::from_raw_parts(999, 0),
+                0
+            ),
+            None
         );
         Ok(())
     }

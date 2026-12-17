@@ -19,8 +19,15 @@ pub struct DebrisFixture {
 impl DebrisFixture {
     pub fn content() -> Result<Self> {
         let root = repo_root();
+        let content = root.join("content");
+        // The debris pack merged into the weapons pack: when its role is
+        // absent, pack.json and the shell assets live in the weapons dir.
+        let set = bri_package::packages::PackageSet::load_root(&content)?;
+        let dir = set
+            .role_dir(&content, "weapon_debris")
+            .or_else(|_| set.role_dir(&content, "weapons"))?;
         Ok(Self {
-            dir: bri_package::testing::pack_dir(&root.join("content"), "weapon_debris"),
+            dir,
             content: true,
             out: root.join("artifacts/native-weapon-debris"),
             _scratch: None,

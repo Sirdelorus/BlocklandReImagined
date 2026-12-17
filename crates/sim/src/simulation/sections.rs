@@ -160,7 +160,7 @@ impl Simulation {
         }
     }
     pub(crate) fn take_section_barriers(&mut self, limit: usize) -> Vec<(SectionKey, u32, bool)> {
-        (0..limit)
+        (0..limit.min(self.sections.changed.len()))
             .filter_map(|_| self.sections.changed.pop_first())
             .filter_map(|key| {
                 self.sections

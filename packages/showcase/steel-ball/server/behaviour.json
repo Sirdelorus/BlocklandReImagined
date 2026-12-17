@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "script": "steel.rhai",
+  "commands": [
+    { "name": "clearballs", "cooldown_ticks": 60 }
+  ],
+  "state": {
+    "global": {
+      "ball": { "default": "steel-ball:vehicle/steelball", "persist": false }
+    }
+  }
+}

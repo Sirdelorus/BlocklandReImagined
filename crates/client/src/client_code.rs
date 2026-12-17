@@ -85,6 +85,10 @@ pub struct ClientCode {
     /// Per `code`: where it came from.
     origin: Vec<Origin>,
     running: Vec<Running>,
+    /// The Add-Ons' bodies' foley policy — the ragdoll pack's own audio
+    /// when it brings one, else the brick-destruction pack's (as debris
+    /// speaks with): applied to code when it starts.
+    body_audio: Option<bri_weapons::brick_audio::Policy>,
     started: bool,
     /// Whether this game's sandboxed shaders may run: the player's own
     /// game, or a server whose code they trusted.
@@ -335,6 +339,9 @@ impl ClientCode {
                 Err(reason) => bri_console::warn(format!("{} stopped: {reason}", code.name)),
             }
         }
+        for r in &mut self.running {
+            r.physics.set_audio_policy(self.body_audio.as_ref());
+        }
     }
 
     /// The game controls Add-Ons hold now: the game leaves them to them.
@@ -547,6 +554,31 @@ impl ClientCode {
         result
     }
 
+    /// The Add-Ons' bodies' foley policy: their jointed bodies' contacts
+    /// are heard with it, and the hardest come apart — the ragdoll pack's
+    /// own audio when it brings one, else the brick-destruction pack's.
+    /// Code starting later gets it too; without one they come apart
+    /// silently.
+    pub fn set_audio_policy(&mut self, policy: Option<&bri_weapons::brick_audio::Policy>) {
+        self.body_audio = policy.cloned();
+        for r in &mut self.running {
+            r.physics.set_audio_policy(policy);
+        }
+    }
+    /// Where the Add-Ons' bodies' foley is heard from: the listener's ears.
+    pub fn set_audio_listener(&mut self, position: glam::Vec3) {
+        for r in &mut self.running {
+            r.physics.set_audio_listener(position);
+        }
+    }
+    /// What the Add-Ons' bodies' foley heard this frame, to play.
+    pub fn take_audio(&mut self) -> Vec<crate::foley::Playback> {
+        self.running
+            .iter_mut()
+            .flat_map(|r| r.physics.take_audio())
+            .collect()
+    }
+
     /// Run every Add-On's `frame` for the frame rendered at `now` (seconds
     /// on any steady clock).
     /// Which HUD regions each Add-On's layouts own now
@@ -643,6 +675,9 @@ impl ClientCode {
             })
             .collect();
         let shared = Arc::new(shared);
+        // The host's gibbing toggle rides every body's vitals; the frame's
+        // world says it once, for every Add-On's physics to gate on.
+        let gibbing = world.players.first().is_none_or(|p| p.gibbing);
         // Requests for another Add-On's bodies, applied once all have run.
         let mut elsewhere = Vec::new();
         let hud_owners = &self.hud_owners;
@@ -696,6 +731,7 @@ impl ClientCode {
                             bri_client_sandbox::bodies::body_slot(b) == Some(r.slot)
                         })
                     });
+                    r.physics.set_gibbing(gibbing);
                     r.physics.apply(&own);
                     elsewhere.extend(others);
                     for pose in &frame.poses {
@@ -953,6 +989,13 @@ pub fn world_view(
             look: state.forward().to_array(),
             velocity: state.velocity,
             crouched: state.crouched,
+            // The replicated verdict, not a guess from health: a 250-on-20
+            // death and a 20-on-20 one both arrive as 20 to 0.
+            gib: view.vitals.get(owner).is_some_and(|v| v.gib),
+            // The host's toggle, replicated with every body: off, no
+            // ragdoll comes apart however hard it is hit. No vitals yet,
+            // the Add-On's word stands (its setting reads on by default).
+            gibbing: view.vitals.get(owner).is_none_or(|v| v.gibbing),
             archetype: view.archetypes.resolve(state.archetype).id.clone(),
             image: view
                 .weapons

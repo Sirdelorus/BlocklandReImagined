@@ -16,6 +16,32 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 pub const MAP_ID: &str = "v20/add-ons/map_tutorial/tutorial.mis";
+/// The Add-On folder that provides the tutorial map once it leaves the base
+/// bundle. Saves and rules still know the map by [`MAP_ID`] (a folder map's
+/// namespaced id differs), so list filters match on the package too.
+pub const MAP_PACKAGE: &str = "map_tutorial";
+
+/// The Add-Ons a lesson's content comes from beyond the base game: the gun
+/// the Shooting lesson hands out (`weapon_gun`'s Gun item), the horse the
+/// Ride lesson mounts (`vehicle_horse`), and the projectile the print-room
+/// door's `spawnExplosion` event names (`projectile_gravity_rocket`). A
+/// host therefore forces these on for the Tutorial game even when the
+/// player has them off — a lesson whose Add-On stays off would soft-lock
+/// the walkthrough. Like a game mode's Add-Ons, they run for this game
+/// only; the saved list keeps whatever it says.
+pub const REQUIRED_ADD_ONS: &[&str] = &["weapon_gun", "vehicle_horse", "projectile_gravity_rocket"];
+
+/// Whether `map_id` is the Tutorial map: the v20 mission id saves and rules
+/// still name it by, or any map the `map_tutorial` Add-On folder provides
+/// (`map_tutorial:map/<name>` — what the catalog calls it once the map has
+/// left the base bundle).
+pub fn is_map(map_id: &str) -> bool {
+    map_id == MAP_ID
+        || matches!(
+            map_id.split_once(":map/"),
+            Some((package, name)) if package == MAP_PACKAGE && !name.is_empty()
+        )
+}
 const MAX_INDEX_BYTES: u64 = 1 << 20;
 const MAX_SHAPE_BYTES: u64 = 4 << 20;
 const TICKS_PER_SECOND: f64 = 120.0;
@@ -195,7 +221,7 @@ pub fn load_pack(dir: &Path) -> Result<(PackIndex, World, World)> {
         let world = bri_world::persistence::load(&dir.join(file))
             .with_context(|| format!("Loading tutorial world {file}"))?;
         ensure!(
-            world.map_id == MAP_ID,
+            is_map(&world.map_id),
             "Tutorial world belongs to another map"
         );
         Ok(world)
@@ -292,7 +318,7 @@ impl TutorialMap {
     ) -> Result<Self> {
         index.validate()?;
         ensure!(
-            scene.id == MAP_ID,
+            is_map(&scene.id),
             "The tutorial rules belong to the Tutorial map"
         );
         let mut zones = Vec::new();
@@ -367,7 +393,7 @@ impl TutorialMap {
         for world in [&part1, &part2] {
             world.validate()?;
             ensure!(
-                world.map_id == MAP_ID,
+                is_map(&world.map_id),
                 "Tutorial world belongs to another map"
             );
         }
@@ -383,5 +409,21 @@ impl TutorialMap {
     }
     pub fn zone(&self, kind: ZoneKind) -> Option<&Zone> {
         self.zones.iter().find(|z| z.kind == kind)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAP_ID, MAP_PACKAGE, is_map};
+
+    #[test]
+    fn the_tutorial_map_answers_to_both_its_ids() {
+        assert!(is_map(MAP_ID));
+        assert!(is_map(&format!("{MAP_PACKAGE}:map/{MAP_PACKAGE}")));
+        assert!(is_map("map_tutorial:map/anything"));
+        // Not the Tutorial: an empty or foreign name, or another package.
+        assert!(!is_map("map_tutorial:map/"));
+        assert!(!is_map("other:map/map_tutorial"));
+        assert!(!is_map("v20/add-ons/map_tutorialx/tutorial.mis"));
     }
 }

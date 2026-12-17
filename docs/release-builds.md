@@ -10,9 +10,9 @@ release, so once a release is out, older builds say a newer one exists.
 The workflow runs the same recipe as a release built by hand
 ([playtest-package-layout.md](playtest-package-layout.md)):
 
-1. Fetch the generated v20 content and the Add-On bundle (below). It stops
-   here with a clear error when either was never uploaded or lacks a pack or
-   an original this commit needs.
+1. Fetch the generated v20 content (below) — it carries the release's
+   Add-Ons too. It stops here with a clear error when it was never uploaded
+   or lacks a pack this commit needs.
 2. `cargo build --release --locked` of `bri-client`, `bri-import-addon`,
    `bri-server` and the modder tools `bri-addon-check` and `bri-addon-run`
    (the Mac build has no `bri-server`), with `BRI_VERSION` set to the version.
@@ -28,7 +28,7 @@ The workflow runs the same recipe as a release built by hand
    which first checks every zip names the version and that the base content
    packs are byte-identical on all three). The Mac and Linux builds
    (`mac-release-asset.yml`, `linux-release-asset.yml`) fetch the same content
-   and Add-On bundle as Windows, so they run alongside it. The
+   as Windows, so they run alongside it. The
    names carry no version, so
    `releases/latest/download/BlocklandReImagined-<os>.zip` always fetches the
    newest; the folder inside is `BlocklandReImagined-<v>-<os>`.
@@ -96,64 +96,62 @@ tick "Set as a pre-release", attach `dist/ci-content.zip` and click **Save
 draft**, never Publish.
 
 Upload again whenever the content changes: after a bootstrap run that rebuilt
-packs, or when `crates/package/base-packages.json` names a new pack. The
-default Add-Ons never come from this zip: our own are committed under
-`packages/`, and the bundled originals have their own draft release (next
-section). A release
-run built with content older than its commit fails at step 1 and says so.
+packs or refreshed the Add-Ons, or when `crates/package/base-packages.json`
+names a new pack. The zip carries everything a release ships: the packs,
+every Add-On folder under `addons/`, the package list and the disabled ones.
+A release run built with content older than its commit fails at step 1 and
+says so.
 
-## Bundled original Add-Ons
+## The Add-Ons a release carries
 
 Releases carry classic community Add-Ons (the Duplicator, the Stunt Plane,
 the Sniper Rifle and others) as their authors' originals, credited to them,
-with our ports adding the behaviour their scripts had. The public repository
-never holds their files or anything converted from them. It holds only
-`packages/default-addons.json`: per original, its Add-On name, title,
-credited authors, version, on or off at start, and the sha256 of each copy
-pinned for bundling. Its port is the folder whose
+with our ports adding the behaviour their scripts had. They live under the
+content's `addons/` folder, which the ci-content zip carries — there is no
+separate bundle any more. The public repository never holds their files or
+anything converted from them. It holds only `packages/default-addons.json`:
+per original, its Add-On name, title, credited authors, version, on or off
+at start, and the sha256 of each copy pinned. Its port is the folder whose
 `crates/addon-import/ports/<port>/entry.json` names it.
 
-`tools/addon_bundle.py` does the rest on the PC:
+`tools/addon_bundle.py` imports the pinned originals — and generates the
+generated Add-Ons — into a machine's own content; bootstrap runs it when it
+finds copies on the machine:
 
 ```powershell
 python tools/addon_bundle.py find      # where each original is, its sha256, whether its port applies
-python tools/addon_bundle.py upload    # build the bundle, then put it on the addon-bundle draft release
+python tools/addon_bundle.py build     # import them into dist/addon-bundle
+python tools/addon_bundle.py install   # copy them from there into content/addons (bootstrap runs both)
 ```
 
-`build` (which `upload` runs) searches Steam's
+`build` searches Steam's
 `S:\SteamLibrary\steamapps\common\Blockland\Add-Ons`, the v20 install's
 `Add-Ons`, Maxwell's archive and any `--search` folder; imports the pinned
 copy of each original with `bri-import-addon` against the v20 install
 and, as a player's Import does, the game's generated content
 (`--installed`; `--content-root`, default `content/`);
 refuses one whose listed port does not apply; writes the credited authors
-into its `package.json` (the Add-Ons screen shows them); and packs
-`addons/<id>/`, `bundle.json` and `CREDITS.md` into `dist/addon-bundle.zip`.
-A port with host rules (the Hookshot's pull, Trench's digging) writes them
-beside the import at `addons/<id>-rules/`, as Import does for a player, and
-names them in the import's `companions`. Every step carries them with the
-original (`sources`, `install`, `fetch`, `from-release`), the packagers turn
-them on right after an original that starts on, and `verify-release`
-refuses a release without them. A bundle built before they shipped (schema
-1) is refused: rebuild and upload it.
-`upload` refuses while an original has no pinned copy, since the release
-would lack it (`--allow-unpinned` releases without it).
+into its `package.json` (the Add-Ons screen shows them); and `install` copies
+them into `content/addons/<id>/`, companions included. A port with host
+rules (the Hookshot's pull, Trench's digging) writes them beside the import
+at `addons/<id>-rules/`, as Import does for a player.
 
-The draft release is `addon-bundle`, like `ci-content`: visible only to people
-who can push and to the workflows. The Windows release workflow runs
-`python tools/addon_bundle.py fetch`, and its packager copies the originals
-into `content/addons/<id>` and `CREDITS.md` beside the docs. The Mac and
-Linux workflows fetch the same draft (and the same `ci-content`), so every
-platform ships the same credited originals whenever the draft was last
-uploaded; `tools/publish_release.py` refuses a release whose three zips carry
-different base content. (`addon_bundle.py from-release` still takes the
-bundle back out of an unpacked release.)
+Then `python tools/ci_content.py upload` puts them on the ci-content draft.
+Every packager ships each `content/addons/` folder whole — listed in the
+content's `packages.json` or not, the game discovers the unlisted ones for a
+player to turn on — with the content's own `packages.json` and
+`packages-disabled.json` as the on/off state, and `tools/release_credits.py`
+writes `CREDITS.md` beside the docs, naming every original and generated
+Add-On the release carries. The Mac and Linux workflows fetch the same
+content draft, so every platform ships the same credited Add-Ons whenever it
+was last uploaded; `tools/publish_release.py` refuses a release whose three
+zips carry different base content.
 
 - **Pin an original:** run `find`, check the copy it names is the one to
   credit, and add its sha256 to the entry's `sha256`.
 - **Pull one** an author objected to: add `"withdrawn": "<why>"` to its
-  entry, upload, and make a release. The game, the bundle and every packager
-  leave it out.
+  entry, remove its folder from `content/addons/` (bootstrap's install also
+  removes it), upload the content, and make a release.
 - **A new original:** add an entry (its `id` is the importer's name for it,
   `Weapon_Example` becoming `weapon_example`) and its port.
 
@@ -187,11 +185,10 @@ python tools/release.py <new-version> --branch codex/<release-branch>
 
 1. **Content refresh first.** The main checkout checks out the branch head
    (detached) and runs `tools/bootstrap.py`, which rebuilds only packs whose
-   importer inputs changed; `ci_content.py upload` runs when a pack changed,
-   `addon_bundle.py upload` when the content, `packages/default-addons.json`,
-   the importer or a port changed since the previous `v*` tag. The gate then
-   tests the content that ships. (`--skip-refresh` when it already matches,
-   `--upload` to upload regardless.)
+   importer inputs changed; `ci_content.py upload` runs when a pack changed —
+   the content carries the release's Add-Ons too, so it is the one thing
+   uploads. The gate then tests the content that ships. (`--skip-refresh` when
+   it already matches, `--upload` to upload regardless.)
 2. **Release builds start**: a build-only `release.yml` run at the branch,
    Windows, macOS and Linux in parallel, while the gate runs.
 3. **The extended gate** (`tools/gate.py --full`) on that commit. It goes first: any queued
@@ -210,8 +207,8 @@ python tools/release.py <new-version> --branch codex/<release-branch>
 
 It stops at the first failure and says what failed; nothing is pushed until
 the gate and the builds pass. `--check-only` does steps 1 to 3 and publishes
-nothing to main, tags or public releases (content refresh can still update the
-private draft content bundles). Each step prints its minutes. The binaries carry the tagged commit's
+nothing to main, tags or public releases (the content refresh can still
+update the private draft). Each step prints its minutes. The binaries carry the tagged commit's
 hash, because the tag names the commit they were built from.
 
 `release.py` waits for its platform build run and local gate; it does not wait
@@ -258,17 +255,21 @@ entries. `npc_popculture` uses the pinned `npc-reactions` recipe; its manifest
 turns on `npc_popculture_rules` immediately after it. Both ship enabled in a
 fresh release. Existing explicit user choices remain authoritative.
 
-`addon_bundle.py build/upload` generates all 118 recordings and the current
-companion, and bundle schema 3 carries them outside Git. Source processing needs
+`tools/generated_addons.py` pins the `npc-reactions` recipe; its builder
+generates all 118 recordings into one co-located Add-On folder — the shared
+recording package in `content/` and the `npc_popculture_rules` policy in
+`server/`, beside one `addon.json`, like the merged showcase Add-Ons. The
+bundle tooling still reads split folders until the deferred bundle pass
+(`addon_bundle.py` is pinned by `importer_hash()`), so release packaging of
+this Add-On lands with that pass.
+Source processing needs
 `python -m pip install numpy scipy soundfile`; bootstrap checks those prerequisites.
-CI downloads the verified bundle, without reaching external soundboard sites.
-All platform packagers reject a missing/stale recipe, changed recording, missing
-companion or default omitted from the enabled package list. The recording receipt
-retains original attribution, URLs, hashes and notices in the shipped content.
-`release.py` refreshes the bundle when the recipe, policy, catalog or builder changes.
+CI fetches them from the ci-content draft, without reaching external
+soundboard sites.
+The recording receipt
+retains original attribution, URLs, hashes and notices in the shipped content,
+and `tools/release_credits.py` names the recipe in CREDITS.md.
 
 Private preview folders can use `package_playtest.ps1 -SkipArchive`; manifest,
-content/default-Add-On and startup verification still apply. Public releases keep
+Add-On credits and startup verification still apply. Public releases keep
 archive generation. Do not publish a new release merely to prepare a playtest.
-
-Bundle schema 4 requires imported-generation receipts: importer sources and normal/build path dependencies, embedded ports, workspace manifest/lockfile and bundling code are tied to every generated file and companion. Packaging rejects unstamped, stale or modified imports. A pinned original ZIP and a new engine commit do not establish fresh generated behavior. Rebuild with the current importer rather than relabeling an old bundle. Release refresh conservatively includes Rust dependency changes.

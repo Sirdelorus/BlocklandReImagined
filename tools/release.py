@@ -9,9 +9,8 @@ It does, in this order, and stops at the first failure with what failed:
   1. Refresh content for the release commit: the main checkout checks out the
      branch's head (detached), `tools/bootstrap.py` rebuilds only the packs
      whose importer inputs changed, then `tools/ci_content.py upload` when a
-     pack changed and `tools/addon_bundle.py upload` when the content, the
-     Add-On list, the importer or a port changed since the previous v* tag.
-     The gate then tests the content that ships.
+     pack changed — the content carries the release's Add-Ons too, so it is
+     the one thing uploads. The gate then tests the content that ships.
   2. Start the build-only release.yml run at the branch (Windows, macOS and
      Linux side by side on GitHub), which runs while the gate does.
   3. `tools/gate.py` on the release commit.
@@ -35,11 +34,6 @@ import time
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import gate  # noqa: E402
 
-# A change under these paths since the previous release changes what the
-# bundled originals import to, so the Add-On bundle is rebuilt and uploaded.
-BUNDLE_INPUTS = ('packages/default-addons.json', 'Cargo.toml', 'Cargo.lock', 'crates/', 'tools/npc_reactions/',
-                 'tools/build_npc_reactions.py', 'tools/generated_addons.py', 'tools/addon_bundle.py',
-                 'tools/imported_addons.py', 'tools/regenerate_content.py')
 STARTED = time.time()
 
 
@@ -65,16 +59,6 @@ def output(*command, cwd=None):
     return result.stdout.strip()
 
 
-def bundle_inputs_changed(changed):
-    return any(path.startswith(BUNDLE_INPUTS) for path in changed)
-
-
-def previous_release(sha, checkout):
-    result = subprocess.run(['git', 'describe', '--tags', '--abbrev=0', '--match', 'v[0-9]*', sha],
-                            cwd=checkout, capture_output=True, text=True)
-    return result.stdout.strip() or None
-
-
 def preflight(version, branch, checkout):
     output('gh', 'auth', 'status')
     run('git', 'fetch', '-q', 'origin', 'main', branch, '--tags', cwd=checkout)
@@ -92,20 +76,16 @@ def preflight(version, branch, checkout):
 
 def refresh_content(sha, checkout, force_upload):
     content = checkout / 'content'
-    before = gate.content_fingerprint(content)
+    # The Add-Ons ship from the content, so an Add-On added, replaced or
+    # removed under addons/ is a content change the upload must see.
+    before = gate.content_fingerprint(content, include_addons=True)
     run('git', 'checkout', '-q', '--detach', sha, cwd=checkout)
     run(sys.executable, checkout / 'tools' / 'bootstrap.py', cwd=checkout)
-    packs_changed = gate.content_fingerprint(content) != before
+    packs_changed = gate.content_fingerprint(content, include_addons=True) != before
     if packs_changed or force_upload:
         run(sys.executable, checkout / 'tools' / 'ci_content.py', 'upload', cwd=checkout)
     else:
         say('no content pack changed; the uploaded content stays')
-    previous = previous_release(sha, checkout)
-    changed = output('git', 'diff', '--name-only', previous, sha, cwd=checkout).split() if previous else []
-    if packs_changed or force_upload or previous is None or bundle_inputs_changed(changed):
-        run(sys.executable, checkout / 'tools' / 'addon_bundle.py', 'upload', cwd=checkout)
-    else:
-        say(f'no Add-On list, importer, port or content change since {previous}; the uploaded bundle stays')
 
 
 def start_build(version, branch, sha, checkout):
@@ -160,7 +140,7 @@ def main():
                         help='refresh content, build and gate, but push, tag and publish nothing')
     parser.add_argument('--skip-refresh', action='store_true',
                         help='leave content/ and the uploads as they are (they already match this commit)')
-    parser.add_argument('--upload', action='store_true', help='upload content and the Add-On bundle even if unchanged')
+    parser.add_argument('--upload', action='store_true', help='upload the content even if unchanged')
     args = parser.parse_args()
     checkout = gate.main_checkout()
     phases = []

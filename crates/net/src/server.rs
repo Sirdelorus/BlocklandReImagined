@@ -2425,6 +2425,12 @@ async fn run(
                 let next=cursor.checked_add(1).context("Replication sequence exhausted")?;
                 let cues=recorder.take_cues(&mut session);let dropped_cues=session.dropped_cues();
                 let delta=Delta{base:cursor,cursor:next,tick,bricks,names:changed_names,loading:changed_loading,avatars:changed_avatars,tools:changed_tools,weapons:changed_weapons,palette:changed_palette,chat,cues,dropped_cues,vitals:changed_vitals,minigames:changed_minigames,vehicles:changed_vehicles,time_scale:changed_time_scale,voice_muted:changed_voice_muted,broken_shapes:changed_broken,targets:changed_targets,map_lights:changed_lights,map_movers:changed_movers,environment:changed_environment,archetypes:changed_archetypes,weapon_settings:changed_weapon_settings,entities:changed_entities,world_shapes:changed_shapes};
+                // Private notices go out before the update delta: a tick that
+                // swapped worlds (a /nexttrack load) carries tens of thousands
+                // of brick removals, and an announcement queued beside them -
+                // "<name> changed the track" - must reach clients ahead of that
+                // storm so it shows before the new track starts coming in.
+                for (owner,notice) in recorder.take_private_notices(&mut session){if let Some(peer)=peers.get(&owner){peer.send_message(Kind::Notice,&Message::Notice(notice));}else if let Some(lobby)=lobbies.get(&owner)&&matches!(notice,bri_sim::session::Notice::Chat(_)|bri_sim::session::Notice::Sound(_)|bri_sim::session::Notice::Kill(_)){lobby.peer.send_message(Kind::Notice,&Message::Notice(notice));}}
                 // An update with nothing in it only moves the clients' clock.
                 // Clients coast projectiles on each update's tick, so they keep 20 Hz.
                 if !delta.is_empty() || dropped_cues!=sent_dropped_cues || weapons.in_flight() || tick.is_multiple_of(HEARTBEAT_INTERVAL) {
@@ -2433,7 +2439,6 @@ async fn run(
                     broadcast(peers.values(),Kind::Update,&Message::Update(delta));cursor=next;
                 }
                 send_package_views(&session,&peers,&mut package_views);
-                for (owner,notice) in recorder.take_private_notices(&mut session){if let Some(peer)=peers.get(&owner){peer.send_message(Kind::Notice,&Message::Notice(notice));}else if let Some(lobby)=lobbies.get(&owner)&&matches!(notice,bri_sim::session::Notice::Chat(_)|bri_sim::session::Notice::Sound(_)|bri_sim::session::Notice::Kill(_)){lobby.peer.send_message(Kind::Notice,&Message::Notice(notice));}}
             }
             }
             event_overload.0+=session.take_event_overload();

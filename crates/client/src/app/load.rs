@@ -33,7 +33,7 @@ impl App {
             rule_problems.extend(problems);
             catalog
         };
-        let client_code = crate::client_code::ClientCode::load(
+        let mut client_code = crate::client_code::ClientCode::load(
             &content.paths.root,
             &bri_package::packages::PackageSet::load_root(&content.paths.root)
                 .unwrap_or_else(|_| bri_package::packages::PackageSet::base()),
@@ -84,8 +84,19 @@ impl App {
         content_problems
             .extend(weapon_shells.set_casings(&content.weapons.pack, |m| world_items.has_model(m)));
         let mut avatar_assets = crate::avatar::AvatarAssets::load(&content.paths.avatar)?;
-        avatar_assets.load_horse(&content.paths.vehicles)?;
+        // The horse body follows its Add-On like any other: with the horse
+        // Add-On off there is no HorseArmor to draw, and the Tutorial
+        // forces its Add-Ons on when it hosts. A missing horse must not
+        // stop the game from booting — only the horse body waits undrawn.
+        if let Err(error) = avatar_assets.load_horse(
+            &content.vehicles,
+            &content.paths.root,
+            content.paths.vehicles.as_deref(),
+        ) {
+            eprintln!("The horse body will not be drawn: {error:#}");
+        }
         let ((), more) = crate::add_on_health::collecting(|| {
+            avatar_assets.load_addon_textures(&content.paths.root, &content.paths.packages);
             avatar_assets.load_bodies(&content.paths.root, &content.paths.packages)
         });
         content_problems.extend(more);
@@ -96,10 +107,31 @@ impl App {
         } = settings::recover(&state_dir.join("settings.json"));
         let weather = crate::weather::ClientWeather::load(&content.paths.weather, &mut saved)?;
         let graphics = crate::graphics::Graphics::from_settings(&saved);
-        let mut audio = crate::audio::ClientAudio::load(&content.paths.audio, &mut saved, output)?;
-        audio.set_pack_sounds(&content.weapons.pack, &content.paths.weapons);
+        let mut audio = crate::audio::ClientAudio::load_with_root(
+            &content.paths.audio,
+            Some(&content.paths.root),
+            &mut saved,
+            output,
+        )?;
+        audio.set_pack_sounds(
+            &content.paths.root,
+            &content.weapons.pack,
+            &content.paths.weapons,
+        );
+        audio.install_music_folder(&content.music_folder);
         let mut brick_debris = crate::brick_debris::BrickDebris::new();
         brick_debris.set_audio_policy(content.weapons.pack.effects.brick_debris_audio.as_ref());
+        // Add-On bodies speak with the ragdoll pack's own audio when it
+        // brings one, else the brick-destruction pack's.
+        client_code.set_audio_policy(
+            content
+                .weapons
+                .pack
+                .effects
+                .ragdoll_audio
+                .as_ref()
+                .or(content.weapons.pack.effects.brick_debris_audio.as_ref()),
+        );
         let voice = crate::voice::VoiceClient::new(&saved)?;
         let platform = if cfg!(target_os = "macos") {
             Platform::MacOs
@@ -131,6 +163,7 @@ impl App {
         ui.core.music_tracks = content.music.iter().map(|(_, name)| name.clone()).collect();
         ui.apply(UiUpdate::GameModes(crate::packages::modes(
             server_packages.as_ref(),
+            &content.paths.maps,
         )));
         let menu_backgrounds =
             crate::menu_backgrounds::Backgrounds::new(&content.ui_pack, state_dir);
@@ -192,6 +225,7 @@ impl App {
                 display_size: (1, 1),
             },
             audio,
+            audio_time_scale: 1.0,
             voice,
             voice_icons: Default::default(),
             ui,
@@ -238,6 +272,7 @@ impl App {
                 reconnects: 0,
                 invite: None,
                 arrival: None,
+                stream_fetch: BTreeMap::new(),
             },
             build: BuildState {
                 ghost_report: None,
@@ -312,6 +347,7 @@ impl App {
                 footsteps: Default::default(),
                 clip_sounds: Default::default(),
                 wheel_contacts: Default::default(),
+                skid_marks: Default::default(),
                 body_flashes: Default::default(),
                 body_shells: Default::default(),
                 tutorial_targets,

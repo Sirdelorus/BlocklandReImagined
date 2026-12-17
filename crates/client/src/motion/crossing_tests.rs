@@ -67,6 +67,7 @@ fn definition(id: &str, footprint: [u32; 2], plates: u32, link: Link) -> (String
             collision,
             shape,
             indestructible: false,
+            terrain: false,
             special: Default::default(),
             reflection: None,
             link: Some(link),
@@ -585,6 +586,7 @@ fn a_vehicle_driver_camera_uses_portal_cuts_and_keeps_surface_normals() {
             glam::Quat::from_rotation_y(std::f32::consts::PI),
             Vec3::ZERO,
             &camera,
+            None,
             None,
             1.0,
             |from, to| {

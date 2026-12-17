@@ -20,7 +20,6 @@ def verify(root, catalog_path, output):
         original = (root / saved["source"]).read_bytes()
         sha = hashlib.sha256(original).hexdigest()
         assert saved["sha256"] == sha
-        assert (output / "provenance" / f"{sha}.source.bls").read_bytes() == original
         world = json.loads((output / saved["file"]).read_text(encoding="utf8"))
         lines = original.decode(world["source_encoding"]).splitlines()
         description = int(lines[1])

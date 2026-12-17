@@ -561,30 +561,13 @@ pub(super) fn candidates(
                 });
             }
         }
-        if d.family == Family::Wheeled
-            && d.wheeled_flight.is_none()
-            && d.max_speed > 0.0
-            && d.engine_force > 0.0
-            && session.can_ride(bot, v.owner.0)
-            && session
-                .archetypes
-                .resolve(peer.player.state().archetype)
-                .can_ride
-            && let Some(seat) = d.control_seat().filter(|s| *s <= u8::MAX as usize)
-            && world
-                .seat_occupant(v.id, seat)
-                .is_none_or(|o| o.owner.0 == bot)
-            && v.seats.iter().all(|s| {
-                s.occupant
-                    .is_none_or(|o| session.bot_allies(bot, o.owner.0))
-            })
-        {
+        if let Some(seat) = session.ground_driver_seat(bot, v, d) {
             budget
                 .reserve(0, 1, goal.object.definition.len())
                 .map_err(|_| Rejection::Budget)?;
             choices.push(Choice {
                 goal,
-                method: Method::Drive { seat: seat as u8 },
+                method: Method::Drive { seat },
                 cost: effort(approach, 4.0, 1.0) + effort(travel, d.max_speed.min(12.0), 0.5),
                 rearm,
                 observed_distance: initial_distance,
@@ -593,6 +576,39 @@ pub(super) fn candidates(
         }
     }
     Ok(choices)
+}
+
+impl Session {
+    /// The same vehicle and rider restrictions apply to a builder's object
+    /// region and an Add-On's destination. Boarding still goes through use.
+    pub(super) fn ground_driver_seat(
+        &self,
+        bot: OwnerId,
+        v: &VehicleSnapshot,
+        d: &Definition,
+    ) -> Option<u8> {
+        let seat = u8::try_from(d.control_seat()?).ok()?;
+        let peer = self.peers.get(&bot)?;
+        let world = self.vehicles.world.as_ref()?;
+        (!v.destroyed
+            && d.family == Family::Wheeled
+            && d.wheeled_flight.is_none()
+            && d.max_speed > 0.0
+            && d.engine_force > 0.0
+            && self.can_ride(bot, v.owner.0)
+            && self
+                .archetypes
+                .resolve(peer.player.state().archetype)
+                .can_ride
+            && world
+                .seat_occupant(v.id, usize::from(seat))
+                .is_none_or(|o| o.owner.0 == bot)
+            && v.seats.iter().all(|s| {
+                s.occupant
+                    .is_none_or(|o| o.owner.0 == bot || self.bot_allies(bot, o.owner.0))
+            }))
+        .then_some(seat)
+    }
 }
 
 impl Choice {

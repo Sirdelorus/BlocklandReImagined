@@ -1660,7 +1660,7 @@ fn bot_think_time(bots: usize) -> f64 {
 const CREATURE: &str = "gauntlet:bot/creature";
 fn creature() -> BotKind {
     let pack = bri_sim::bot_kind::BotPack::from_json(include_bytes!(
-        "../../../packages/playground/playground-stomper/bots.json"
+        "../../../packages/playground/playground-stomper/content/bots.json"
     ))
     .unwrap();
     let mut k = pack.bots.into_iter().next().unwrap();

@@ -2,12 +2,12 @@
 and generated here, so they carry no one else's rights.
 
 Outputs 16-bit mono WAV at 22050 Hz:
-  packages/showcase/gravity-gun-fx/client/sounds/
+  packages/showcase/gravity-gun/content/client/sounds/
     grab.wav    the beam catching something: a rising hum with a zing
     drop.wav    letting go: the hum falling away
     reach.wav   the beam reaching with nothing caught: a searching
                 whirr, repeated while the trigger is held
-  packages/showcase/steel-ball-fx/client/sounds/
+  packages/showcase/steel-ball/content/client/sounds/
     clank.wav   steel striking something: a bell-like ring of inharmonic partials
     thud.wav    the ball's weight landing: a low knock
 
@@ -90,7 +90,7 @@ def write(path, samples, peak=0.85):
 
 def gravity_gun():
     rng.seed(SEED)
-    out = ROOT / 'gravity-gun-fx' / 'client' / 'sounds'
+    out = ROOT / 'gravity-gun' / 'content' / 'client' / 'sounds'
     hum = envelope(sweep(0.45, 90, 190), 0.01, 0.16)
     zing = envelope(sweep(0.45, 1300, 2100), 0.005, 0.06)
     crackle = envelope(lowpass(noise(0.45), 3000), 0.002, 0.05)
@@ -115,7 +115,7 @@ def gravity_gun():
 
 def steel_ball():
     rng.seed(SEED + 1)
-    out = ROOT / 'steel-ball-fx' / 'client' / 'sounds'
+    out = ROOT / 'steel-ball' / 'content' / 'client' / 'sounds'
     f0 = 330.0
     partials = [(1.0, 1.0, 0.55), (2.76, 0.6, 0.35), (5.40, 0.35, 0.2), (8.93, 0.2, 0.12), (13.34, 0.1, 0.07)]
     n = int(1.2 * RATE)

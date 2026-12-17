@@ -282,6 +282,31 @@ impl ScriptOp for Ask {
     }
 }
 
+/// Open one player's wrench Sound dialog as an Add-On's track picker
+/// (V21's Script_VehicleStereo): the heading reads `title`, and choosing
+/// a track sends the package's own `command` with the chosen profile id,
+/// or NONE with an empty string. The list is the server's music loops.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MusicMenu {
+    pub player: u64,
+    pub title: String,
+    pub command: String,
+}
+impl ScriptOp for MusicMenu {
+    const CAPABILITY: &str = "chat";
+    const NAME: &str = "music_menu";
+    fn bounded(&self) -> bool {
+        let MusicMenu { title, command, .. } = self;
+        title.chars().count() <= 64
+            && !title.chars().any(|c| c.is_control())
+            && !command.is_empty()
+            && command.len() <= 64
+            && command
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    }
+}
+
 /// Show `player` a score report in its own window (Slayer's End of
 /// Round Report), with the columns Add-Ons changed for their game; or
 /// close it with `None`.

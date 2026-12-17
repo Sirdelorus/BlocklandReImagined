@@ -4,13 +4,19 @@
 //! mirror from the replicated world. No window, no input. Used by the
 //! `saves_host_probe` tool and the fixed save corpus test.
 use crate::{
-    content::{ClientContent, LOADABLE_MAPS},
+    content::ClientContent,
     saves::{Entry, Store},
 };
 use anyhow::{Context, Result, ensure};
 use bri_sim::session::{Command, Reply, Session};
 use bri_world::{ContentRef, World};
 use std::{collections::BTreeMap, sync::Arc};
+
+/// Slate, the map a loose save hosts on and the one `SaveHost::new` probes
+/// meshes with: v20 names every Slate variant's save folder after Slate, so
+/// it stands for them. The map catalog resolves the id to wherever the map
+/// lives — base bundle or Add-On folder.
+const SLATE: &str = "v20/add-ons/map_slate/slate.mis";
 
 /// What hosting a save kept of its bricks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,7 +57,7 @@ impl SaveHost {
             materials,
             palette,
         };
-        let (probe, _) = host.session(LOADABLE_MAPS[3])?;
+        let (probe, _) = host.session(SLATE)?;
         host.meshes = probe
             .simulation()
             .definitions
@@ -94,10 +100,13 @@ impl SaveHost {
     /// joined client builds.
     pub fn host(&self, entry: &Entry) -> Result<Hosted> {
         let build = Store::read(entry)?;
-        let map = if LOADABLE_MAPS.contains(&entry.map_id.as_str()) {
+        // The catalog knows every installed map by its legacy v20 id and
+        // its Add-On folder id alike; a save naming anything else hosts on
+        // Slate.
+        let map = if self.content.paths.maps.contains(&entry.map_id) {
             entry.map_id.as_str()
         } else {
-            LOADABLE_MAPS[3]
+            SLATE
         };
         let (mut session, loaded) = self.session(map)?;
         let host = loaded
@@ -133,6 +142,7 @@ impl SaveHost {
         };
         let definitions = session.simulation().definitions.clone();
         let waters = session.simulation().waters.clone();
+        let surfaces = session.simulation().map_surfaces().clone();
         drop(session);
         let mut building =
             crate::building::Building::new(definitions.clone(), loaded.query_colliders.clone())?;
@@ -143,6 +153,10 @@ impl SaveHost {
             waters,
         );
         mirror.sync(&world.bricks)?;
+        // The mirror resolves wheel rays' surface kinds exactly as the
+        // host's simulation does, so both weigh a tyre's grip by the
+        // same kind.
+        mirror.set_map_surfaces(surfaces);
         crate::world_chunks::ChunkedWorld::default()
             .update(
                 world,

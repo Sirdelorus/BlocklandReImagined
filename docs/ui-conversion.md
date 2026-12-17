@@ -104,7 +104,7 @@ offscreen visual evidence and Maxwell's interactive acceptance remain separate.
 ## Native stock icons follow-up
 
 Canonical `content/ui-pack-003` adds30 original add-on brick icons selected by
-`--brick-catalog content/stock-catalog-004/stock-catalog.json`. No unrelated
+`--brick-catalog content/base/stock-catalog-004/stock-catalog.json`. No unrelated
 add-on images are pulled in by this extra input. The catalog itself is hashed in
 provenance. Counts are now558 images,39fonts/41sheets,7skins,114styles,68layouts,
 26 installed maps and the same23 warnings. All166 selectable stock bricks have

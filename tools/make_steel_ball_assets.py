@@ -1,6 +1,6 @@
 """Write the Steel Ball Add-On's generated art and its vehicle entry.
 
-Outputs, under packages/showcase/steel-ball-kit/assets/:
+Outputs, under packages/showcase/steel-ball/content/assets/:
   models/steel-ball.glb         a smooth UV sphere with a bare-steel metal
                                 material (the engine's physically based
                                 metal: live reflections, GGX highlights)
@@ -27,7 +27,7 @@ from pathlib import Path
 
 from compile_model import compile_model
 
-KIT = Path(__file__).resolve().parent.parent / 'packages' / 'showcase' / 'steel-ball-kit' / 'assets'
+KIT = Path(__file__).resolve().parent.parent / 'packages' / 'showcase' / 'steel-ball' / 'content' / 'assets'
 RADIUS = 1.25
 MASS = 900.0
 RINGS, SEGMENTS = 32, 64
@@ -67,7 +67,7 @@ def sphere():
              'reflectance_map': None, 'detail_scale': 1.0, 'reflectance': 1.0}
     return {
         'schema_version': 1,
-        'id': 'steel-ball-kit:file/models/steel-ball.shape.json',
+        'id': 'steel-ball:file/models/steel-ball.shape.json',
         'nodes': [{'name': 'main', 'parent': None, 'translation': [0.0, 0.0, 0.0], 'rotation': [0.0, 0.0, 0.0, 1.0]}],
         'objects': [{'name': 'ball', 'node': 0, 'meshes': [0], 'visibility': 1.0, 'frame': 0, 'material_frame': 0}],
         'details': [{'name': 'detail100', 'pixel_threshold': 100.0, 'object_start': 0, 'object_count': 1,
@@ -218,7 +218,7 @@ def main():
     box = round(math.sqrt(0.4 * RADIUS * RADIUS * 6), 4)
     octahedron = [[half, 0, 0], [-half, 0, 0], [0, half, 0], [0, -half, 0], [0, 0, half], [0, 0, -half]]
     definition = {
-        'id': 'steel-ball-kit:vehicle/steelball',
+        'id': 'steel-ball:vehicle/steelball',
         'datablock': 'SteelBallVehicle',
         'name': 'Steel Ball',
         'family': 'Ball',

@@ -1,0 +1,8 @@
+{
+  "resolved_meshes": [
+    {
+      "id": "bot_blockhead:brick/brickblockheadbot_holespawndata",
+      "native_mesh": "4xspawn.brick.json"
+    }
+  ]
+}

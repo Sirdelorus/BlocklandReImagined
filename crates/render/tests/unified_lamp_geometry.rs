@@ -17,7 +17,8 @@ fn lamp_shadows_on_the_map_take_only_the_lamps_share() -> Result<()> {
     let (device, queue) = gpu()?;
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let (width, height) = (256u32, 256u32);
-    let mut renderer = SceneRenderer::with_settings(&device, format, 1, Some(ShadowSettings::BEST));
+    let mut renderer =
+        SceneRenderer::with_settings(&device, format, 1, Some(ShadowSettings::BEST), false);
     renderer.set_map_lighting(
         &device,
         &queue,
@@ -72,7 +73,8 @@ fn an_instanced_model_casts_a_lamp_shadow_on_the_map() -> Result<()> {
     let (device, queue) = gpu()?;
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let (width, height) = (256u32, 256u32);
-    let mut renderer = SceneRenderer::with_settings(&device, format, 1, Some(ShadowSettings::HIGH));
+    let mut renderer =
+        SceneRenderer::with_settings(&device, format, 1, Some(ShadowSettings::HIGH), false);
     // The light 6 above the floor, 12 from the model, as the Bedroom desk
     // lamp's lower light stands to a player on the dresser.
     renderer.set_map_lighting(
@@ -174,7 +176,8 @@ fn shadowed_lamps_reach_past_the_map_walls_not_the_coarse_volume() -> Result<()>
     let (device, queue) = gpu()?;
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let (width, height) = (256u32, 256u32);
-    let mut renderer = SceneRenderer::with_settings(&device, format, 1, Some(ShadowSettings::BEST));
+    let mut renderer =
+        SceneRenderer::with_settings(&device, format, 1, Some(ShadowSettings::BEST), false);
     // The volume hides the lamp everywhere left of x = 4 and shows it past.
     let mut lighting = lamp_lighting(Vec3::new(0.0, 12.0, 0.0));
     let dx = lighting.visibility.dims[0];

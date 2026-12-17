@@ -595,11 +595,7 @@ fn run_battle(
     }
     for (command_id, label, item) in [
         (3, "rocket battle", "v20.weapon.rocketlauncheritem"),
-        (
-            4,
-            "gravity-gun battle",
-            "gravity-gun-tool:weapon/gravitygun",
-        ),
+        (4, "gravity-gun battle", "gravity-gun:weapon/gravitygun"),
         (5, "spear battle", "v20.weapon.spearitem"),
     ] {
         let ms = loadout(&mut s, host, command_id, item)?;
@@ -644,7 +640,7 @@ fn brick_damage() -> bool {
 }
 
 fn saved_world(root: &std::path::Path, wanted: &str) -> Result<Option<World>> {
-    let worlds = root.join("worlds-pass-006");
+    let worlds = root.join("base").join("worlds/saves");
     if !worlds.is_dir() {
         return Ok(None);
     }
@@ -692,19 +688,37 @@ fn profile_sixteen_bots_in_the_real_bedroom() -> Result<()> {
     }
     let root = fixture::content_root().expect("set BRI_CONTENT to generated content");
     let mut packages = bri_package::packages::PackageSet::load_root(&root)?;
-    for id in [
-        "bot_hole",
-        "blockhead_bot",
-        "bot_zombie",
-        "gravity-gun",
-        "gravity-gun-tool",
-    ] {
+    for id in ["bot_hole", "bot_blockhead", "bot_zombie"] {
         if !packages.packages.iter().any(|p| p.id == id) {
             packages.packages.push(bri_package::packages::PackageEntry {
                 id: id.into(),
                 version: "1.0.0".into(),
                 side: bri_package::packages::Side::Shared,
                 dir: format!("addons/{id}"),
+                role: None,
+            });
+        }
+    }
+    // The Gravity Gun, on or off: its content beside its host rules in the
+    // one co-located Add-On folder.
+    for (id, side, dir) in [
+        (
+            "gravity-gun",
+            bri_package::packages::Side::Shared,
+            "addons/gravity-gun/content",
+        ),
+        (
+            "gravity-gun-rules",
+            bri_package::packages::Side::Server,
+            "addons/gravity-gun/server",
+        ),
+    ] {
+        if !packages.packages.iter().any(|p| p.id == id) {
+            packages.packages.push(bri_package::packages::PackageEntry {
+                id: id.into(),
+                version: "1.0.0".into(),
+                side,
+                dir: dir.into(),
                 role: None,
             });
         }
@@ -840,7 +854,7 @@ fn profile_sixteen_bots_in_the_real_bedroom() -> Result<()> {
     }
     for name in ["Beta City 16", "ACM City"] {
         if let Some(city) = saved_world(&root, name)? {
-            eprintln!("loading {name} converted save read-only from worlds-pass-006");
+            eprintln!("loading {name} converted save read-only from base/worlds/saves");
             for reload in 0..reloads {
                 eprintln!("world={name} session_construction_repeat={reload}");
                 run_battle(

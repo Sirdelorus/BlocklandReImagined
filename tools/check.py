@@ -84,6 +84,16 @@ def dependents(packages):
     return reverse
 
 
+def lib_crates(packages):
+    """Names of the workspace crates that have a library target: the others
+    are bin-only, and `--lib` fails on them with no library targets found."""
+    return {
+        p["name"]
+        for p in packages.values()
+        if any("lib" in target["kind"] for target in p["targets"])
+    }
+
+
 def changed_files(base):
     """Paths that differ from the merge base with `base`, plus working changes."""
     paths = set()
@@ -133,7 +143,7 @@ def parse_tests(texts):
     return out
 
 
-def plan(tier, crates, reverse, extra_tests=(), depth=1):
+def plan(tier, crates, reverse, extra_tests=(), depth=1, libs=None):
     """The commands a tier runs, as (label, argv) in order."""
     steps = []
     ordered = sorted(crates)
@@ -141,7 +151,9 @@ def plan(tier, crates, reverse, extra_tests=(), depth=1):
         steps.append((f"fmt {name}", ["cargo", "fmt", "--package", name, "--check"]))
     if tier == "quick":
         for name in ordered:
-            steps.append((f"unit {name}", ["cargo", "test", "-p", name, "--lib", "--locked"]))
+            # A bin-only crate has no library to test: run its bins' tests.
+            target = "--lib" if libs is None or name in libs else "--bins"
+            steps.append((f"unit {name}", ["cargo", "test", "-p", name, target, "--locked"]))
         return steps
     if tier != "focused":
         raise ValueError(tier)
@@ -246,7 +258,7 @@ def main(argv=None):
         if unknown:
             raise SystemExit(f"unknown crate(s): {', '.join(sorted(unknown))}")
         steps = plan(tier, crates, dependents(packages), extra,
-                     None if args.depth < 0 else args.depth)
+                     None if args.depth < 0 else args.depth, libs=lib_crates(packages))
     if args.tier == "plan":
         for label, command in steps:
             print(f"{label}: {' '.join(command)}")

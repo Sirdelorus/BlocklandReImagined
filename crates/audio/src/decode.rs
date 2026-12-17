@@ -11,7 +11,7 @@ use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
 use symphonia::core::errors::Error as SymError;
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, FormatReader, TrackType};
-use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
+use symphonia::core::io::{MediaSource, MediaSourceStream, MediaSourceStreamOptions};
 use symphonia::core::meta::MetadataOptions;
 
 /// Fully decoded interleaved PCM.
@@ -49,7 +49,7 @@ pub struct DecodeReport {
     pub non_finite_samples: u64,
 }
 
-struct Opened {
+pub(crate) struct Opened {
     format: Box<dyn FormatReader + 'static>,
     decoder: Box<dyn AudioDecoder>,
     track_id: u32,
@@ -59,10 +59,17 @@ struct Opened {
 
 fn open_reader(bytes: Arc<[u8]>, extension: Option<&str>) -> Result<Opened, String> {
     let bytes = pcm_wave_header(&bytes).map_or(bytes, Arc::from);
-    let mss = MediaSourceStream::new(
-        Box::new(Cursor::new(bytes)),
-        MediaSourceStreamOptions::default(),
-    );
+    open_media(Box::new(Cursor::new(bytes)), extension)
+}
+
+/// Probe and open any [`symphonia::core::io::MediaSource`]: the bytes of a
+/// whole clip, or the arriving bytes of a streamed track as they land (see
+/// [`crate::live`]).
+pub(crate) fn open_media(
+    source: Box<dyn MediaSource + 'static>,
+    extension: Option<&str>,
+) -> Result<Opened, String> {
+    let mss = MediaSourceStream::new(source, MediaSourceStreamOptions::default());
     let mut hint = Hint::new();
     if let Some(ext) = extension {
         hint.with_extension(ext);
@@ -330,6 +337,143 @@ impl StreamDecoder {
         self.finished = false;
         Ok(())
     }
+}
+
+/// A [`crate::live::DecoderOps`] decoder reading a [`crate::live::BytePipe`]
+/// as its bytes arrive: the container is probed from whatever has landed,
+/// the format is learned from the first audio packet (a stream carries no
+/// manifest), and packets decode as they come. A rewind or a loop restart
+/// needs a fresh probe from byte zero, which the pump's factory does by
+/// opening another [`LiveDecoder`].
+pub struct LiveDecoder {
+    format: Box<dyn FormatReader + 'static>,
+    decoder: Box<dyn AudioDecoder>,
+    track_id: u32,
+    sample_rate: u32,
+    channels: u16,
+    scratch: Vec<f32>,
+    pending: Vec<f32>,
+    finished: bool,
+}
+
+impl LiveDecoder {
+    /// Probe `pipe` as an `extension` track and decode its first packet to
+    /// learn the format. Errors mean the stream is not playable music.
+    pub fn open(pipe: &crate::live::BytePipe, extension: &str) -> Result<Self, String> {
+        let source = symphonia::core::io::ReadOnlySource::new(crate::live::PipeSource {
+            pipe: pipe.clone(),
+        });
+        let Opened {
+            mut format,
+            mut decoder,
+            track_id,
+            ..
+        } = open_media(Box::new(source), Some(extension))?;
+        let mut pending: Vec<f32> = Vec::new();
+        loop {
+            let packet = match format.next_packet() {
+                Ok(Some(p)) => p,
+                Ok(None) => return Err(no_audio()),
+                Err(SymError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
+                    return Err(no_audio());
+                }
+                Err(e) => return Err(e.to_string()),
+            };
+            if packet.track_id != track_id {
+                continue;
+            }
+            match decoder.decode(&packet) {
+                Ok(buf) => {
+                    let ch = buf.spec().channels().count() as u16;
+                    let rate = buf.spec().rate();
+                    if ch == 0 || rate == 0 {
+                        return Err("the first packet carries no audio format".into());
+                    }
+                    let mut first = vec![0.0f32; buf.samples_interleaved()];
+                    buf.copy_to_slice_interleaved(&mut first);
+                    pending.extend(
+                        first
+                            .into_iter()
+                            .map(|v| if v.is_finite() { v } else { 0.0 }),
+                    );
+                    if !pending.is_empty() {
+                        return Ok(Self {
+                            format,
+                            decoder,
+                            track_id,
+                            sample_rate: rate,
+                            channels: ch,
+                            scratch: Vec::new(),
+                            pending,
+                            finished: false,
+                        });
+                    }
+                    // An empty first packet: keep looking for one with samples.
+                }
+                Err(SymError::DecodeError(_)) => continue,
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+    }
+}
+
+impl crate::live::DecoderOps for LiveDecoder {
+    fn next_chunk(&mut self, out: &mut Vec<f32>) -> Result<bool, String> {
+        if !self.pending.is_empty() {
+            out.append(&mut self.pending);
+            return Ok(true);
+        }
+        if self.finished {
+            return Ok(false);
+        }
+        loop {
+            let packet = match self.format.next_packet() {
+                Ok(Some(p)) => p,
+                Ok(None) => {
+                    self.finished = true;
+                    return Ok(false);
+                }
+                Err(SymError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
+                    self.finished = true;
+                    return Ok(false);
+                }
+                Err(e) => return Err(e.to_string()),
+            };
+            if packet.track_id != self.track_id {
+                continue;
+            }
+            match self.decoder.decode(&packet) {
+                Ok(buf) => {
+                    let ch = buf.spec().channels().count() as u16;
+                    if ch != self.channels || buf.spec().rate() != self.sample_rate {
+                        return Err("stream format differs from the first packet".into());
+                    }
+                    self.scratch.resize(buf.samples_interleaved(), 0.0);
+                    buf.copy_to_slice_interleaved(&mut self.scratch);
+                    out.extend(
+                        self.scratch
+                            .iter()
+                            .map(|v| if v.is_finite() { *v } else { 0.0 }),
+                    );
+                    return Ok(true);
+                }
+                Err(SymError::DecodeError(_)) => continue,
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+    }
+
+    fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+
+    fn channels(&self) -> u16 {
+        self.channels
+    }
+}
+
+fn no_audio() -> String {
+    "the stream ended before any audio arrived".into()
 }
 
 /// Peak and RMS over interleaved samples.

@@ -19,7 +19,7 @@ pub mod vehicles;
 use anyhow::{Context, Result};
 use bri_content::brick::{Face, Surface};
 use bri_content::testing::{bricks, map_bundle, write_file};
-use bri_package::packages::{PackageEntry, PackageSet};
+use bri_package::packages::{PackageEntry, PackageSet, Side};
 use bri_sim::definitions::Special;
 use serde_json::json;
 use std::{
@@ -92,10 +92,23 @@ pub struct ServerRoot {
     pub print_icons: Vec<String>,
 }
 
-/// The base game's package for `role`, in a folder named for the role.
+/// The base game's package for `role`, in a folder named for the role. A
+/// role no base package fills (the removed hollowed `vehicles` stub is
+/// one) gets an invented entry: the written tree carries the package
+/// itself, and nothing cross-checks an entry against the base list.
 pub fn package(role: &str) -> Result<PackageEntry> {
-    let mut entry = PackageSet::base().role(role)?.clone();
-    entry.dir = role.replace('_', "-");
+    let dir = role.replace('_', "-");
+    let mut entry = match PackageSet::base().role(role) {
+        Ok(entry) => entry.clone(),
+        Err(_) => PackageEntry {
+            id: format!("v20-{dir}"),
+            version: "1.0.0".to_string(),
+            side: Side::Shared,
+            dir: dir.clone(),
+            role: Some(role.to_string()),
+        },
+    };
+    entry.dir = dir;
     Ok(entry)
 }
 

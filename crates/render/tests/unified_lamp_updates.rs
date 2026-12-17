@@ -16,7 +16,7 @@ fn patched_lightmaps_draw_without_a_new_upload() -> Result<()> {
     let (device, queue) = gpu()?;
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let (width, height) = (64u32, 64u32);
-    let mut renderer = SceneRenderer::with_settings(&device, format, 1, None);
+    let mut renderer = SceneRenderer::with_settings(&device, format, 1, None, false);
     let sun = Vec3::new(0.0, -1.0, 0.3);
     let mut data = floor(sun, 0.0);
     let map = renderer.upload(&device, &queue, &data)?;
@@ -88,7 +88,8 @@ fn placed_and_removed_bricks_change_lamp_shadows_the_same_frame() -> Result<()> 
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let (width, height) = (256u32, 256u32);
     let lamp = Vec3::new(0.0, 12.0, 0.0);
-    let mut renderer = SceneRenderer::with_settings(&device, format, 1, Some(ShadowSettings::BEST));
+    let mut renderer =
+        SceneRenderer::with_settings(&device, format, 1, Some(ShadowSettings::BEST), false);
     renderer.set_map_lighting(&device, &queue, Some(&lamp_lighting(lamp)), false)?;
     let floor = renderer.upload(
         &device,
@@ -179,7 +180,7 @@ fn switched_off_and_recoloured_map_lights_leave_the_map_and_objects() -> Result<
     let open = Vec3::new(6.0, 0.0, -1.0);
     let block_top = Vec3::new(-5.0, 0.5, 0.0);
     for settings in [ShadowSettings::BEST, ShadowSettings::LOW] {
-        let mut renderer = SceneRenderer::with_settings(&device, format, 1, Some(settings));
+        let mut renderer = SceneRenderer::with_settings(&device, format, 1, Some(settings), false);
         renderer.set_map_lighting(
             &device,
             &queue,
@@ -261,7 +262,7 @@ fn unified_switchable_light_preserves_its_original_per_texel_output() -> Result<
     {
         let mode = 2.0;
         let mut renderer =
-            SceneRenderer::with_settings(&device, format, 1, Some(ShadowSettings::BEST));
+            SceneRenderer::with_settings(&device, format, 1, Some(ShadowSettings::BEST), false);
         renderer.set_map_lighting(&device, &queue, Some(&lighting), false)?;
         let floor = renderer.upload(&device, &queue, &floor_data)?;
         let mut camera = Camera::perspective([0., 22., 0.1], [0., 0., 0.], 1.0, 1.4, 0.05, 400.0);

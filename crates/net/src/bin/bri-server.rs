@@ -140,6 +140,8 @@ async fn main() -> Result<()> {
     if let Some(minigame) = minigame {
         session.hold_minigame(minigame);
     }
+    // A player's own machine still has to load the world it was sent (shaders, first frame); v20-V21 spawned them only once their game had loaded. Hold each entry until the client reports its load finished (`Command::LoadComplete`).
+    session.hold_entries();
     let content_id = environment.digest();
     let initial_static_items = session.weapon_view().static_items.len();
     let mut server = server::start_with_admin_store_limit_and_recording(

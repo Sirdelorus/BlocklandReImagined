@@ -284,6 +284,7 @@ mod tests {
             },
             shape: SharedShape::cuboid(w as f32 * 0.25, h as f32 * 0.1, d as f32 * 0.25),
             indestructible: false,
+            terrain: false,
             special: Default::default(),
             reflection: None,
             link: None,

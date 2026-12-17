@@ -137,30 +137,48 @@ fn game() -> Result<()> {
             &app.content.paths.worlds,
             &app.content.worlds,
         )?;
-        println!(
-            "Save pictures: {pictures} of {} converted builds.",
-            app.content.worlds.len()
-        );
-        // Dynamic needs only these prepared source descriptors at runtime.
-        // A release cannot silently omit them and fall back to sun/ambient.
-        let lighting = bri_render::lighting_parameters::Parameters::read(
-            &app.content.paths.map_bundle,
-        )
-        .context("Modern light parameters are missing or invalid; refresh the content with tools/bootstrap.py")?;
-        // An Add-On map without its own light parameters draws with the
-        // live sun and ambient (`scene_loader::load_map_bundle_dynamic`).
-        let base: Vec<_> = app
+        let stock_builds = app
             .content
-            .maps
+            .worlds
             .iter()
-            .filter(|m| bri_client::content::LOADABLE_MAPS.contains(&m.id.as_str()))
-            .collect();
-        for map in &base {
-            lighting.lights(&map.id).with_context(|| {
-                format!("Modern light parameters are missing for map {}", map.id)
+            .filter(|w| w.root == app.content.paths.worlds)
+            .count();
+        println!("Save pictures: {pictures} of {stock_builds} converted builds.");
+        // Dynamic needs only these prepared source descriptors at runtime.
+        // A release cannot silently omit them and fall back to sun/ambient:
+        // every map root under `addons/` — the vanilla map folders — must
+        // ship lighting parameters covering its map, and any other root
+        // that ships them (the base bundle, while a package fills the
+        // `map_bundle` role) must too. The import bundle `addons/extra-pack/`
+        // keeps its exemption wherever it lives: its maps were never authored
+        // with source lights and draw with the live sun and ambient, as
+        // `scene_loader::load_map_bundle_dynamic` allows.
+        let vanilla_maps = app.content.paths.root.join("addons");
+        let import_maps = vanilla_maps.join("extra-pack");
+        let mut validated = 0;
+        for source in app.content.paths.maps.listed() {
+            let ships = source
+                .root
+                .join(bri_render::lighting_parameters::FILE)
+                .is_file();
+            let vanilla =
+                source.root.starts_with(&vanilla_maps) && !source.root.starts_with(&import_maps);
+            if !vanilla && !ships {
+                continue;
+            }
+            let lighting = bri_render::lighting_parameters::Parameters::read(&source.root)
+                .with_context(|| {
+                    format!(
+                        "Modern light parameters are missing or invalid for map {}; refresh the content with tools/bootstrap.py",
+                        source.id
+                    )
+                })?;
+            lighting.lights(&source.id).with_context(|| {
+                format!("Modern light parameters are missing for map {}", source.id)
             })?;
+            validated += 1;
         }
-        println!("Modern light parameters: {} maps validated.", base.len());
+        println!("Modern light parameters: {validated} maps validated.");
         // The release gate reads the full list from logs/add-on-health.json.
         let health = app.add_on_health();
         println!(

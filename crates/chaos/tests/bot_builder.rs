@@ -39,7 +39,7 @@ impl Game {
     fn new(rows: Vec<EventRow>) -> Self {
         let mut s = fixture::synthetic().unwrap().session;
         let mut kinds = BotPack::from_json(include_bytes!(
-            "../../../packages/blockhead_bot/assets/bots.json"
+            "../../../packages/bot_blockhead/assets/bots.json"
         ))
         .unwrap()
         .bots;
@@ -666,7 +666,7 @@ fn infection_encounter(health: i64) -> (Game, u64, u64) {
         vec![Value::Bool(false)],
     )]);
     let mut attacker = BotPack::from_json(include_bytes!(
-        "../../../packages/blockhead_bot/assets/bots.json"
+        "../../../packages/bot_blockhead/assets/bots.json"
     ))
     .unwrap()
     .bots

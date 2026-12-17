@@ -26,8 +26,8 @@ use glam::Vec3;
 use rapier3d::prelude::*;
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
-const GUN: &str = "gravity-gun-tool:weapon/gravitygun";
-const BALL: &str = "steel-ball-kit:vehicle/steelball";
+const GUN: &str = "gravity-gun:weapon/gravitygun";
+const BALL: &str = "steel-ball:vehicle/steelball";
 /// A plain heavy box standing in for a tank: the tank's mass and run-over
 /// damage, no wheels.
 const CRATE: &str = "test-kit:vehicle/crate";
@@ -70,6 +70,7 @@ fn definitions() -> Definitions {
                     collision,
                     shape,
                     indestructible: false,
+                    terrain: false,
                     special: Default::default(),
                     reflection: None,
                     link: None,
@@ -148,6 +149,7 @@ fn portal() -> Definition {
         collision,
         shape,
         indestructible: false,
+        terrain: false,
         special: Default::default(),
         reflection: None,
         link: Some(link),
@@ -179,18 +181,20 @@ fn portal_world() -> World {
 }
 
 fn add_ons() -> Arc<Catalog> {
+    // The Gravity Gun and the Steel Ball, each one co-located Add-On: its
+    // content beside its host rules.
     let packages = [
-        ("gravity-gun", Side::Server),
-        ("gravity-gun-tool", Side::Shared),
-        ("steel-ball", Side::Server),
-        ("steel-ball-kit", Side::Shared),
+        ("gravity-gun", Side::Shared, "gravity-gun/content"),
+        ("gravity-gun-rules", Side::Server, "gravity-gun/server"),
+        ("steel-ball", Side::Shared, "steel-ball/content"),
+        ("steel-ball-rules", Side::Server, "steel-ball/server"),
     ]
     .into_iter()
-    .map(|(id, side)| PackageEntry {
+    .map(|(id, side, dir)| PackageEntry {
         id: id.into(),
         version: "1.0.0".into(),
         side,
-        dir: id.into(),
+        dir: dir.into(),
         role: None,
     })
     .collect();
@@ -208,14 +212,15 @@ fn add_ons() -> Arc<Catalog> {
 }
 
 fn weapons() -> bri_weapons::Pack {
-    let path = showcase().join("gravity-gun-tool/assets/weapons.json");
+    let path = showcase().join("gravity-gun/content/assets/weapons.json");
     bri_weapons::Pack::from_json(&std::fs::read(path).unwrap()).unwrap()
 }
 
-/// The Steel Ball Kit's vehicles, plus a crate and v20's tumble body.
+/// The Steel Ball's vehicles, plus a crate and v20's tumble body.
 fn vehicles() -> bri_vehicles::Pack {
     let mut pack =
-        bri_vehicles::Pack::load(showcase().join("steel-ball-kit/assets/vehicles.json")).unwrap();
+        bri_vehicles::Pack::load(showcase().join("steel-ball/content/assets/vehicles.json"))
+            .unwrap();
     let ball = pack.definitions[0].clone();
     let corners = |x: f32, y: f32, z: f32| {
         let mut points = Vec::new();
@@ -409,7 +414,7 @@ impl Game {
         self.s
             .package_state()
             .packages
-            .get("gravity-gun")
+            .get("gravity-gun-rules")
             .and_then(|ns| ns.players.get(&owner))
             .and_then(|m| m.get("beam"))
             .and_then(|v| v.as_array())
@@ -658,7 +663,7 @@ fn the_wheel_reels_a_held_thing_out_and_in() {
             host,
             *n,
             Command::Package(PackageCommand {
-                package: "gravity-gun".into(),
+                package: "gravity-gun-rules".into(),
                 command: "reel".into(),
                 args: vec![bri_sim::session::PackageArg::Int(notches)],
             }),
@@ -746,7 +751,7 @@ fn outside_minigames_trust_decides_what_the_gun_may_move() {
     g.s.give_tool(a, GUN, true).unwrap();
     g.steps(60);
     // Bob does not trust Ann: she cannot pick him up...
-    g.package(a, "gravity-gun", "grab").unwrap();
+    g.package(a, "gravity-gun-rules", "grab").unwrap();
     assert_eq!(g.s.held_by(a), None);
     // ...nor his crate.
     let bobs =
@@ -755,7 +760,7 @@ fn outside_minigames_trust_decides_what_the_gun_may_move() {
     g.steps(60);
     g.look(a, 0.58, 0.0);
     g.steps(15);
-    g.package(a, "gravity-gun", "grab").unwrap();
+    g.package(a, "gravity-gun-rules", "grab").unwrap();
     assert_eq!(g.s.held_by(a), None, "Bob's crate needs Bob's trust");
     // Once Bob trusts Ann, both are fair game.
     g.cmd(
@@ -768,13 +773,13 @@ fn outside_minigames_trust_decides_what_the_gun_may_move() {
     .unwrap();
     g.cmd(b, Command::AcceptTrust { from: a }).unwrap();
     g.steps(15);
-    g.package(a, "gravity-gun", "grab").unwrap();
+    g.package(a, "gravity-gun-rules", "grab").unwrap();
     assert_eq!(g.s.held_by(a), Some(ObjectRef::Vehicle(bobs)));
-    g.package(a, "gravity-gun", "release").unwrap();
+    g.package(a, "gravity-gun-rules", "release").unwrap();
     assert_eq!(g.s.held_by(a), None, "letting go drops it");
     g.look(a, 0.0, 0.0);
     g.steps(15);
-    g.package(a, "gravity-gun", "grab").unwrap();
+    g.package(a, "gravity-gun-rules", "grab").unwrap();
     assert_eq!(g.s.held_by(a), Some(ObjectRef::Player(b)));
     // A grabbed player goes limp, and stays limp however still they hang.
     g.steps(2);
@@ -787,7 +792,7 @@ fn outside_minigames_trust_decides_what_the_gun_may_move() {
     assert!(g.s.mounted(b).is_some(), "still held after five seconds");
     assert!(g.feet(b).y > 1.0, "Bob is lifted: {}", g.feet(b));
     // Let go, he drops and gets up once he lands.
-    g.package(a, "gravity-gun", "release").unwrap();
+    g.package(a, "gravity-gun-rules", "release").unwrap();
     g.steps(600);
     assert!(g.s.mounted(b).is_none(), "Bob got up after landing");
     // Outside a minigame none of it hurts.
@@ -803,12 +808,12 @@ fn an_administrator_can_grab_anyone_outside_minigames_but_not_inside() {
     let b = g.join_verified("Bob", Vec3::new(0.0, 0.05, -5.0), 2);
     g.s.give_tool(a, GUN, true).unwrap();
     g.steps(60);
-    g.package(a, "gravity-gun", "grab").unwrap();
+    g.package(a, "gravity-gun-rules", "grab").unwrap();
     assert_eq!(g.s.held_by(a), Some(ObjectRef::Player(b)));
     g.look(a, 0.0, 0.3);
     g.steps(120);
     assert!(g.feet(b).y > 1.0, "Bob hangs in the air: {}", g.feet(b));
-    g.package(a, "gravity-gun", "release").unwrap();
+    g.package(a, "gravity-gun-rules", "release").unwrap();
     g.steps(600);
     // In a minigame, its rules decide for administrators too: Bob, not in
     // it, is out of reach.
@@ -819,7 +824,7 @@ fn an_administrator_can_grab_anyone_outside_minigames_but_not_inside() {
     let to_bob = g.feet(b) - g.feet(a);
     g.look(a, (-to_bob.x).atan2(-to_bob.z), 0.0);
     g.steps(15);
-    g.package(a, "gravity-gun", "grab").unwrap();
+    g.package(a, "gravity-gun-rules", "grab").unwrap();
     assert_eq!(g.s.held_by(a), None);
 }
 
@@ -836,7 +841,7 @@ fn corpses_can_be_grabbed_carried_and_dropped() {
     let lying = g.feet(b);
     g.look(a, 0.0, -0.25);
     g.steps(4);
-    g.package(a, "gravity-gun", "grab").unwrap();
+    g.package(a, "gravity-gun-rules", "grab").unwrap();
     assert_eq!(
         g.s.held_by(a),
         Some(ObjectRef::Player(b)),
@@ -850,7 +855,7 @@ fn corpses_can_be_grabbed_carried_and_dropped() {
         "lifted: {lying} -> {}",
         g.feet(b)
     );
-    g.package(a, "gravity-gun", "release").unwrap();
+    g.package(a, "gravity-gun-rules", "release").unwrap();
     g.steps(120);
     assert!(g.feet(b).y < lying.y + 0.3, "dropped: {}", g.feet(b));
     assert!(!g.s.is_alive(b), "still a corpse");
@@ -1336,7 +1341,7 @@ fn a_bot_is_grabbed_like_a_player() {
     // The Blockhead Bot Add-On provides the kind the brick spawns.
     g.s.set_bot_kinds(
         bri_sim::bot_kind::BotPack::from_json(include_bytes!(
-            "../../../packages/blockhead_bot/assets/bots.json"
+            "../../../packages/bot_blockhead/assets/bots.json"
         ))
         .unwrap()
         .bots,
@@ -1358,7 +1363,7 @@ fn a_bot_is_grabbed_like_a_player() {
     let flat = Vec3::new(at.x, 0.0, at.z).length();
     g.look(builder, at.x.atan2(-at.z), at.y.atan2(flat));
     g.steps(2);
-    g.package(builder, "gravity-gun", "grab").unwrap();
+    g.package(builder, "gravity-gun-rules", "grab").unwrap();
     assert_eq!(
         g.s.held_by(builder),
         Some(ObjectRef::Player(bot)),
@@ -1374,7 +1379,7 @@ fn a_bot_is_grabbed_like_a_player() {
         "lifted: {before} -> {}",
         g.feet(bot)
     );
-    g.package(builder, "gravity-gun", "release").unwrap();
+    g.package(builder, "gravity-gun-rules", "release").unwrap();
     g.steps(2);
     assert!(g.s.held_by(builder).is_none());
 }
@@ -1390,7 +1395,7 @@ fn bot_throws(world: World) -> (u32, Option<Vec3>, Game, OwnerId) {
     let mut g = Game::with(world);
     g.s.set_bot_kinds(
         bri_sim::bot_kind::BotPack::from_json(include_bytes!(
-            "../../../packages/blockhead_bot/assets/bots.json"
+            "../../../packages/bot_blockhead/assets/bots.json"
         ))
         .unwrap()
         .bots,
@@ -1436,7 +1441,7 @@ fn a_bots_beam_shows_on_everyones_screen() {
     let mut g = Game::with(bot_world());
     g.s.set_bot_kinds(
         bri_sim::bot_kind::BotPack::from_json(include_bytes!(
-            "../../../packages/blockhead_bot/assets/bots.json"
+            "../../../packages/bot_blockhead/assets/bots.json"
         ))
         .unwrap()
         .bots,
@@ -1448,7 +1453,7 @@ fn a_bots_beam_shows_on_everyones_screen() {
     g.minigame(builder, &[]);
     g.s.give_tool(bot, GUN, true).unwrap();
     let beam = |g: &Game| {
-        g.s.package_state_for(builder).packages["gravity-gun"]
+        g.s.package_state_for(builder).packages["gravity-gun-rules"]
             .players
             .get(&bot)
             .and_then(|p| p.get("beam").cloned())
@@ -1482,7 +1487,7 @@ fn a_bot_with_the_gun_catches_from_across_the_room() {
     let mut g = Game::with(world);
     g.s.set_bot_kinds(
         bri_sim::bot_kind::BotPack::from_json(include_bytes!(
-            "../../../packages/blockhead_bot/assets/bots.json"
+            "../../../packages/bot_blockhead/assets/bots.json"
         ))
         .unwrap()
         .bots,
@@ -1568,7 +1573,7 @@ fn a_bot_jets_over_to_someone_above_it() {
     let mut g = Game::with(world);
     g.s.set_bot_kinds(
         bri_sim::bot_kind::BotPack::from_json(include_bytes!(
-            "../../../packages/blockhead_bot/assets/bots.json"
+            "../../../packages/bot_blockhead/assets/bots.json"
         ))
         .unwrap()
         .bots,
@@ -1608,7 +1613,7 @@ fn a_held_player_turns_only_with_their_tumble() {
     let b = g.join_verified("Bob", Vec3::new(0.0, 0.05, -5.0), 2);
     g.s.give_tool(a, GUN, true).unwrap();
     g.steps(60);
-    g.package(a, "gravity-gun", "grab").unwrap();
+    g.package(a, "gravity-gun-rules", "grab").unwrap();
     g.look(a, 0.0, 0.3);
     let heading = |g: &Game| {
         let (id, _) = g.s.mounted(b)?;
@@ -2054,7 +2059,7 @@ fn the_gun_grabs_through_a_portal_and_reels_it_back_through() {
             host,
             *n,
             Command::Package(PackageCommand {
-                package: "gravity-gun".into(),
+                package: "gravity-gun-rules".into(),
                 command: "reel".into(),
                 args: vec![bri_sim::session::PackageArg::Int(-5)],
             }),

@@ -161,11 +161,22 @@ fn actual_tools_sound_on_misses_keep_contacts_and_mix_for_both_observers() -> Re
     assert_eq!(sounds(&session.take_cues(), SWING), 0, "denied use sounded");
 
     let audio_root = bri_package::testing::pack_dir(&root, "audio");
-    let mut local = ClientAudio::load(&audio_root, &mut Settings::default(), OutputKind::Offline)?;
-    let mut observer =
-        ClientAudio::load(&audio_root, &mut Settings::default(), OutputKind::Offline)?;
+    let mut local = ClientAudio::load_with_root(
+        &audio_root,
+        Some(&root),
+        &mut Settings::default(),
+        OutputKind::Offline,
+    )?;
+    let mut observer = ClientAudio::load_with_root(
+        &audio_root,
+        Some(&root),
+        &mut Settings::default(),
+        OutputKind::Offline,
+    )?;
     for audio in [&mut local, &mut observer] {
-        audio.set_pack_sounds(&pack, &weapons_root);
+        // A single loaded pack carries no package stamps: its own directory
+        // serves as both roots.
+        audio.set_pack_sounds(&weapons_root, &pack, &weapons_root);
         for cue in &miss_cues {
             audio.cue(cue);
         }

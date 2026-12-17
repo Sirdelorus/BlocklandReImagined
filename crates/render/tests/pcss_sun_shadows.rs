@@ -205,7 +205,7 @@ fn edge_width(
         pcss,
         ..ShadowSettings::LOW
     };
-    let mut renderer = SceneRenderer::with_settings(device, format, 1, Some(settings));
+    let mut renderer = SceneRenderer::with_settings(device, format, 1, Some(settings), false);
     let floor = renderer.upload(
         device,
         queue,
@@ -375,7 +375,7 @@ fn ramp_edge(
         pcss,
         ..ShadowSettings::LOW
     };
-    let mut renderer = SceneRenderer::with_settings(device, format, 1, Some(settings));
+    let mut renderer = SceneRenderer::with_settings(device, format, 1, Some(settings), false);
     let floor = renderer.upload(
         device,
         queue,

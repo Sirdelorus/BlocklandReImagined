@@ -66,7 +66,10 @@ fn key(ui: &mut Ui, key: Key) {
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let pack_path = PathBuf::from(args.first().map_or("content/ui-pack-004", String::as_str));
+    let pack_path = PathBuf::from(
+        args.first()
+            .map_or("content/base/client/ui", String::as_str),
+    );
     let out = PathBuf::from(
         args.get(1)
             .map_or("artifacts/controls-probe", String::as_str),

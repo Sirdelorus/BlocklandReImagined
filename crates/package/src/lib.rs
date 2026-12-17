@@ -11,6 +11,7 @@
 pub mod addon;
 pub mod capability;
 pub mod classic;
+pub mod core_addons;
 pub mod defaults;
 pub mod diag;
 pub mod environment;
@@ -18,6 +19,7 @@ pub mod health;
 pub mod id;
 pub mod json_edit;
 pub mod library;
+pub mod music_folder;
 pub mod packages;
 pub mod path;
 pub mod setting;

@@ -42,6 +42,16 @@ impl Pack {
                 });
             }
         }
+        if let Some(policy) = &self.effects.ragdoll_audio {
+            for response in policy.responses() {
+                out.push(Reference {
+                    add_on: add_on_of(&policy.id).unwrap_or(&policy.id),
+                    kind: Kind::Sound,
+                    name: &response.profile,
+                    used_by: format!("ragdoll audio {}", policy.id),
+                });
+            }
+        }
 
         for (id, sound) in &self.sounds {
             let Some(add_on) = add_on_of(id) else {

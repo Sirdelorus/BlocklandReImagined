@@ -55,9 +55,9 @@ def export(candidate, preview_content, cache, output):
     issues=builder.problems(builder.REPO,candidate)
     if issues:
         raise ValueError('; '.join(issues))
-    receipt=json.loads((candidate/'map-ambience-generated.json').read_text())
+    receipt=json.loads((candidate/'content'/'map-ambience-generated.json').read_text())
     palette=receipt['maps']
-    assets=json.loads((candidate/'assets/weapons.json').read_text())['sounds']
+    assets=json.loads((candidate/'content'/'assets/weapons.json').read_text())['sounds']
     map_names={m['map']:m['name'] for m in palette}
     records=[]
     placements=[]
@@ -70,7 +70,7 @@ def export(candidate, preview_content, cache, output):
     for row in receipt['clips']:
         key=row['key']
         definition=assets['map_ambience:'+key]
-        records.append({'key':key,'raw':(candidate/row['file']).read_bytes(),'source':cache/row['input'],
+        records.append({'key':key,'raw':(candidate/'content'/row['file']).read_bytes(),'source':cache/row['input'],
                         'source_sha256':row['input_sha256'],'definition':definition,
                         'author':row['author'],'license':row['license'],'source_url':row['source'],
                         'quality':row.get('quality','See source provenance'),'state':'Generated r7 candidate; integrated listening pending'})
@@ -172,7 +172,7 @@ def export(candidate, preview_content, cache, output):
             'priority_editing_slots':priority,'sounds':manifest,'placements':placements},indent=2)+'\n')
     for name in ['source-approvals.json','followup-selections.json','palette.json','priority-slots.json','requested-desert-source.json']:
         shutil.copyfile(builder.HERE/name,evidence/name)
-    shutil.copyfile(candidate/'map-ambience-generated.json',evidence/'map-ambience-generated.json')
+    shutil.copyfile(candidate/'content'/'map-ambience-generated.json',evidence/'map-ambience-generated.json')
     for package in ['map_creek','map_forest']:
         shutil.copyfile(preview_content/'addons'/package/'map-audio-provenance.json',evidence/(package+'-provenance.json'))
     (output/'LISTEN.html').write_text('<!doctype html><meta charset="utf-8"><title>Ambience review</title><style>body{background:#171c22;color:#eef;font:18px system-ui;max-width:1000px;margin:40px auto;padding:20px}article{padding:16px;margin:16px 0;background:#252c35}audio{width:100%}</style><h1>All ambience sounds for review</h1><p>15 editable clips from13 recordings. Planned placements are identified explicitly. No YouTube audio. These are solo references, not final game-mix acceptance.</p>'+''.join(cards)+'<script>document.querySelectorAll("audio").forEach(a=>{a.volume=Number(a.dataset.gain);a.addEventListener("play",()=>document.querySelectorAll("audio").forEach(b=>{if(b!==a)b.pause()}))})</script>',encoding='utf-8')

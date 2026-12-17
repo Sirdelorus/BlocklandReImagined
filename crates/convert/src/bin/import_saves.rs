@@ -29,7 +29,7 @@ fn main() -> Result<()> {
         .map(|path| -> Result<_> { Ok(serde_json::from_slice(&std::fs::read(path)?)?) })
         .transpose()?;
     ensure!(!output.exists(), "Use a new output directory");
-    std::fs::create_dir_all(output.join("provenance"))?;
+    std::fs::create_dir_all(&output)?;
     let mut reports = Vec::new();
     let mut errors = 0;
     let mut total = 0;
@@ -50,10 +50,6 @@ fn main() -> Result<()> {
             .strip_prefix(&root)?
             .to_string_lossy()
             .replace('\\', "/");
-        std::fs::write(
-            output.join("provenance").join(format!("{sha}.source.bls")),
-            &bytes,
-        )?;
         let map = entry
             .path()
             .parent()

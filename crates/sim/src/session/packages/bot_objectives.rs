@@ -2,7 +2,7 @@
 //! script outcome or performs its operations; ordinary pickup/zone hooks write.
 use super::*;
 use bri_package_runtime::bot_objectives::{
-    self as description, CarryReturn, CounterBinding, CounterScope, Guard, Work,
+    self as description, CarryReturn, CounterBinding, CounterScope, Drive, Guard, Work,
 };
 
 #[derive(Clone, Debug)]
@@ -22,6 +22,13 @@ pub(in crate::session) struct WorkOffer {
     pub baseline: i64,
 }
 
+#[derive(Clone, Debug)]
+pub(in crate::session) struct DriveOffer {
+    pub package: String,
+    pub goal: Drive,
+    pub baseline: i64,
+}
+
 /// A place to stand and fight from.
 #[derive(Clone, Debug)]
 pub(in crate::session) struct GuardOffer {
@@ -34,6 +41,7 @@ pub(in crate::session) struct Discovery {
     pub offers: Vec<Offer>,
     pub works: Vec<WorkOffer>,
     pub guards: Vec<GuardOffer>,
+    pub drives: Vec<DriveOffer>,
     pub unsupported: bool,
     pub budget_exhausted: bool,
 }
@@ -119,7 +127,8 @@ impl Session {
                     continue;
                 }
             };
-            let offered = found.offers.len() + found.works.len() + found.guards.len();
+            let offered =
+                found.offers.len() + found.works.len() + found.guards.len() + found.drives.len();
             if offered + descriptors.len() > description::MAX_OBJECTIVES {
                 found.budget_exhausted = true;
                 continue;
@@ -147,6 +156,24 @@ impl Session {
                                 );
                                 found.unsupported = true;
                             }
+                        }
+                        continue;
+                    }
+                    description::DesiredState::Drive(goal) => {
+                        if let Some(baseline) =
+                            self.package_objective_counter(bot, &package, &goal.completion, false)
+                        {
+                            found.drives.push(DriveOffer {
+                                package: package.clone(),
+                                goal,
+                                baseline,
+                            });
+                        } else {
+                            self.package_objective_note(
+                                &package,
+                                "driving progress is unavailable",
+                            );
+                            found.unsupported = true;
                         }
                         continue;
                     }

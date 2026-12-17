@@ -5,8 +5,8 @@ use std::path::Path;
 fn every_showcase_sound_decodes_as_a_short_world_sound() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/showcase");
     let mut found = 0;
-    for addon in ["gravity-gun-fx", "steel-ball-fx"] {
-        let dir = root.join(addon).join("client/sounds");
+    for addon in ["gravity-gun", "steel-ball"] {
+        let dir = root.join(addon).join("content/client/sounds");
         for entry in std::fs::read_dir(&dir).unwrap() {
             let path = entry.unwrap().path();
             let bytes = std::fs::read(&path).unwrap();

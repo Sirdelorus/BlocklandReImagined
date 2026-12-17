@@ -27,9 +27,8 @@ pub struct MapSource {
     pub root: PathBuf,
     /// The Add-On that provides it; `None` for the base game's maps.
     pub package: Option<String>,
-    /// Offered in map lists: every Add-On map, and the base maps in
-    /// [`crate::map::LOADABLE_MAPS`]. The base bundle's other maps still
-    /// load for a world that names them.
+    /// Offered in map lists: every map the catalog holds, base bundle or
+    /// Add-On folder alike.
     pub listed: bool,
 }
 
@@ -53,15 +52,28 @@ impl MapCatalog {
     /// The base bundle's maps and each provider's map. A provider whose bundle does not hold
     /// exactly its declared map, or a map id given twice, is an error.
     pub fn new(base: &Path, providers: &[MapProvider]) -> Result<Self> {
+        Self::over(Some(base), providers)
+    }
+
+    /// [`Self::new`], but with no base bundle: no package fills the
+    /// `map_bundle` role, and the vanilla maps may live entirely in Add-On
+    /// folders instead.
+    pub fn without_base(providers: &[MapProvider]) -> Result<Self> {
+        Self::over(None, providers)
+    }
+
+    fn over(base: Option<&Path>, providers: &[MapProvider]) -> Result<Self> {
         let mut maps = Vec::new();
-        for (id, name) in bundle_index(&base.join("bundle.json"))? {
-            maps.push(MapSource {
-                listed: crate::map::LOADABLE_MAPS.contains(&id.as_str()),
-                id,
-                name,
-                root: base.to_path_buf(),
-                package: None,
-            });
+        if let Some(base) = base {
+            for (id, name) in bundle_index(&base.join("bundle.json"))? {
+                maps.push(MapSource {
+                    listed: true,
+                    id,
+                    name,
+                    root: base.to_path_buf(),
+                    package: None,
+                });
+            }
         }
         for provider in providers {
             let prefix = format!(
@@ -128,8 +140,24 @@ impl MapCatalog {
         })
     }
 
+    /// The map `id` names: its catalog id, or — once a vanilla map lives in
+    /// an Add-On folder — its v20 mission id (`legacy_add_on_package`).
     pub fn get(&self, id: &str) -> Option<&MapSource> {
-        self.maps.iter().find(|m| m.id == id)
+        self.maps
+            .iter()
+            .find(|m| m.id == id)
+            .or_else(|| match legacy_add_on_package(id) {
+                Some(package) => self
+                    .maps
+                    .iter()
+                    .find(|m| m.package.as_deref() == Some(package)),
+                None => None,
+            })
+    }
+    /// The catalog's own id for `id` (see [`Self::get`]), for callers that
+    /// hold on to a map's identity — the simulation and the loaders do.
+    pub fn canonical_id(&self, id: &str) -> Option<&str> {
+        self.get(id).map(|m| m.id.as_str())
     }
     pub fn contains(&self, id: &str) -> bool {
         self.get(id).is_some()
@@ -138,7 +166,7 @@ impl MapCatalog {
     pub fn root(&self, id: &str) -> Result<&Path> {
         Ok(&self
             .get(id)
-            .with_context(|| format!("Map {id} is not installed or not integrated yet"))?
+            .with_context(|| format!("Map {id} is not installed"))?
             .root)
     }
     pub fn iter(&self) -> impl Iterator<Item = &MapSource> {
@@ -183,6 +211,16 @@ pub fn short(id: &str) -> String {
         .to_ascii_lowercase()
 }
 
+/// `map_bedroom` for the v20 mission id `v20/add-ons/map_bedroom/bedroom.mis`.
+/// Saves and rules still name vanilla maps by their mission id; once a map
+/// leaves the base bundle for an Add-On folder, that id belongs to the
+/// folder whose package is the v20 Add-On's name.
+fn legacy_add_on_package(id: &str) -> Option<&str> {
+    let rest = id.strip_prefix("v20/add-ons/")?;
+    let (package, file) = rest.split_once('/')?;
+    (!package.is_empty() && file.ends_with(".mis")).then_some(package)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -210,20 +248,29 @@ mod tests {
     }
 
     #[test]
-    fn lists_integrated_base_maps_then_add_on_maps() {
+    fn lists_base_maps_then_add_on_maps() {
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path().join("base");
         bundle(
             &base,
             &[
-                (crate::map::LOADABLE_MAPS[0], "Bedroom"),
-                ("v20/add-ons/map_other/other.mis", "Not integrated"),
+                ("v20/add-ons/map_bedroom/bedroom.mis", "Bedroom"),
+                ("v20/add-ons/map_other/other.mis", "Other"),
             ],
         );
         let added = bundle(&dir.path().join("hall"), &[("hall:map/main", "Hall")]);
         let catalog = MapCatalog::new(&base, &[provider("hall", "hall:map/main", added)]).unwrap();
+        // Every map the catalog holds is offered: the base bundle's in its
+        // order, then the Add-Ons'.
         let ids: Vec<_> = catalog.listed().map(|m| m.id.as_str()).collect();
-        assert_eq!(ids, [crate::map::LOADABLE_MAPS[0], "hall:map/main"]);
+        assert_eq!(
+            ids,
+            [
+                "v20/add-ons/map_bedroom/bedroom.mis",
+                "v20/add-ons/map_other/other.mis",
+                "hall:map/main"
+            ]
+        );
         assert_eq!(
             catalog.root("hall:map/main").unwrap(),
             dir.path().join("hall")
@@ -232,7 +279,7 @@ mod tests {
             catalog.get("hall:map/main").unwrap().package.as_deref(),
             Some("hall")
         );
-        // An unlisted base map still loads for a world that names it.
+        // A base map loads for a world that names it, listed or not.
         assert_eq!(
             catalog.root("v20/add-ons/map_other/other.mis").unwrap(),
             base
@@ -288,5 +335,50 @@ mod tests {
     fn short_names() {
         assert_eq!(short("v20/add-ons/map_slate/slate.mis"), "slate");
         assert_eq!(short("hall:map/Main"), "main");
+    }
+
+    #[test]
+    fn a_folder_map_answers_to_its_v20_mission_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let bedroom = bundle(
+            &dir.path().join("bedroom"),
+            &[("map_bedroom:map/map_bedroom", "Bedroom")],
+        );
+        // No base bundle: the vanilla map lives entirely in its folder.
+        let bedroom_map = provider("map_bedroom", "map_bedroom:map/map_bedroom", bedroom);
+        let catalog = MapCatalog::without_base(&[bedroom_map]).unwrap();
+        assert_eq!(
+            catalog.canonical_id("v20/add-ons/map_bedroom/bedroom.mis"),
+            Some("map_bedroom:map/map_bedroom")
+        );
+        assert_eq!(
+            catalog.root("v20/add-ons/map_bedroom/bedroom.mis").unwrap(),
+            dir.path().join("bedroom")
+        );
+        // The exact id still wins, and nothing else answers to a mission id.
+        assert_eq!(
+            catalog.canonical_id("map_bedroom:map/map_bedroom"),
+            Some("map_bedroom:map/map_bedroom")
+        );
+        assert!(catalog.get("v20/add-ons/map_kitchen/kitchen.mis").is_none());
+        assert!(catalog.get("v20/world/bedroom/example").is_none());
+        assert!(catalog.get("hall:map/main").is_none());
+    }
+
+    #[test]
+    fn the_base_bundle_answers_first_while_it_holds_the_map() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("base");
+        bundle(&base, &[("v20/add-ons/map_bedroom/bedroom.mis", "Bedroom")]);
+        let folder = bundle(
+            &dir.path().join("a"),
+            &[("map_bedroom:map/map_bedroom", "Bedroom")],
+        );
+        let folder_map = provider("map_bedroom", "map_bedroom:map/map_bedroom", folder);
+        let catalog = MapCatalog::new(&base, &[folder_map]).unwrap();
+        assert_eq!(
+            catalog.root("v20/add-ons/map_bedroom/bedroom.mis").unwrap(),
+            base
+        );
     }
 }

@@ -38,6 +38,11 @@ RECIPES = {
 }
 
 
+def receipt_name(recipe):
+    """The attribution receipt the recipe ships beside its content."""
+    return RECIPES[recipe].get('receipt', 'npc-reactions-generated.json')
+
+
 def recipe_hash(repo, recipe):
     digest = hashlib.sha256()
     for name in RECIPES[recipe]['inputs']:
@@ -54,7 +59,12 @@ def problems(repo, directory, recipe):
         return [f'Unknown generated Add-On recipe {recipe!r}']
     directory = Path(directory)
     try:
-        receipt = json.loads((directory / 'npc-reactions-generated.json').read_text(encoding='utf-8'))
+        # One co-located Add-On: the layout descriptor beside the two
+        # components the recipe writes (docs/modding/co-located-addons.md).
+        layout = json.loads((directory / 'addon.json').read_text(encoding='utf-8'))
+        if layout != {'schema_version': 1, 'content': 'content', 'server': 'server'}:
+            return ['Generated Add-On is not the co-located layout the recipe writes']
+        receipt = json.loads((directory / 'content' / 'npc-reactions-generated.json').read_text(encoding='utf-8'))
         if receipt.get('recipe_sha256') != recipe_hash(repo, recipe):
             return ['Generated Add-On predates its current recipe; rebuild and upload the bundle']
         catalog = json.loads((Path(repo) / 'tools/npc_reactions/catalog.json').read_text(encoding='utf-8'))
@@ -68,13 +78,13 @@ def problems(repo, directory, recipe):
             # Only catalog-owned names may select a file; never trust receipt paths.
             if not slug or any(c not in 'abcdefghijklmnopqrstuvwxyz0123456789_-' for c in slug):
                 return ['Invalid recording identity']
-            file = directory / 'assets/clips' / (slug + '.wav')
+            file = directory / 'content' / 'assets' / 'clips' / (slug + '.wav')
             if clip['sha256'] != expected[slug]['sha256']:
                 out.append(f'{slug}: source hash differs from pinned recording')
             if hashlib.sha256(file.read_bytes()).hexdigest() != clip['processed_sha256']:
                 out.append(f'{slug}: processed recording missing or changed')
-        companion = directory.parent / 'npc_popculture_rules'
-        for source, target in [('package.json', directory / 'package.json'),
+        companion = directory / 'server'
+        for source, target in [('package.json', directory / 'content' / 'package.json'),
                                ('rules-package.json', companion / 'package.json'),
                                ('behaviour.json', companion / 'behaviour.json'),
                                ('reactions.rhai', companion / 'reactions.rhai')]:

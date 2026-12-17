@@ -438,6 +438,8 @@ impl App {
                     center,
                     &d.camera,
                     controls.driver_head(),
+                    // A chase camera looks along the heading it trails.
+                    controls.chase_heading(),
                     pos,
                     |from, to| {
                         let (hit, through) =
@@ -554,6 +556,19 @@ impl App {
             })
             .unwrap_or(false)
     }
+    /// Seated where the seat has the vehicle's controls: its fire button is
+    /// the vehicle trigger even with an empty hand (v21's SpeedKart horn),
+    /// so it never reaches the building input.
+    pub(super) fn local_driver_seat(&self) -> bool {
+        self.network_view()
+            .and_then(|v| {
+                let (vehicle, seat) = v.vitals.get(&v.owner)?.mounted?;
+                let info = v.vehicles.get(&vehicle)?;
+                let d = self.vehicle_assets.definition(&info.definition)?;
+                Some(d.seats.get(usize::from(seat))?.controls)
+            })
+            .unwrap_or(false)
+    }
     /// Steer whatever the server says this client controls. A granted free
     /// camera starts at the player's smoothed eye (`dropCameraAtPlayer`).
     pub(super) fn follow_control(&mut self) {
@@ -601,6 +616,9 @@ impl App {
                     .zip(self.motion.server_tick())
                     .is_some_and(|(died, now)| now - (died as f64) < hold as f64)
         });
+        // A locked camera sits at its replicated view, looking at its
+        // target. Read it before touching `self.controls` below.
+        let lock = view.vitals.get(&view.owner).and_then(|v| v.camera_lock);
         let owner = view.owner;
         self.controls.death_view = control == bri_sim::session::ControlObject::Corpse && death_view;
         self.controls.follow(control, owner, eye);
@@ -609,6 +627,9 @@ impl App {
         }
         if let Some(point) = point {
             self.controls.orbit_point(point);
+        }
+        if let Some(lock) = lock {
+            self.controls.lock_view(lock);
         }
     }
     /// The middle of `object` as this frame draws it: a vehicle's box at
@@ -640,6 +661,7 @@ impl App {
         let eye = match observer.mode {
             crate::controls::ObserverMode::Free(position)
             | crate::controls::ObserverMode::Path(position) => position,
+            crate::controls::ObserverMode::Locked(at, _) => at,
             crate::controls::ObserverMode::Orbit(_)
             | crate::controls::ObserverMode::Drive(_)
             | crate::controls::ObserverMode::Point(..) => self.view.observer_eye?,

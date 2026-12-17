@@ -352,11 +352,11 @@ fn catalog(root: &Path, ns: &str, extra: &[&str]) -> Arc<Catalog> {
 }
 
 /// v20's tumble body (`deathVehicle`), as a host loads it from the
-/// converted vehicles, on the Steel Ball Kit's pack.
+/// converted vehicles, on the Steel Ball's pack.
 fn tumble_pack() -> bri_vehicles::Pack {
     let mut pack = bri_vehicles::Pack::load(
         Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../packages/showcase/steel-ball-kit/assets/vehicles.json"),
+            .join("../../packages/showcase/steel-ball/content/assets/vehicles.json"),
     )
     .unwrap();
     let mut tumble = pack.definitions[0].clone();

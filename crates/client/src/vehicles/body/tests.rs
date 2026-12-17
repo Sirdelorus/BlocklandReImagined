@@ -9,6 +9,7 @@ fn frame() -> VehicleFrame {
         steering: -1.,
         wheel_suspension: vec![],
         wheel_rotation: vec![],
+        wheel_spin: vec![],
         wheel_contact: vec![],
         turret_aim: [0.; 2],
         driver_jump_held: false,
@@ -155,6 +156,8 @@ fn composed_body_parts_and_grips_follow_the_same_pose_and_shared_models_keep_the
         turret_broken: false,
         scale: 1.7,
         lights: false,
+        powered_off: false,
+        stereo: None,
     };
     let rig = &assets.bodies[&car.model];
     let posed = rig.sample(&d, &f, 0.5, None)?;

@@ -208,8 +208,12 @@ impl MoveInput {
         if let Some(look) = self.action_look {
             look.validate()?;
         }
+        // A strafe driver's third-person free look turns the whole circle,
+        // so the head's turn rides the wrapped range; the on-foot,
+        // passenger and clamped seat turns stay within `MAX_FREELOOK`
+        // before they send.
         ensure!(
-            self.head_yaw.is_finite() && self.head_yaw.abs() <= MAX_FREELOOK,
+            self.head_yaw.is_finite() && self.head_yaw.abs() <= std::f32::consts::PI,
             "Invalid head turn"
         );
         Ok(())
@@ -603,6 +607,11 @@ pub struct JumpState {
     /// Accepted jets took over this flight. Persists through release until
     /// landing or an actual jump, independently of rendered/sample frames.
     pub jet_flight: bool,
+    /// An ordinary jump impulse started this airborne motion. Unlike upward
+    /// velocity, this is an event-derived animation signal: brief losses of
+    /// floor contact on ramps must not start the jump clip.
+    #[serde(default)]
+    pub jump_flight: bool,
 }
 impl Default for JumpState {
     fn default() -> Self {
@@ -612,6 +621,7 @@ impl Default for JumpState {
             normal: [0.0, 1.0, 0.0],
             ceiling: false,
             jet_flight: false,
+            jump_flight: false,
         }
     }
 }
@@ -1605,6 +1615,7 @@ impl Player {
         if velocity.is_finite() {
             self.state.velocity = velocity.clamp_length_max(MAX_SPEED).to_array();
             self.state.grounded = grounded;
+            self.state.jump.jump_flight = false;
             if grounded {
                 self.state.jump.jet_flight = false;
             }
@@ -1998,6 +2009,7 @@ impl Player {
         state.crouched = false;
         state.jetting = false;
         state.jump.jet_flight = false;
+        state.jump.jump_flight = false;
         state.tether = None;
         self.restore(physics, state, self.tuning.clone())?;
         // A relocation is a jump, not travel: the body is there at once.
@@ -2038,6 +2050,7 @@ impl Player {
         self.state.crouched = false;
         self.state.jetting = false;
         self.state.jump.jet_flight = false;
+        self.state.jump.jump_flight = false;
         self.state.tether = None;
         self.synchronize_pose(physics);
     }
@@ -2074,6 +2087,14 @@ impl Player {
             if delta.y > 0.0 {
                 self.state.grounded = false;
             }
+        }
+    }
+    /// Mark this body's airborne motion as an accepted hop: a scripted
+    /// `hJump` (V21's `PlayGesture 12`) plays the same additive jump pose a
+    /// real jump press does. The motor clears it on landing, like any jump.
+    pub fn mark_hop(&mut self) {
+        if !self.corpse {
+            self.state.jump.jump_flight = true;
         }
     }
     /// A server tick in which this player's motor does not run (waiting for
@@ -2703,7 +2724,8 @@ impl Player {
         }
         let run_cos = t.slope_degrees.to_radians().cos();
         let jump_cos = t.jump_surface_degrees.to_radians().cos();
-        let contact = torque::find_contact(&soup, feet, half, run_cos, jump_cos);
+        let round = t.body == Body::Cylinder;
+        let contact = torque::body_contact(&soup, feet, half, round, run_cos, jump_cos);
         // Per-tick epsilons of the 32 ms Torque tick, at this motor's rate.
         let torque_ticks = dt / TORQUE_TICK;
         let mut velocity = previous;
@@ -3023,7 +3045,7 @@ impl Player {
             &soup,
             &torque::Mover {
                 half_width: half,
-                round: t.body == Body::Cylinder,
+                round,
                 height,
                 run_cos,
                 jump_cos,
@@ -3064,7 +3086,7 @@ impl Player {
         // Standing on a run surface after the move (v20's run-surface contact),
         // and not still closing on it: a fall that stops within the contact
         // slab of a floor lands (and impacts) on the next tick's sweep.
-        let end_contact = torque::find_contact(&soup, moved.feet, half, run_cos, jump_cos);
+        let end_contact = torque::body_contact(&soup, moved.feet, half, round, run_cos, jump_cos);
         self.state.grounded = end_contact.run
             && end_contact
                 .normal
@@ -3108,6 +3130,13 @@ impl Player {
         // frame observed the landing (or this is a valid late jump).
         self.state.jump.jet_flight =
             input.jet || (self.state.jump.jet_flight && !self.state.grounded && !jumped);
+        // Only the accepted jump impulse starts the additive jump pose. A
+        // jet takeover, scripted motion or a ramp's brief contact loss does
+        // not turn upward velocity into a jump animation.
+        self.state.jump.jump_flight = !input.jet
+            && (jumped
+                || (self.state.jump.jump_flight
+                    && (!self.state.grounded || self.state.velocity[1] > 0.5)));
         // Its middle went in through an opening: out of the partner, turned
         // and moving on as it was.
         let (_, passed) = passages.travel(feet + middle, moved.feet + middle);

@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "id": "bot_blockhead",
+  "version": "1.0.0",
+  "api": 1,
+  "name": "Blockhead Bot",
+  "description": "Adds Blockhead Bot to the Vehicle Spawn brick's list. In its builder's mini-game it fights with available weapons and can pursue supported activation and checkpoint rules; Explain saved shows its objective or a reason it cannot plan. It searches dated sightings shared by allies and may crew eligible ground vehicles as a driver, gunner or passenger. It can push eligible loose hazards through walking contact and use grabbing tools such as the Gravity Gun. Roles are opportunistic: bots leave human seats alone and abandon unsafe or blocked actions. Bots of the same builder are allies. Outside mini-games it strolls harmlessly near its brick. The package also carries the imported Bot_Blockhead set: a Blockhead-coloured Hole Bot variant and its 4x4 spawn brick, from Rotondo's Hole Mod.",
+  "authors": ["Blockland ReImagined", "Rotondo"],
+  "license": "CC0-1.0 + proprietary (imported parts, see provenance)",
+  "provenance": {
+    "source": "original",
+    "notes": "Blockhead Bot core by Blockland ReImagined, CC0-1.0. Absorbs the imported Blockland Add-On Bot_Blockhead (zip, sha256 c5949968b3835dc44b00e8aba4ff40dbc16b9990f0aedd48b194a0fb9948f581): Rotondo's Blockhead-coloured Hole Bot variant, imported with gaps — its BlockheadHoleBot::onAdd appearance callback is not ported and bot_hole-rules covers it. The imported parts' licence is unknown; the original zip is not kept in the checkout."
+  },
+  "companions": ["bot_hole-rules"],
+  "provides": [
+    { "kind": "bots", "id": "bot_blockhead:bots/main", "file": "assets/bots.json" },
+    { "kind": "bots", "id": "bot_blockhead:bots/blockheadhole", "file": "assets/bots-blockheadhole.json" },
+    { "kind": "bricks", "id": "bot_blockhead:bricks/main", "file": "assets/brick-catalog/stock-catalog.json" },
+    { "kind": "archetype", "id": "bot_blockhead:archetype/blockheadholebot", "file": "assets/archetypes/blockheadholebot.json" }
+  ]
+}

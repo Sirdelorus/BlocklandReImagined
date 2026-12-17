@@ -5,6 +5,7 @@
 //! about Torque scripts, archives or DSO files.
 
 use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
 
 /// Value of [`PackManifest::schema`].
 pub const PACK_SCHEMA: &str = "bri.audio-pack";
@@ -16,7 +17,7 @@ pub const PACK_SCHEMA_VERSION: u32 = 1;
 pub struct PackManifest {
     pub schema: String,
     pub schema_version: u32,
-    /// Directory name of the pack, e.g. `audio-pack-002`.
+    /// Directory name of the pack, e.g. `data/audio`.
     pub pack_id: String,
     pub generator: Generator,
     pub source: SourceSummary,
@@ -126,6 +127,12 @@ pub struct ClipEntry {
     pub id: String,
     /// Pack-relative path of the preserved original bytes.
     pub file: String,
+    /// Add-On folder holding this clip's bytes instead of the pack: a
+    /// content-root-relative directory (e.g. `addons/weapon-pack/weapon_gun`)
+    /// that [`file`] resolves inside. Unset keeps the clip pack-relative.
+    /// Loading such a clip needs [`crate::BankOptions::content_root`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub addon_dir: Option<String>,
     pub sha256: String,
     pub bytes: u64,
     pub format: ClipFormat,
@@ -142,6 +149,20 @@ pub struct ClipEntry {
     pub stream: bool,
     /// Every place in the reference installation holding these exact bytes.
     pub sources: Vec<ClipSource>,
+}
+
+impl ClipEntry {
+    /// Filesystem location of this clip's preserved bytes.
+    ///
+    /// Clips without an `addon_dir` live inside the pack directory; clips
+    /// with one live at `<content_root>/<addon_dir>/<file>`. `None` means
+    /// the clip is Add-On-stored but no content root was given.
+    pub fn path_in(&self, pack_dir: &Path, content_root: Option<&Path>) -> Option<PathBuf> {
+        match self.addon_dir.as_deref() {
+            Some(addon) => Some(content_root?.join(addon).join(&self.file)),
+            None => Some(pack_dir.join(&self.file)),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -334,6 +355,14 @@ impl PackManifest {
             }
             if c.file.contains("..") || c.file.starts_with('/') || c.file.contains('\\') {
                 return Err(format!("clip {} has unsafe file path {:?}", c.id, c.file));
+            }
+            if let Some(addon) = c.addon_dir.as_deref()
+                && (addon.is_empty()
+                    || addon.contains("..")
+                    || addon.starts_with('/')
+                    || addon.contains('\\'))
+            {
+                return Err(format!("clip {} has unsafe Add-On dir {:?}", c.id, addon));
             }
             if c.channels == 0 || c.sample_rate == 0 {
                 return Err(format!("clip {} has an empty format", c.id));

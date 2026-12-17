@@ -38,8 +38,10 @@ const USE_BOARD_REACH: f32 = 6.0;
 /// as landing on it. A hop lands at 7 or more; standing on a hull that
 /// rocks on its suspension loses a fraction of one, every few ticks.
 pub(super) const LANDING_SPEED: f32 = 2.0;
-/// Collider tag namespace for vehicles (players use 1 << 64).
-pub(super) const VEHICLE_TAG: u128 = 2 << 64;
+/// Collider tag namespace for vehicles (players use 1 << 64). The client's
+/// prediction mirror tags its copies of remote vehicles with it too, so a
+/// contact read off the mirror tells a kart from a brick as on the host.
+pub(crate) const VEHICLE_TAG: u128 = 2 << 64;
 
 #[derive(Default)]
 pub(super) struct Vehicles {
@@ -54,6 +56,14 @@ pub(super) struct Vehicles {
     pub(super) colors: BTreeMap<VehicleId, Option<[f32; 4]>>,
     /// Vehicles whose drivers turned their lamps on (`Definition::lights`).
     pub(super) lit: std::collections::BTreeSet<VehicleId>,
+    /// Vehicles a script switched off (`setVehiclePowered`); the rest run.
+    /// A driver of one cannot accelerate, reverse or strafe it; only its
+    /// brake still works, and nothing keeps it from being pushed.
+    pub(super) powered_down: std::collections::BTreeSet<VehicleId>,
+    /// The sound profile each vehicle's stereo plays (`set_vehicle_stereo`,
+    /// V21's Script_VehicleStereo), from its body for everyone nearby until
+    /// cleared or the vehicle dies.
+    pub(super) stereos: BTreeMap<VehicleId, String>,
     /// The spawn brick's paint (`fxDTSBrick::colorVehicle`) each spawned
     /// vehicle last took. A brick change that alters it repaints the live
     /// vehicle; one that leaves it alone keeps independent paint.
@@ -192,6 +202,15 @@ pub struct VehicleInfo {
     /// Its driver has its lamps on (`Definition::lights`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub lights: bool,
+    /// Its engine is off (`setVehiclePowered`): a driver cannot accelerate
+    /// or reverse it; its brake and all steering (keys or mouse) still work.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub powered_off: bool,
+    /// The sound profile its stereo plays (`set_vehicle_stereo`), from its
+    /// body for everyone nearby until cleared or it dies (V21's
+    /// Script_VehicleStereo).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stereo: Option<String>,
 }
 /// Replicated vehicle motion (unreliable datagrams, 40 Hz).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -270,12 +289,21 @@ pub fn driver_controls(
     last: (f32, f32),
     fire: bool,
     (strafe_off, auto_return_off): (bool, bool),
+    powered_off: bool,
 ) -> veh::Controls {
+    // An engine off takes no throttle: v21's `setVehiclePowered` only cuts
+    // wheel torque (`WheeledVehicle::setWheelPowered`), so the brake and all
+    // steering still work with the power off. Strafe passes through for that
+    // reason too - it is the strafe-steering turn input (and roll) here, and
+    // a wheeled vehicle takes no sideways force from it; only a flying
+    // vehicle's thrust uses it, which `setVehiclePowered` never touched.
+    let throttle = if powered_off { 0.0 } else { input.forward };
+    let strafe = input.right;
     veh::Controls {
-        throttle: input.forward,
+        throttle,
         brake: input.jump,
         fire,
-        strafe: input.right,
+        strafe,
         look_delta: [wrap(input.yaw - last.0), wrap_half(input.pitch - last.1)],
         look_yaw: input.head_yaw,
         look_pitch: input.pitch,
@@ -489,6 +517,8 @@ impl Session {
                     .is_some_and(|damage| damage >= veh::TURRET_MAX_DAMAGE),
                 scale: v.scale,
                 lights: self.vehicles.lit.contains(&v.id) && !v.destroyed,
+                powered_off: self.vehicles.powered_down.contains(&v.id),
+                stereo: self.vehicles.stereos.get(&v.id).cloned(),
             })
             .collect()
     }
@@ -518,6 +548,62 @@ impl Session {
         }
         self.deliver_vehicle_lights(owner, vehicle.0, self.vehicles.lit.contains(&vehicle));
         true
+    }
+    /// `setVehiclePowered`: switch a vehicle's engine off or on. While it is
+    /// off no driver can accelerate, reverse or strafe it; only the brake
+    /// still works, and nothing keeps it from being pushed.
+    pub(super) fn set_vehicle_power(&mut self, id: VehicleId, on: bool) -> Result<()> {
+        let alive = self
+            .vehicles
+            .world
+            .as_ref()
+            .is_some_and(|world| world.is_alive(id));
+        ensure!(alive, "Vehicle {} is not in the world", id.0);
+        if on {
+            self.vehicles.powered_down.remove(&id);
+        } else {
+            self.vehicles.powered_down.insert(id);
+        }
+        Ok(())
+    }
+    /// `set_angular_velocity`: spin a vehicle directly, in radians per
+    /// second about each world axis (V20/V21's `%vehicle.setAngularVelocity`,
+    /// how `/flip` rights an overturned kart).
+    pub(super) fn set_vehicle_angvel(&mut self, id: VehicleId, velocity: [f32; 3]) -> Result<()> {
+        let alive = self
+            .vehicles
+            .world
+            .as_ref()
+            .is_some_and(|world| world.is_alive(id));
+        ensure!(alive, "Vehicle {} is not in the world", id.0);
+        let Some(world) = &mut self.vehicles.world else {
+            return Ok(());
+        };
+        world.set_angular_velocity(&mut self.simulation.physics, id, velocity)
+    }
+    /// `set_vehicle_stereo`: play a sound profile from the vehicle's body,
+    /// or clear its stereo (`track` none). The loop follows the vehicle and
+    /// ends when it is destroyed (the client drops it) or removed.
+    pub(super) fn set_vehicle_stereo(
+        &mut self,
+        id: VehicleId,
+        track: Option<String>,
+    ) -> Result<()> {
+        let alive = self
+            .vehicles
+            .world
+            .as_ref()
+            .is_some_and(|world| world.is_alive(id));
+        ensure!(alive, "Vehicle {} is not in the world", id.0);
+        match track {
+            Some(track) => {
+                self.vehicles.stereos.insert(id, track);
+            }
+            None => {
+                self.vehicles.stereos.remove(&id);
+            }
+        }
+        Ok(())
     }
     /// Same-tick vehicle basis for the rider's canonical body frame.
     pub fn passage_vehicle(
@@ -872,6 +958,11 @@ impl Session {
         let color = spawn_color(&brick, &self.simulation.state().palette);
         self.vehicles.colors.insert(id, color);
         self.vehicles.brick_paint.insert(id, color);
+        // V21's `fxDtsBrick::spawnVehicle` fires `onVehicleSpawn` right after
+        // the body enters the world, so a package row (SpeedKart's bay pads)
+        // can react to the fresh vehicle. A brick with no such rows makes it a
+        // cheap no-op; the input is only in the catalog while its Add-On runs.
+        self.fire_input(brick_id, "onVehicleSpawn", None);
         Ok(())
     }
     /// Whether `owner` may have one more vehicle of `definition`, or the
@@ -953,12 +1044,29 @@ impl Session {
             }
         }
     }
+    /// What a `Dismounted` intent clears of the ride, for a rider who leaves
+    /// with no intent at all (a reset respawns them out of their seat).
+    pub(super) fn clear_vehicle_ride(&mut self, owner: OwnerId) {
+        if self.vehicles.mounted.remove(&owner).is_some() {
+            let tick = self.simulation.state().tick;
+            self.vehicles.last_dismount.insert(owner, tick);
+        }
+    }
     pub(super) fn remove_vehicle(&mut self, id: VehicleId) -> Result<()> {
         if let Some(world) = &mut self.vehicles.world {
             if let Some(spawn) = self.vehicles.brick_of.get(&id) {
                 world.cancel_spawn(&mut self.simulation.physics, SpawnId(*spawn))?;
             } else {
                 let _ = world.remove(&mut self.simulation.physics, id);
+            }
+        }
+        // The removal dismounted its occupants and queued their intents:
+        // apply them now so a later drain cannot teleport riders back to the
+        // dead seat (a reset respawns them elsewhere in the same batch).
+        if let Some(world) = &mut self.vehicles.world {
+            let intents = world.drain_intents();
+            if !intents.is_empty() {
+                self.apply_vehicle_intents(intents)?;
             }
         }
         self.forget_vehicle(id);
@@ -990,6 +1098,7 @@ impl Session {
         self.vehicles.colors.remove(&id);
         self.vehicles.brick_paint.remove(&id);
         self.vehicles.abandoned.remove(&id);
+        self.vehicles.stereos.remove(&id);
     }
     /// How long a vehicle from `brick_owner`'s spawn brick may stand empty
     /// before it goes home, in ticks: the owner's mini-game's
@@ -1434,6 +1543,8 @@ impl Session {
         let Some(mount) = self.vehicles.mounted.get(&owner).cloned() else {
             return Ok(());
         };
+        // A switched-off engine takes no throttle from its driver (steering still works).
+        let powered_off = self.vehicles.powered_down.contains(&mount.vehicle);
         let Some(world) = &mut self.vehicles.world else {
             return Ok(());
         };
@@ -1530,6 +1641,7 @@ impl Session {
                 },
                 fire,
                 (strafe_off, auto_return_off),
+                powered_off,
             ),
             SeatRole::Actor => actor_controls(&input, fire, horse),
             SeatRole::Gunner => {
@@ -2141,6 +2253,39 @@ impl Session {
         if !alive || self.vehicles.mounted.contains_key(&owner) {
             return Ok(());
         }
+        self.tumble_body(owner, transform, velocity, scale)
+    }
+    /// A corpse launched out of the lane where a ram just killed it: the
+    /// death vehicle flies it the way a tumble carries the living, so the
+    /// killing vehicle rolls on through instead of trading wall-stops with
+    /// the body lying in it. The dead never respawn from a ride, but a
+    /// respawn or the corpse's own clearing ejects it all the same.
+    pub(super) fn launch_corpse(&mut self, owner: OwnerId, velocity: Vec3) -> Result<()> {
+        if self.vehicles.mounted.contains_key(&owner) {
+            return Ok(());
+        }
+        let Some(peer) = self.peers.get(&owner) else {
+            return Ok(());
+        };
+        let state = peer.player.state();
+        let transform = veh::Transform {
+            position: state.feet,
+            rotation: glam::Quat::from_rotation_y(-state.yaw).to_array(),
+        };
+        self.tumble_body(owner, transform, velocity, 1.0)
+    }
+    /// The tumble's own machinery: the invisible death vehicle spawned at
+    /// `transform` moving at `velocity`, `owner` mounted on its one seat and
+    /// the ride marked. The vehicle's physics carries the rider away, not
+    /// the body's motor: a corpse's input starves between feeds, and a ram's
+    /// launched body has no quarter second to spare.
+    fn tumble_body(
+        &mut self,
+        owner: OwnerId,
+        transform: veh::Transform,
+        velocity: Vec3,
+        scale: f32,
+    ) -> Result<()> {
         let Some(id) = self.spawn_transient(
             owner,
             "v20.vehicle.deathvehicle",
@@ -2327,6 +2472,11 @@ impl Session {
                         self.weapon_triggers.remove(&owner);
                         let _ = self.equip_tool(owner, None);
                     }
+                    // V21's Event_Vehicle: a player boarding fires onVehicleEnter
+                    // at the vehicle's spawn brick.
+                    if let Some(brick) = self.vehicles.brick_of.get(&vehicle).copied() {
+                        self.fire_input(brick, "onVehicleEnter", Some(owner));
+                    }
                 }
                 Intent::Dismounted {
                     vehicle,
@@ -2367,6 +2517,11 @@ impl Session {
                         .filter(|s| !s.is_empty());
                     self.vehicles.mounted.remove(&owner);
                     self.vehicles.last_dismount.insert(owner, tick);
+                    // V21's Event_Vehicle: a player leaving fires onVehicleLeave
+                    // at the vehicle's spawn brick.
+                    if let Some(brick) = self.vehicles.brick_of.get(&vehicle).copied() {
+                        self.fire_input(brick, "onVehicleLeave", Some(owner));
+                    }
                     if let Some(sound) = exit_sound {
                         self.cues.emit(
                             tick,
@@ -2486,7 +2641,13 @@ impl Session {
                 // The blast is heard from the `initialExplosionProjectile`'s
                 // explosion (`vehicleExplosionSound`), as in v20; horses and
                 // rowboats have no explosion.
-                Intent::Destroyed { .. } => {}
+                Intent::Destroyed { vehicle, by } => {
+                    // V21's Event_Vehicle: a killed vehicle fires onVehicleDeath
+                    // at its spawn brick, as whoever destroyed it.
+                    if let Some(brick) = self.vehicles.brick_of.get(&vehicle).copied() {
+                        self.fire_input(brick, "onVehicleDeath", Some(by.0));
+                    }
+                }
                 Intent::Removed { vehicle } => {
                     // Occupants were dismounted by the rule engine first.
                     let live_spawn = self.vehicles.brick_of.get(&vehicle).copied();
@@ -2503,7 +2664,13 @@ impl Session {
                         .state()
                         .bricks
                         .get(&brick)
-                        .is_some_and(|b| b.vehicle.is_some())
+                        // An unresolved placeholder (a cleared spawn brick that
+                        // keeps its paint) has nothing to respawn.
+                        .is_some_and(|b| {
+                            b.vehicle.as_ref().is_some_and(|v| {
+                                matches!(v.vehicle, bri_world::ContentRef::Resolved(_))
+                            })
+                        })
                         && !self.vehicles.by_brick.contains_key(&brick)
                     {
                         self.spawn_vehicle_for(brick)?;
@@ -2538,6 +2705,7 @@ impl Session {
                     owner,
                     driver,
                     target,
+                    speed,
                     damage,
                     velocity,
                 } => {
@@ -2558,12 +2726,14 @@ impl Session {
                             .filter(|mover| *mover != victim)
                             .unwrap_or(owner.0),
                     };
-                    let (shoves, gentle) = self
+                    let (shoves, gentle, shove_speed) = self
                         .vehicles
                         .world
                         .as_ref()
                         .and_then(|w| w.definition_of(vehicle))
-                        .map_or((false, false), |d| (d.shove, d.harms_only_in_minigames));
+                        .map_or((false, false, 0.), |d| {
+                            (d.shove, d.harms_only_in_minigames, d.shove_speed)
+                        });
                     // One that harms only in minigames never hurts or bowls
                     // over the player it belongs to, nor anyone outside them.
                     let may_harm = !gentle || (owner != victim && self.game_of(owner).is_some());
@@ -2587,12 +2757,30 @@ impl Session {
                             Some(owner),
                         )?;
                     }
-                    if shoves && (!gentle || (hurts && damage > 0.0)) {
+                    // A `shove_speed` gates the bowl-over on the vehicle's
+                    // own speed instead of on the damage: under it a gentle
+                    // shover only pops what it touches, from it up it shoves
+                    // (and past `runover_speed` it also damages). Unset, the
+                    // bowl-over stays tied to the damage, as it always was.
+                    let bowls_over = if shove_speed > 0. {
+                        speed > shove_speed && (!gentle || hurts)
+                    } else {
+                        !gentle || (hurts && damage > 0.0)
+                    };
+                    if shoves && bowls_over {
                         // Bowled over: the victim tumbles away from it, so
                         // the vehicle rolls on through instead of stopping
-                        // against a standing player.
+                        // against a standing player. The kill lands inside
+                        // this intent before the bowl-over, and a corpse
+                        // cannot tumble: launched on the same death vehicle
+                        // out of the lane, or the vehicle trades wall-stops
+                        // with the body lying in it until its momentum is
+                        // gone.
+                        let launch = Vec3::from(velocity) + Vec3::Y * 4.0;
                         if self.is_alive(victim) {
-                            self.tumble_player(victim, Vec3::from(velocity) + Vec3::Y * 4.0)?;
+                            self.tumble_player(victim, launch)?;
+                        } else {
+                            self.launch_corpse(victim, launch)?;
                         }
                         continue;
                     }

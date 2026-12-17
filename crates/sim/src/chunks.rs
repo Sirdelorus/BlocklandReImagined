@@ -64,6 +64,7 @@ impl Chunks {
         let serial = &mut self.next_serial;
         let chunk = self.chunks.entry(key).or_insert_with(|| {
             *serial += 1;
+            self.by_serial.insert(*serial, key);
             Chunk {
                 serial: *serial,
                 members: BTreeSet::new(),
@@ -71,7 +72,6 @@ impl Chunks {
                 parts: Vec::new(),
             }
         });
-        self.by_serial.insert(chunk.serial, key);
         let had = chunk.members.len();
         if chunk.members.insert(id) && self.dirty.insert(key) {
             self.rebuilt += had;
@@ -136,8 +136,8 @@ impl Chunks {
             let Some(chunk) = self.chunks.get_mut(&key) else {
                 continue;
             };
-            let mut parts = Vec::new();
-            let mut owners = Vec::new();
+            let mut parts = Vec::with_capacity(chunk.members.len());
+            let mut owners = Vec::with_capacity(chunk.members.len());
             for &id in &chunk.members {
                 let Some((pose, shape)) = shape_of(id) else {
                     continue;
@@ -150,7 +150,7 @@ impl Chunks {
                         }
                     }
                     None => {
-                        parts.push((pose, shape.clone()));
+                        parts.push((pose, shape));
                         owners.push(id);
                     }
                 }

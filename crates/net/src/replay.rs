@@ -322,6 +322,8 @@ pub fn rebuild(content_root: &Path, header: &Header) -> Result<Rebuilt> {
                 overrides: t.overrides.clone(),
             }),
         bot_overrides: Some(header.start.bot_overrides.clone()),
+        // A replay plays back a recorded game; it loads no world saves.
+        world_saves: None,
     };
     let hosted = setup.hosted(&host.map)?;
     let map = maps.load(host.world.clone())?;

@@ -8,6 +8,15 @@
 # are passed to libtest as --skip and never run in the gate. A new failure
 # that passes when retried alone is reported as flaky and does not block.
 
+# Test targets that audit the Speedkart pack against the repository's own
+# `content/` tree. That tree is gitignored, so GitHub runners have none of it
+# and these targets can never pass there; the local gate runs them all.
+[[ci_skip_target]]
+target = "bri-sim/bot_probe"
+
+[[ci_skip_target]]
+target = "bri-vehicles/speedkart_pack"
+
 # Baseline on main, 2026-09-27.
 
 # Tests the gate never runs: they need hardware or setup a gate run lacks.
@@ -93,6 +102,41 @@ reason = "Needs Max's privately converted P90 (BRI_P90_TEST_ROOT); run by hand a
 [[skip]]
 test = "bot_switches_from_an_empty_p90_to_its_other_gun_and_never_fires_it_dry"
 reason = "Needs Max's privately converted P90 (BRI_P90_TEST_ROOT); run by hand after tools/build_rallypack_p90.py."
+
+# Tests the GitHub runners leave out: both platforms draw on software GPUs
+# -- WARP on Windows, lavapipe on Linux -- and neither can complete the
+# full-world renders since #463. WARP overflows or deadlocks a native
+# thread inside the draw, so the test hangs until the binary timeout kills
+# the run (issue #470, reproduced 2026-12-10 with both DXC and FXC;
+# RUST_MIN_STACK does not help because the thread is native). The Linux
+# software stack fails the draw's submission wait ("The requested Wait
+# timed out", run 48283851333) or is slow enough to exhaust the shard's
+# budget. Push CI never runs the Linux tier -- it is pull-request-only --
+# so main looked healthy while pull requests since #463 died or limped
+# through on retry luck (runs 48283853710, 48283851333, 48586286078).
+# Real GPUs draw the same scenes fine: the local gate keeps executing
+# all five.
+# Format: like [[skip]].
+
+[[ci_software_skip]]
+test = "repeated_native_water_obeys_flat_scenery_overrides_and_nonflat_maps_keep_it"
+reason = "software-GPU render failure (#470); see the comment block above."
+
+[[ci_software_skip]]
+test = "viewer_region_ambient_does_not_relight_the_visible_world"
+reason = "software-GPU render failure (#470); see the comment block above."
+
+[[ci_software_skip]]
+test = "a_game_entered_before_the_world_pipelines_compile_waits_on_the_loading_screen"
+reason = "software-GPU render failure (#470); see the comment block above."
+
+[[ci_software_skip]]
+test = "render_scale_draws_the_world_smaller_and_fills_the_window"
+reason = "software-GPU render failure (#470); see the comment block above."
+
+[[ci_software_skip]]
+test = "a_save_picture_is_drawn_in_a_submission_of_its_own"
+reason = "software-GPU render failure (#470); see the comment block above."
 
 # Test targets GitHub Actions skips because they load generated v20 content,
 # which the runner cannot have. The local gate still runs them. Prefer

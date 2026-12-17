@@ -85,10 +85,10 @@ pub fn playground() -> Vec<AddOn> {
             "playground/playground-buggy",
             Side::Shared,
         ),
-        ("blockhead_bot", "blockhead_bot", Side::Shared),
+        ("bot_blockhead", "bot_blockhead", Side::Shared),
         (
             "playground-stomper",
-            "playground/playground-stomper",
+            "playground/playground-stomper/content",
             Side::Shared,
         ),
         (
@@ -98,12 +98,12 @@ pub fn playground() -> Vec<AddOn> {
         ),
         (
             "playground-stomper-rules",
-            "playground/playground-stomper-rules",
+            "playground/playground-stomper/server",
             Side::Server,
         ),
         (
             "playground-fizzer",
-            "playground/playground-fizzer",
+            "playground/playground-fizzer/content",
             Side::Shared,
         ),
         (
@@ -113,7 +113,7 @@ pub fn playground() -> Vec<AddOn> {
         ),
         (
             "playground-fizzer-rules",
-            "playground/playground-fizzer-rules",
+            "playground/playground-fizzer/server",
             Side::Server,
         ),
     ]

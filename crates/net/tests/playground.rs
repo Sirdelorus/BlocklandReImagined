@@ -70,10 +70,10 @@ fn set() -> PackageSet {
                 "playground/playground-buggy",
                 Side::Shared,
             ),
-            ("blockhead_bot", "blockhead_bot", Side::Shared),
+            ("bot_blockhead", "bot_blockhead", Side::Shared),
             (
                 "playground-stomper",
-                "playground/playground-stomper",
+                "playground/playground-stomper/content",
                 Side::Shared,
             ),
             (
@@ -83,7 +83,7 @@ fn set() -> PackageSet {
             ),
             (
                 "playground-fizzer",
-                "playground/playground-fizzer",
+                "playground/playground-fizzer/content",
                 Side::Shared,
             ),
             (
@@ -93,12 +93,12 @@ fn set() -> PackageSet {
             ),
             (
                 "playground-fizzer-rules",
-                "playground/playground-fizzer-rules",
+                "playground/playground-fizzer/server",
                 Side::Server,
             ),
             (
                 "playground-stomper-rules",
-                "playground/playground-stomper-rules",
+                "playground/playground-stomper/server",
                 Side::Server,
             ),
             (
@@ -153,7 +153,7 @@ fn session() -> (bri_sim::session::Session, u64) {
     )]);
     assert!(problems.is_empty(), "{problems:?}");
     session.set_weapon_pack(weapons).unwrap();
-    let bots = packages().join("blockhead_bot/assets/bots.json");
+    let bots = packages().join("bot_blockhead/assets/bots.json");
     session
         .set_vehicle_pack(
             bri_vehicles::Pack::load(
@@ -351,7 +351,7 @@ async fn two_players_and_a_late_joiner_share_the_playground() -> Result<()> {
     assert_eq!(
         ids,
         [
-            "blockhead_bot",
+            "bot_blockhead",
             "playground-buggy",
             "playground-fizzer",
             "playground-fizzer-look",

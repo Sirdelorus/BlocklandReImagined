@@ -23,7 +23,7 @@ synthetic_and_release_content!(
     ContentRoot: add_ons_the_host_turns_off_are_not_required_and_ones_it_runs_download,
     a_guest_joins_a_host_running_every_repository_add_on,
     a_guest_without_a_vehicle_add_on_downloads_it_and_can_spawn_it,
-    a_host_with_the_blockhead_bot_on_spawns_bots_and_one_without_offers_none,
+    a_host_with_the_bot_blockhead_on_spawns_bots_and_one_without_offers_none,
     a_guest_downloads_an_imported_body_and_sees_the_host_as_it,
     a_guest_hears_an_add_ons_own_jump_sound_it_downloaded,
     a_guest_downloads_a_map_add_on_and_plays_on_it,
@@ -1092,10 +1092,10 @@ fn join_screens_are_honest(
 /// provides (only the dedicated server did). With the Add-On on, the list
 /// offers the bot and a loaded spawn brick makes one; with it off, the
 /// list does not offer it, so no choice silently does nothing.
-fn a_host_with_the_blockhead_bot_on_spawns_bots_and_one_without_offers_none(
+fn a_host_with_the_bot_blockhead_on_spawns_bots_and_one_without_offers_none(
     f: &ContentRoot,
 ) -> Result<()> {
-    const BOTS: &str = "blockhead_bot";
+    const BOTS: &str = "bot_blockhead";
     const BOT: &str = "bot.blockhead";
     let content = f.root.clone();
     let listed = bri_package::packages::PackageSet::load_root(&content)?;
@@ -1209,10 +1209,11 @@ fn a_host_with_the_blockhead_bot_on_spawns_bots_and_one_without_offers_none(
 }
 
 /// Bot kinds come from the Add-Ons a host runs, read as a host reads them:
-/// the repository's Blockhead Bot staged in a content root gives the one
-/// kind; without it there is none. No generated content needed.
+/// the repository's Blockhead Bot staged in a content root gives its two
+/// kinds — the Blockhead Bot itself and the imported Hole Bot variant;
+/// without it there is none. No generated content needed.
 #[test]
-fn bot_kinds_come_from_the_blockhead_bot_add_on_the_host_runs() -> Result<()> {
+fn bot_kinds_come_from_the_bot_blockhead_add_on_the_host_runs() -> Result<()> {
     let content = std::env::temp_dir().join(format!(
         "bri-add-on-join-bots-{}-{}",
         std::process::id(),
@@ -1222,11 +1223,14 @@ fn bot_kinds_come_from_the_blockhead_bot_add_on_the_host_runs() -> Result<()> {
     let staged = RepoAddOns::install(&content)?;
     let on = bri_package::packages::PackageSet {
         schema_version: bri_package::packages::PACKAGES_SCHEMA,
-        packages: staged.with(&["blockhead_bot"])?,
+        packages: staged.with(&["bot_blockhead"])?,
     };
     let kinds = bri_net::content_identity::bot_kinds(&content, &on)?;
     let ids: Vec<&str> = kinds.iter().map(|k| k.id.as_str()).collect();
-    ensure!(ids == ["bot.blockhead"], "{ids:?}");
+    ensure!(
+        ids == ["bot.blockhead", "bot_blockhead:bot/blockheadholebot"],
+        "{ids:?}"
+    );
     let off = bri_package::packages::PackageSet {
         schema_version: bri_package::packages::PACKAGES_SCHEMA,
         packages: staged.with(&["brick_portal"])?,

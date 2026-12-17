@@ -89,13 +89,13 @@ def selection(repo=REPO):
     if {r['key'] for r in user} != {'indoor-base','outdoor-base'} or len(user)!=2:
         raise ValueError('exactly the two Maxwell-selected base recordings are required')
     for m in palette['maps']:
-        expected=['rain'] if m['map']=='v20/add-ons/map_slate_storm_revised/slatestormrevised.mis' else ['indoor-base','outdoor-base']
+        expected=['rain'] if m['map']=='map_slate_storm_revised:map/map_slate_storm_revised' else ['indoor-base','outdoor-base']
         if m['beds'] != expected or m['details'] or m['anchors']:
             raise ValueError('only universal bases and unchanged Storm are active; no random extra layers')
         if len(m.get('locals',[])) > 1:
             raise ValueError('palette exceeds one local loop per map')
         for local in m.get('locals',[]):
-            if m['map'] not in {'v20/add-ons/map_kitchen/kitchen.mis','v20/add-ons/map_kitchendark/kitchendark.mis'}:
+            if m['map'] not in {'map_kitchen:map/map_kitchen','map_kitchendark:map/map_kitchendark'}:
                 raise ValueError('no evidenced fridge source on this map')
             if local['clip'] != 'fridge-loop' or local['at'] != [-382.75,170.284,288.171] or not local.get('evidence'):
                 raise ValueError('local loop must retain its evidenced fridge surface position')
@@ -154,7 +154,7 @@ def policy(palette):
     return text + '#{beds:[],details:[],anchors:[],locals:[]}\n}\n'
 
 
-def build(cache, output, content, download=False, audition_only=False):
+def build(cache, output, game_content, download=False, audition_only=False):
     palette, selected = selection()
     registry = json.loads((HERE / 'source-approvals.json').read_text(encoding='utf-8'))
     pending = [p for r in selected.values() for p in source_problems(registry, r['input_sha256'])]
@@ -162,17 +162,26 @@ def build(cache, output, content, download=False, audition_only=False):
                 if r.get('user_edit') and r.get('loop_acceptance')!='approved']
     if pending and not audition_only:
         raise ValueError('; '.join(pending))
-    if output.exists() and any(output.iterdir()) and not (output / 'map-ambience-generated.json').is_file():
-        raise ValueError('refusing to overwrite a folder not owned by this generator')
+    if output.exists() and any(output.iterdir()):
+        if (output/'package.json').exists() or (output/'map-ambience-generated.json').exists():
+            raise ValueError('refusing to write into the pre-merge flat layout; the co-located Add-On keeps addon.json, content/ and server/ (docs/modding/co-located-addons.md)')
+        if not ((output/'addon.json').is_file() and (output/'content'/'map-ambience-generated.json').is_file()):
+            raise ValueError('refusing to overwrite a folder not owned by this generator')
     with tempfile.TemporaryDirectory(prefix='bri-ambience-') as folder:
         staged = Path(folder)
         needed_beds={r['prepared_key'] for r in selected.values() if r['kind']=='bed' and not r.get('user_edit') and not r.get('released_loop')}
-        bed_rows = beds.build(cache, staged, content, download, selected_keys=needed_beds)
+        bed_rows = beds.build(cache, staged, game_content, download, selected_keys=needed_beds)
         detail_rows = []
         bed_rows = {r['key']: r for r in bed_rows}
         detail_rows = {r['file'][:-4]: r for r in detail_rows}
         output.mkdir(parents=True, exist_ok=True)
-        clips_dir = output / 'assets/clips'
+        # One co-located Add-On (docs/modding/co-located-addons.md): the shared
+        # palette package in content/, the server-only policy in server/.
+        content = output / 'content'
+        server = output / 'server'
+        content.mkdir(parents=True, exist_ok=True)
+        server.mkdir(parents=True, exist_ok=True)
+        clips_dir = content / 'assets/clips'
         clips_dir.mkdir(parents=True, exist_ok=True)
         expected_names={clip_file(row) for row in selected.values()}
         for old in clips_dir.iterdir():
@@ -220,33 +229,32 @@ def build(cache, output, content, download=False, audition_only=False):
             receipts.append(dict(row, file='assets/clips/'+file, processed_sha256=sha(raw),encoding=encoding,
                                  source_approval=approval_receipt(registry,row['input_sha256']),
                                  processing=processing))
-        (output / 'assets/weapons.json').write_text(json.dumps({'schema_version':5,'id':'map_ambience','sounds':sounds},indent=2)+'\n')
-        shutil.copyfile(HERE / 'package.json', output / 'package.json')
-        rules = output.parent / 'map_ambience_rules'
-        if rules.exists() and json.loads((rules/'package.json').read_text())['id'] != 'map_ambience_rules':
+        (content / 'assets/weapons.json').write_text(json.dumps({'schema_version':5,'id':'map_ambience','sounds':sounds},indent=2)+'\n')
+        shutil.copyfile(HERE / 'package.json', content / 'package.json')
+        if (server/'package.json').exists() and json.loads((server/'package.json').read_text())['id'] != 'map_ambience_rules':
             raise ValueError('refusing to overwrite unrelated rules package')
-        rules.mkdir(parents=True,exist_ok=True)
-        shutil.copyfile(HERE/'rules-package.json',rules/'package.json')
+        shutil.copyfile(HERE/'rules-package.json',server/'package.json')
         for name in ['behaviour.json','ambience.rhai']:
-            shutil.copyfile(HERE/name,rules/name)
-        (rules/'palette.rhai').write_text(policy(palette),encoding='utf-8')
+            shutil.copyfile(HERE/name,server/name)
+        (server/'palette.rhai').write_text(policy(palette),encoding='utf-8')
         # Remove only the known files of the invalid combined prototype.
         for name in ['behaviour.json','ambience.rhai','palette.rhai']:
-            (output/name).unlink(missing_ok=True)
-        files = {p.relative_to(output).as_posix():sha(p.read_bytes()) for p in output.rglob('*') if p.is_file() and p.name != 'map-ambience-generated.json'}
-        rules_files = {p.relative_to(rules).as_posix():sha(p.read_bytes()) for p in rules.rglob('*') if p.is_file()}
+            (content/name).unlink(missing_ok=True)
+        files = {p.relative_to(content).as_posix():sha(p.read_bytes()) for p in content.rglob('*') if p.is_file() and p.name != 'map-ambience-generated.json'}
+        rules_files = {p.relative_to(server).as_posix():sha(p.read_bytes()) for p in server.rglob('*') if p.is_file()}
         receipt = {'schema_version':1,'recipe_sha256':generated_addons.recipe_hash(REPO,'map-ambience'),
                    'audition_only':audition_only,'clips':receipts,'maps':palette['maps'],'files':files,'rules_files':rules_files,
                    'upstream_source_credits':upstream_credits(registry),
                    'mix_acceptance':'Pending ordinary-game listening with footsteps/tools/weapons/NPC/voice; solo source approval does not accept the mix.'}
-        (output / 'map-ambience-generated.json').write_text(json.dumps(receipt,indent=2)+'\n',encoding='utf-8')
+        (content / 'map-ambience-generated.json').write_text(json.dumps(receipt,indent=2)+'\n',encoding='utf-8')
+        (output / 'addon.json').write_text(json.dumps({'schema_version': 1, 'content': 'content', 'server': 'server'}, indent=2) + '\n', encoding='utf-8')
         if audition_only:
             rows = []
             for r in receipts:
                 maps = ', '.join(m['name'] for m in palette['maps'] if r['key'] in m['beds']+m['details']+[c['clip'] for c in m.get('locals',[])])
                 quality = r.get('quality','Derived directly from original PCM WAV')
                 rows.append('<article><h2>'+html.escape(r['key'])+'</h2><p>'+html.escape(maps)+
-                            '</p><audio controls preload="none" src="'+html.escape(output.name+'/'+r['file'])+'"></audio><p>'+
+                            '</p><audio controls preload="none" src="'+html.escape(output.name+'/content/'+r['file'])+'"></audio><p>'+
                             html.escape(quality)+' | '+html.escape(r['author'])+' | '+html.escape(r['license'])+
                             ' | '+html.escape(r['source'])+'</p></article>')
             document = ('<!doctype html><meta charset="utf-8"><title>Chosen ambience palette</title>'
@@ -264,7 +272,14 @@ def build(cache, output, content, download=False, audition_only=False):
 def problems(repo, directory):
     directory = Path(directory)
     try:
-        receipt = json.loads((directory / 'map-ambience-generated.json').read_text(encoding='utf-8'))
+        # One co-located Add-On: the layout descriptor beside the two
+        # components the recipe writes (docs/modding/co-located-addons.md).
+        layout = json.loads((directory / 'addon.json').read_text(encoding='utf-8'))
+        if layout != {'schema_version': 1, 'content': 'content', 'server': 'server'}:
+            return ['Generated ambience is not the co-located layout the recipe writes']
+        content = directory / 'content'
+        server = directory / 'server'
+        receipt = json.loads((content / 'map-ambience-generated.json').read_text(encoding='utf-8'))
         if receipt.get('audition_only') is not False:
             return ['Private ambience audition is not a shipping-approved package']
         if receipt['recipe_sha256'] != generated_addons.recipe_hash(repo,'map-ambience'):
@@ -277,7 +292,7 @@ def problems(repo, directory):
         if receipt.get('upstream_source_credits')!=upstream_credits(registry):
             out.append('Approved upstream palette credits missing or changed')
         wanted_sounds = {'map_ambience:'+key:sound_definition(row) for key,row in selected.items()}
-        packaged = json.loads((directory/'assets/weapons.json').read_text())
+        packaged = json.loads((content/'assets/weapons.json').read_text())
         if packaged != {'schema_version':5,'id':'map_ambience','sounds':wanted_sounds}:
             out.append('Generated sound definitions differ from approved spatial/context policy')
         for r in receipt['clips']:
@@ -293,30 +308,29 @@ def problems(repo, directory):
                 out.append(r['key']+': loop seam approval pending')
             if r.get('source_approval') != approval_receipt(registry,pinned['input_sha256']):
                 out.append(r['key']+': packaged source approval evidence differs from the registry')
-            clip = directory / 'assets/clips' / clip_file(pinned)
+            clip = content / 'assets/clips' / clip_file(pinned)
             if r.get('file') != 'assets/clips/'+clip_file(pinned):
                 out.append(r['key']+': packaged clip path differs')
             if sha(clip.read_bytes()) != r['processed_sha256']:
                 out.append(r['key']+': processed recording missing or changed')
         expected_policy = {'package.json':(Path(repo)/'tools/map_ambience/package.json').read_bytes()}
         for name, wanted in expected_policy.items():
-            if (directory / name).read_bytes().replace(b'\r\n',b'\n') != wanted.replace(b'\r\n',b'\n'):
+            if (content / name).read_bytes().replace(b'\r\n',b'\n') != wanted.replace(b'\r\n',b'\n'):
                 out.append(name+': generated policy changed')
-        actual = {p.relative_to(directory).as_posix():sha(p.read_bytes()) for p in directory.rglob('*') if p.is_file() and p.name != 'map-ambience-generated.json'}
+        actual = {p.relative_to(content).as_posix():sha(p.read_bytes()) for p in content.rglob('*') if p.is_file() and p.name != 'map-ambience-generated.json'}
         required = {'package.json','assets/weapons.json'} | {'assets/clips/'+clip_file(row) for row in selected.values()}
         if set(actual) != required:
             out.append('Generated ambience has missing or unexpected files')
         if actual != receipt['files']:
             out.append('Generated ambience files differ from complete receipt')
-        rules=directory.parent/'map_ambience_rules'
         expected_rules={'palette.rhai':policy(palette).encode()}
         expected_rules.update({name:(Path(repo)/'tools/map_ambience'/source).read_bytes() for name,source in [
             ('package.json','rules-package.json'),('behaviour.json','behaviour.json'),('ambience.rhai','ambience.rhai')]})
-        rules_actual={p.relative_to(rules).as_posix():sha(p.read_bytes()) for p in rules.rglob('*') if p.is_file()}
+        rules_actual={p.relative_to(server).as_posix():sha(p.read_bytes()) for p in server.rglob('*') if p.is_file()}
         if set(rules_actual)!=set(expected_rules) or rules_actual!=receipt['rules_files']:
             out.append('Generated ambience server companion missing or changed')
         for name,wanted in expected_rules.items():
-            if (rules/name).read_bytes().replace(b'\r\n',b'\n')!=wanted.replace(b'\r\n',b'\n'):
+            if (server/name).read_bytes().replace(b'\r\n',b'\n')!=wanted.replace(b'\r\n',b'\n'):
                 out.append(name+': generated server policy changed')
         return out
     except (OSError,ValueError,KeyError,TypeError) as error:
@@ -327,7 +341,8 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--cache',type=Path,default=REPO/'artifacts/map-ambience/inputs')
     parser.add_argument('--content',type=Path,default=REPO/'content')
-    parser.add_argument('--output',type=Path,required=True)
+    parser.add_argument('--output',type=Path,required=True,
+                        help='the co-located Add-On folder to build: addon.json, content/ and server/ inside it')
     parser.add_argument('--download',action='store_true')
     parser.add_argument('--audition-only',action='store_true')
     args = parser.parse_args()

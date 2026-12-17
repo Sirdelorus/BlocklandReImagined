@@ -1064,17 +1064,7 @@ impl Rehearsal {
 }
 
 /// Add-Ons the script uses that a release ships turned off.
-const TURN_ON: &[&str] = &[
-    "blockhead_bot",
-    "ragdoll",
-    "brick_portal",
-    "gravity-gun",
-    "gravity-gun-tool",
-    "gravity-gun-fx",
-    "steel-ball",
-    "steel-ball-kit",
-    "steel-ball-fx",
-];
+const TURN_ON: &[&str] = &["bot_blockhead", "ragdoll", "brick_portal"];
 
 /// Convert the classic Add-Ons dropped in the content's Add-Ons folder, as
 /// opening Add-Ons does (with the release's own bri-import-addon), and turn

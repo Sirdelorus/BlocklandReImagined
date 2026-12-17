@@ -19,7 +19,7 @@ fn dynamic_spot_lights_only_its_cone() -> Result<()> {
         light_cubes: true,
         ..ShadowSettings::BEST
     };
-    let mut renderer = SceneRenderer::with_settings(&device, format, 1, Some(settings));
+    let mut renderer = SceneRenderer::with_settings(&device, format, 1, Some(settings), false);
     let lights = vec![MapLight {
         position: [0.0, 12.0, 0.0],
         color: [0.8; 3],

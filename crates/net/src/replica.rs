@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 pub const POSE_HISTORY: usize = 32;
 /// Keep terminal controls and a geometry seed; tagged world state recovers
 /// any section members a bounded presentation backlog cannot retain.
-fn bound_presentation(cues: &mut Vec<bri_sim::presentation::Cue>) -> usize {
+pub fn bound_presentation(cues: &mut Vec<bri_sim::presentation::Cue>) -> usize {
     let before = cues.len();
     let limit = bri_sim::presentation::MAX_CUES;
     let mut excess = before.saturating_sub(limit);

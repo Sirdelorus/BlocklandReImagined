@@ -18,7 +18,7 @@ const TOOLS_ONLY: [Option<String>; 5] = [None, None, None, None, None];
 /// The Blockhead Bot's kind, changed by `change`, as the only kind.
 fn blockhead(change: impl FnOnce(&mut BotKind)) -> Vec<BotKind> {
     let mut kinds = BotPack::from_json(include_bytes!(
-        "../../../packages/blockhead_bot/assets/bots.json"
+        "../../../packages/bot_blockhead/assets/bots.json"
     ))
     .unwrap()
     .bots;

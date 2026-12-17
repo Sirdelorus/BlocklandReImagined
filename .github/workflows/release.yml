@@ -92,14 +92,6 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
 
-      # The original classic Add-Ons the release bundles, with credit
-      # (tools/addon_bundle.py). Fails here when the Gate has not uploaded
-      # a bundle that has every pinned original.
-      - name: Fetch the Add-On bundle
-        run: python tools/addon_bundle.py fetch
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-
       - name: Build the game, Add-On importer, dedicated server and modder tools
         run: python tools/release_build.py --system windows
 
@@ -166,7 +158,7 @@ jobs:
           $leftOut = @($health.problems | Where-Object { $_.kind -eq 'left_out' })
           if ($leftOut.Count) {
             $leftOut | Select-Object -First 5 | ForEach-Object { Write-Output "::error::$($_.add_on) left out: $($_.effect)" }
-            Write-Output "::error::$($leftOut.Count) shipped Add-On(s) left out; rebuild the stale pack or bundle (tools/addon_bundle.py upload)"
+            Write-Output "::error::$($leftOut.Count) shipped Add-On(s) left out; rebuild the stale pack or refresh the content (tools/ci_content.py upload)"
             exit 1
           }
 
@@ -194,9 +186,9 @@ jobs:
           path: upload
           retention-days: 30
 
-  # The Mac and Linux builds take the same content and Add-On bundle from the
-  # draft releases as Windows does, so they run alongside it instead of after
-  # it; the publish step checks the three zips carry identical base content.
+  # The Mac and Linux builds take the same content from the draft releases
+  # as Windows does, so they run alongside it instead of after it; the
+  # publish step checks the three zips carry identical base content.
   mac:
     uses: ./.github/workflows/mac-release-asset.yml
     with:

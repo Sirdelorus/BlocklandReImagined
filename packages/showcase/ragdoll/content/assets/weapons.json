@@ -1,0 +1,358 @@
+{
+  "schema_version": 5,
+  "id": "ragdoll",
+  "sounds": {
+    "ragdoll:small1a": {
+      "file": "sounds/small1a.wav"
+    },
+    "ragdoll:small1b": {
+      "file": "sounds/small1b.wav"
+    },
+    "ragdoll:small1c": {
+      "file": "sounds/small1c.wav"
+    },
+    "ragdoll:small1d": {
+      "file": "sounds/small1d.wav"
+    },
+    "ragdoll:small2a": {
+      "file": "sounds/small2a.wav"
+    },
+    "ragdoll:small2b": {
+      "file": "sounds/small2b.wav"
+    },
+    "ragdoll:small2c": {
+      "file": "sounds/small2c.wav"
+    },
+    "ragdoll:small2d": {
+      "file": "sounds/small2d.wav"
+    },
+    "ragdoll:small3a": {
+      "file": "sounds/small3a.wav"
+    },
+    "ragdoll:small3b": {
+      "file": "sounds/small3b.wav"
+    },
+    "ragdoll:small3c": {
+      "file": "sounds/small3c.wav"
+    },
+    "ragdoll:small4a": {
+      "file": "sounds/small4a.wav"
+    },
+    "ragdoll:small4b": {
+      "file": "sounds/small4b.wav"
+    },
+    "ragdoll:small4c": {
+      "file": "sounds/small4c.wav"
+    },
+    "ragdoll:small4d": {
+      "file": "sounds/small4d.wav"
+    },
+    "ragdoll:small4e": {
+      "file": "sounds/small4e.wav"
+    },
+    "ragdoll:medium1": {
+      "file": "sounds/medium1.wav"
+    },
+    "ragdoll:medium2": {
+      "file": "sounds/medium2.wav"
+    },
+    "ragdoll:medium3": {
+      "file": "sounds/medium3.wav"
+    },
+    "ragdoll:medium4a": {
+      "file": "sounds/medium4a.wav"
+    },
+    "ragdoll:medium4b": {
+      "file": "sounds/medium4b.wav"
+    },
+    "ragdoll:impact2": {
+      "file": "sounds/impact2.wav"
+    },
+    "ragdoll:impact3": {
+      "file": "sounds/impact3.wav"
+    },
+    "ragdoll:impact4": {
+      "file": "sounds/impact4.wav"
+    },
+    "ragdoll:impact5": {
+      "file": "sounds/impact5.wav"
+    },
+    "ragdoll:impact6": {
+      "file": "sounds/impact6.wav"
+    },
+    "ragdoll:impact7": {
+      "file": "sounds/impact7.wav"
+    },
+    "ragdoll:impact8": {
+      "file": "sounds/impact8.wav"
+    },
+    "ragdoll:snap1": {
+      "file": "sounds/snap1.wav"
+    },
+    "ragdoll:snap2": {
+      "file": "sounds/snap2.wav"
+    },
+    "ragdoll:snap3a": {
+      "file": "sounds/snap3a.wav"
+    },
+    "ragdoll:snap3b": {
+      "file": "sounds/snap3b.wav"
+    },
+    "ragdoll:snap4": {
+      "file": "sounds/snap4.wav"
+    },
+    "ragdoll:snap5a": {
+      "file": "sounds/snap5a.wav"
+    },
+    "ragdoll:snap5b": {
+      "file": "sounds/snap5b.wav"
+    },
+    "ragdoll:woosh1": {
+      "file": "sounds/woosh1.wav"
+    },
+    "ragdoll:woosh2": {
+      "file": "sounds/woosh2.wav"
+    },
+    "ragdoll:woosh3": {
+      "file": "sounds/woosh3.wav"
+    },
+    "ragdoll:woosh4": {
+      "file": "sounds/woosh4.wav"
+    },
+    "ragdoll:woosh5": {
+      "file": "sounds/woosh5.wav"
+    },
+    "ragdoll:woosh6": {
+      "file": "sounds/woosh6.wav"
+    },
+    "ragdoll:woosh7": {
+      "file": "sounds/woosh7.wav"
+    },
+    "ragdoll:woosh8": {
+      "file": "sounds/woosh8.wav"
+    },
+    "ragdoll:woosh9": {
+      "file": "sounds/woosh9.wav"
+    },
+    "ragdoll:impact": {
+      "file": "sounds/small1a.wav",
+      "volume": 1.0,
+      "variants": [
+        {
+          "profile": "ragdoll:small1a",
+          "weight": 1
+        },
+        {
+          "profile": "ragdoll:small1b",
+          "weight": 1
+        },
+        {
+          "profile": "ragdoll:small1c",
+          "weight": 1
+        },
+        {
+          "profile": "ragdoll:small1d",
+          "weight": 1
+        },
+        {
+          "profile": "ragdoll:small2a",
+          "weight": 1
+        },
+        {
+          "profile": "ragdoll:small2b",
+          "weight": 1
+        },
+        {
+          "profile": "ragdoll:small2c",
+          "weight": 1
+        },
+        {
+          "profile": "ragdoll:small2d",
+          "weight": 1
+        },
+        {
+          "profile": "ragdoll:small3a",
+          "weight": 1
+        },
+        {
+          "profile": "ragdoll:small3b",
+          "weight": 1
+        },
+        {
+          "profile": "ragdoll:small3c",
+          "weight": 1
+        },
+        {
+          "profile": "ragdoll:small4a",
+          "weight": 1
+        },
+        {
+          "profile": "ragdoll:small4b",
+          "weight": 1
+        },
+        {
+          "profile": "ragdoll:small4c",
+          "weight": 1
+        },
+        {
+          "profile": "ragdoll:small4d",
+          "weight": 1
+        },
+        {
+          "profile": "ragdoll:small4e",
+          "weight": 1
+        },
+        {
+          "profile": "ragdoll:medium1",
+          "weight": 1
+        },
+        {
+          "profile": "ragdoll:medium2",
+          "weight": 1
+        },
+        {
+          "profile": "ragdoll:medium3",
+          "weight": 1
+        },
+        {
+          "profile": "ragdoll:medium4a",
+          "weight": 1
+        },
+        {
+          "profile": "ragdoll:medium4b",
+          "weight": 1
+        },
+        {
+          "profile": "ragdoll:impact2",
+          "weight": 1
+        },
+        {
+          "profile": "ragdoll:impact3",
+          "weight": 1
+        },
+        {
+          "profile": "ragdoll:impact4",
+          "weight": 1
+        },
+        {
+          "profile": "ragdoll:impact5",
+          "weight": 1
+        },
+        {
+          "profile": "ragdoll:impact6",
+          "weight": 1
+        },
+        {
+          "profile": "ragdoll:impact7",
+          "weight": 1
+        },
+        {
+          "profile": "ragdoll:impact8",
+          "weight": 1
+        }
+      ]
+    },
+    "ragdoll:snap": {
+      "file": "sounds/snap1.wav",
+      "volume": 0.8,
+      "variants": [
+        {
+          "profile": "ragdoll:snap1",
+          "weight": 1
+        },
+        {
+          "profile": "ragdoll:snap2",
+          "weight": 1
+        },
+        {
+          "profile": "ragdoll:snap3a",
+          "weight": 1
+        },
+        {
+          "profile": "ragdoll:snap3b",
+          "weight": 1
+        },
+        {
+          "profile": "ragdoll:snap4",
+          "weight": 1
+        },
+        {
+          "profile": "ragdoll:snap5a",
+          "weight": 1
+        },
+        {
+          "profile": "ragdoll:snap5b",
+          "weight": 1
+        }
+      ]
+    },
+    "ragdoll:woosh": {
+      "file": "sounds/woosh1.wav",
+      "volume": 0.8,
+      "variants": [
+        {
+          "profile": "ragdoll:woosh1",
+          "weight": 1
+        },
+        {
+          "profile": "ragdoll:woosh2",
+          "weight": 1
+        },
+        {
+          "profile": "ragdoll:woosh3",
+          "weight": 1
+        },
+        {
+          "profile": "ragdoll:woosh4",
+          "weight": 1
+        },
+        {
+          "profile": "ragdoll:woosh5",
+          "weight": 1
+        },
+        {
+          "profile": "ragdoll:woosh6",
+          "weight": 1
+        },
+        {
+          "profile": "ragdoll:woosh7",
+          "weight": 1
+        },
+        {
+          "profile": "ragdoll:woosh8",
+          "weight": 1
+        },
+        {
+          "profile": "ragdoll:woosh9",
+          "weight": 1
+        }
+      ]
+    }
+  },
+  "effects": {
+    "ragdoll_audio": {
+      "id": "ragdoll:audio/foley",
+      "snap": {
+        "profile": "ragdoll:snap",
+        "radius": 24
+      },
+      "impact": {
+        "profile": "ragdoll:impact",
+        "radius": 18
+      },
+      "landing": null,
+      "woosh": {
+        "profile": "ragdoll:woosh",
+        "radius": 15
+      },
+      "min_speed": 1.2,
+      "full_speed": 8,
+      "cooldown": 0.14,
+      "landing_min_members": 8,
+      "pitch": [
+        0.94,
+        1.06
+      ]
+    }
+  }
+}

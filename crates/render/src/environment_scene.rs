@@ -363,6 +363,7 @@ mod tests {
             faces.push(Image {
                 file: format!("face-{i}.png"),
                 source: format!("face-{i}"),
+                package: None,
                 sha256: "0".repeat(64),
                 width: 1,
                 height: 1,

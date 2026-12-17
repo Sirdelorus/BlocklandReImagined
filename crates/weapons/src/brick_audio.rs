@@ -16,6 +16,11 @@ pub struct Policy {
     pub snap: Option<Response>,
     pub impact: Option<Response>,
     pub landing: Option<Response>,
+    /// A jointed body spinning fast enough to cut the air: the woosh the
+    /// foley hears while it turns. The client decides the spin that
+    /// counts; packs only name the sound.
+    #[serde(default)]
+    pub woosh: Option<Response>,
     /// Contact impulse divided by effective mass, in units/second.
     pub min_speed: f32,
     pub full_speed: f32,
@@ -26,9 +31,15 @@ pub struct Policy {
 }
 impl Policy {
     pub fn responses(&self) -> impl Iterator<Item = &Response> {
-        self.snap.iter().chain(&self.impact).chain(&self.landing)
+        self.snap
+            .iter()
+            .chain(&self.impact)
+            .chain(&self.landing)
+            .chain(&self.woosh)
     }
-    pub fn validate(&self) -> Result<()> {
+    /// `slot` names the effects field this policy answers for (`brick_debris_audio`
+    /// or `ragdoll_audio`), in the error.
+    pub fn validate(&self, slot: &str) -> Result<()> {
         ensure!(
             crate::add_on_of(&self.id).is_some()
                 && self.id.len() <= 256
@@ -53,7 +64,7 @@ impl Policy {
                     .all(|p| p.is_finite() && (0.8..=1.25).contains(p))
                 && self.pitch[0] <= self.pitch[1]
                 && (2..=1024).contains(&self.landing_min_members),
-            "Invalid brick_debris_audio: bounded profiles/radii, positive speed/cooldown and pitch range"
+            "Invalid {slot}: bounded profiles/radii, positive speed/cooldown and pitch range"
         );
         Ok(())
     }

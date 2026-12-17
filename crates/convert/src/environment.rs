@@ -203,6 +203,7 @@ pub fn convert_with_sky_bundle(
             images.push(Image {
                 file,
                 source,
+                package: None,
                 sha256: hash,
                 width: decoded.width(),
                 height: decoded.height(),

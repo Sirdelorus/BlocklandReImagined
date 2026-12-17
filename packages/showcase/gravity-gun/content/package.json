@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "id": "gravity-gun",
+  "version": "1.0.0",
+  "api": 1,
+  "name": "Gravity Gun",
+  "description": "Grab, drag, swing and fling players, corpses, vehicles and creatures, Garry's Mod style: a beam from the gun's muzzle grabs what you point at, with a glow, a bubble, sparks and sounds on every screen, and a held corpse dangles from the limb the beam grabbed (with the Ragdoll Add-On). Hold left click to grab, scroll to reel it in or out, let go to drop it or flick your view to throw it. In minigames what you throw hurts what it hits, so a thrown tank can crush someone. Type /gravitygun for one.",
+  "authors": ["Blockland ReImagined"],
+  "license": "CC0-1.0",
+  "provenance": { "source": "original" },
+  "companions": ["gravity-gun-rules"],
+  "client": {
+    "module": "client/main.wasm",
+    "capabilities": [
+      "render.layer",
+      "render.shader",
+      "audio",
+      "world.read",
+      "physics.local"
+    ],
+    "shaders": [
+      "client/beam.wgsl",
+      "client/field.wgsl",
+      "client/spark.wgsl"
+    ],
+    "sounds": [
+      "client/sounds/grab.wav",
+      "client/sounds/drop.wav",
+      "client/sounds/reach.wav"
+    ]
+  },
+  "provides": [
+    { "kind": "weapons", "id": "gravity-gun:weapons/main", "file": "assets/weapons.json" }
+  ]
+}

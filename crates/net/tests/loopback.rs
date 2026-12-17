@@ -56,6 +56,7 @@ fn session_with_sturdy(sturdy: &[&str]) -> Session {
         collision: collision.clone(),
         shape: shape.clone(),
         indestructible,
+        terrain: false,
         special: Default::default(),
         reflection: None,
         link: None,
@@ -3104,7 +3105,7 @@ async fn a_guest_hammers_their_own_bot_spawn_brick_after_rejoining() -> Result<(
             animation_aliases: Default::default(),
         },
         bri_sim::bot_kind::BotPack::from_json(include_bytes!(
-            "../../../packages/blockhead_bot/assets/bots.json"
+            "../../../packages/bot_blockhead/assets/bots.json"
         ))
         .unwrap()
         .bots,

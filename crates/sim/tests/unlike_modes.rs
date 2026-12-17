@@ -60,6 +60,7 @@ fn definitions() -> Definitions {
                 collision,
                 shape,
                 indestructible: false,
+                terrain: false,
                 special: Default::default(),
                 reflection: None,
                 link: None,
@@ -1154,6 +1155,54 @@ fn an_elimination_mode_decides_who_may_respawn_and_build() {
         "{refused:#}"
     );
     assert!(s.simulation().state().bricks.is_empty());
+}
+
+const QUIET_BEHAVIOUR: &str = r#"{
+  "schema_version": 1,
+  "script": "quiet.rhai",
+  "policies": ["suicide"]
+}"#;
+
+/// A rule that refuses with an empty reason is a silent refusal, the way
+/// v20 and v21's rules simply did nothing: the command fails and the player
+/// is told nothing (the SpeedKart mode's pre-race suicide gate uses this).
+#[test]
+fn an_empty_policy_reason_refuses_silently() {
+    let behaviour_manifest = manifest(
+        "quiet",
+        &[],
+        &[
+            ("behaviour", "quiet", "behaviour.json"),
+            ("script", "quiet", "quiet.rhai"),
+        ],
+    );
+    let mut s = mode(
+        "quiet",
+        &[Package {
+            id: "quiet",
+            side: Side::Server,
+            files: &[
+                ("package.json", &behaviour_manifest),
+                ("behaviour.json", QUIET_BEHAVIOUR),
+                ("quiet.rhai", "fn allow_suicide(player) { return \"\"; }"),
+            ],
+        }],
+    );
+    let a = s
+        .join("A".into(), Vec3::new(0.0, 0.05, 0.0), false)
+        .unwrap();
+    steps(&mut s, 60);
+    assert!(alive(&s, a));
+    let refused = s
+        .command(a, 1, Command::Suicide)
+        .expect_err("the silent refusal did not refuse");
+    assert_eq!(
+        format!("{refused:#}"),
+        "",
+        "a silent refusal must carry no reason"
+    );
+    steps(&mut s, 60);
+    assert!(alive(&s, a), "the silently refused player died anyway");
 }
 
 const TAG_BEHAVIOUR: &str = r#"{

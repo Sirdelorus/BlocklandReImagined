@@ -18,7 +18,7 @@
 //! so new controls must be accounted for.
 //!
 //! Each test runs on the made-up screens of `bri_ui::testing::screens_pack`
-//! and again, ignored, on the converted `content/ui-pack-004`.
+//! and again, ignored, on the converted `content/base/client/ui`.
 //! Run: cargo test -p bri-ui --test field_flow -- --nocapture
 //! `BRI_FIELD_FLOW_PRINT=1` prints the observed table for every control.
 use bri_ui::{
@@ -48,7 +48,7 @@ const EDITABLE: [&str; 5] = [
 ];
 
 /// Each body runs as `synthetic::<name>` on the made-up screens and as
-/// `content::<name>` (ignored) on the converted `content/ui-pack-004`.
+/// `content::<name>` (ignored) on the converted `content/base/client/ui`.
 macro_rules! synthetic_and_content {
     ($($body:ident),* $(,)?) => {
         mod synthetic {

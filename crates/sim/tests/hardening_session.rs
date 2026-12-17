@@ -64,6 +64,7 @@ fn definitions() -> Definitions {
                 collision,
                 shape,
                 indestructible: false,
+                terrain: false,
                 special: Default::default(),
                 reflection: None,
                 link: None,
@@ -1557,6 +1558,192 @@ fn minigame_with_building_disabled_refuses_plants() {
         "planted with building disabled: {planted:?}"
     );
     assert_eq!(g.bricks(), before);
+}
+
+/// Whether the player's ghost brick (the `tempBrick` others see) is out.
+fn ghost_out(g: &Game, owner: OwnerId) -> bool {
+    g.s.vitals()
+        .get(&owner)
+        .and_then(|v| v.ghost.clone())
+        .is_some()
+}
+
+/// Whether the player holds a mounted brick image.
+fn holds_brick_image(g: &Game, owner: OwnerId) -> bool {
+    g.s.snapshot()
+        .weapons
+        .images
+        .get(&owner)
+        .is_some_and(|images| {
+            images
+                .iter()
+                .any(|image| bri_sim::session::BRICK_HAND_IMAGES.contains(&image.image.as_str()))
+        })
+}
+
+/// V21's `updateEnableBuilding` (allGameScripts.cs:23141): turning
+/// building off in a running game deletes every member's ghost, unmounts
+/// the mounted brick image and reaches the client to empty the brick cart
+/// — while a player outside the game keeps their bricks, as only members
+/// are cleaned.
+#[test]
+fn minigame_building_toggle_cleans_members_and_spares_others() {
+    use bri_sim::session::{BrickHand, GhostBrick};
+    let mut g = Game::new(tooled());
+    let a = g.s.join("Ann".into(), A_SPAWN, false).unwrap();
+    let b = g.s.join("Bob".into(), B_SPAWN, false).unwrap();
+    let c =
+        g.s.join("Cat".into(), Vec3::new(-4.0, 0.05, 0.0), false)
+            .unwrap();
+    g.steps(60);
+    // The test pack carries no rocket launcher, so the game's loadout is
+    // empty; the toggles below do not touch it.
+    let base = Settings {
+        loadout: std::array::from_fn(|_| None),
+        ..Settings::default()
+    };
+    g.cmd(
+        a,
+        Command::MiniGame(MiniGameRequest::Create {
+            color: 0,
+            settings: base.clone(),
+        }),
+    )
+    .unwrap();
+    let game = g.s.minigame_views()[0].id;
+    g.cmd(b, Command::MiniGame(MiniGameRequest::Join { game }))
+        .unwrap();
+    g.steps(60);
+    // Members and an outsider pull bricks out, ghosts and all.
+    let hand = BrickHand {
+        stocked: true,
+        equipped: true,
+        ghost: true,
+    };
+    let ghost = || GhostBrick {
+        definition: "plate".into(),
+        position: [0.25, 0.3, 0.5],
+        quarter_turns: 0,
+        color: 0,
+        print: None,
+    };
+    for p in [a, b, c] {
+        g.cmd(p, Command::BrickHand(hand)).unwrap();
+        g.cmd(p, Command::GhostBrick(Some(ghost()))).unwrap();
+    }
+    g.steps(60);
+    for p in [a, b, c] {
+        assert!(ghost_out(&g, p), "no ghost out for {p:?}");
+        assert!(holds_brick_image(&g, p), "no brick image for {p:?}");
+    }
+    g.cmd(
+        a,
+        Command::MiniGame(MiniGameRequest::Configure {
+            settings: Settings {
+                enable_building: false,
+                ..base
+            },
+        }),
+    )
+    .unwrap();
+    g.steps(60);
+    // The toggle reached the members: the cart-clear notice went, the
+    // ghosts are gone and the brick images came off.
+    for p in [a, b] {
+        assert!(
+            g.log
+                .iter()
+                .any(|(o, n)| *o == p && matches!(n, Notice::BuildingCancelled)),
+            "no BuildingCancelled for {p:?}"
+        );
+        assert!(!ghost_out(&g, p), "the ghost survived for {p:?}");
+        assert!(
+            !holds_brick_image(&g, p),
+            "the brick image survived for {p:?}"
+        );
+    }
+    // Cat was outside the game: v21 cleans members only.
+    assert!(
+        !g.log
+            .iter()
+            .any(|(o, n)| *o == c && matches!(n, Notice::BuildingCancelled)),
+        "BuildingCancelled reached an outsider"
+    );
+    assert!(ghost_out(&g, c), "the outsider's ghost was deleted");
+    assert!(holds_brick_image(&g, c), "the outsider's brick was removed");
+}
+
+/// V21's `updateEnablePainting` (allGameScripts.cs:23177): turning
+/// painting off unmounts a held spray can — and only it. Building stays
+/// on, so the brick image and cart are untouched, and no cart-clear
+/// notice goes out: v21's `clientCmdSetPaintingDisabled` carries the flag
+/// alone.
+#[test]
+fn minigame_painting_toggle_unmounts_only_the_can() {
+    use bri_sim::session::BrickHand;
+    let mut g = Game::new(tooled());
+    let a = g.s.join("Ann".into(), A_SPAWN, false).unwrap();
+    let b = g.s.join("Bob".into(), B_SPAWN, false).unwrap();
+    g.steps(60);
+    // The test pack carries no rocket launcher, so the game's loadout is
+    // empty; the toggles below do not touch it.
+    let base = Settings {
+        loadout: std::array::from_fn(|_| None),
+        ..Settings::default()
+    };
+    g.cmd(
+        a,
+        Command::MiniGame(MiniGameRequest::Create {
+            color: 0,
+            settings: base.clone(),
+        }),
+    )
+    .unwrap();
+    let game = g.s.minigame_views()[0].id;
+    g.cmd(b, Command::MiniGame(MiniGameRequest::Join { game }))
+        .unwrap();
+    g.steps(60);
+    g.cmd(a, Command::UseSprayCan { color: 0 }).unwrap();
+    g.cmd(
+        b,
+        Command::BrickHand(BrickHand {
+            stocked: true,
+            equipped: true,
+            ghost: false,
+        }),
+    )
+    .unwrap();
+    g.steps(60);
+    let holds_can = |g: &Game| {
+        g.s.snapshot()
+            .weapons
+            .images
+            .get(&a)
+            .is_some_and(|images| images.iter().any(|image| image.image.contains("spraycan")))
+    };
+    assert!(holds_can(&g), "the spray can did not mount");
+    g.cmd(
+        a,
+        Command::MiniGame(MiniGameRequest::Configure {
+            settings: Settings {
+                enable_painting: false,
+                ..base
+            },
+        }),
+    )
+    .unwrap();
+    g.steps(60);
+    assert!(!holds_can(&g), "the can survived painting turning off");
+    assert!(
+        holds_brick_image(&g, b),
+        "painting is not building: Bob's brick came off"
+    );
+    assert!(
+        !g.log
+            .iter()
+            .any(|(_, n)| matches!(n, Notice::BuildingCancelled)),
+        "a cart clear went out on a painting toggle"
+    );
 }
 
 // ------------------------------------------------------------- voice chat

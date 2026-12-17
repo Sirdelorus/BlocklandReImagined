@@ -37,6 +37,14 @@ impl Drop for Root {
 }
 
 fn add_ons(name: &str, inputs: serde_json::Value) -> (Root, Arc<Catalog>) {
+    add_ons_with(name, inputs, json!([]))
+}
+
+fn add_ons_with(
+    name: &str,
+    inputs: serde_json::Value,
+    core_inputs: serde_json::Value,
+) -> (Root, Arc<Catalog>) {
     let root =
         Root(std::env::temp_dir().join(format!("bri-brick-inputs-{}-{name}", std::process::id())));
     let dir = root.0.join("probe");
@@ -54,6 +62,7 @@ fn add_ons(name: &str, inputs: serde_json::Value) -> (Root, Arc<Catalog>) {
         "schema_version": 1,
         "script": "main.rhai",
         "brick_inputs": inputs,
+        "core_brick_inputs": core_inputs,
         "commands": [
             { "name": "ping", "args": ["int"] },
             { "name": "steal", "args": ["int"] },
@@ -110,6 +119,7 @@ fn session() -> Session {
                 collision,
                 shape,
                 indestructible: false,
+                terrain: false,
                 special: Default::default(),
                 reflection: None,
                 link: None,
@@ -238,6 +248,66 @@ fn rows_on_an_add_ons_input_run_when_its_rules_fire_it() {
             s.package_diagnostics()
         );
     }
+}
+
+#[test]
+fn a_declared_core_brick_input_fires_without_being_registered() {
+    // V21's Bot_Hole fires the engine's own onBotReachBrick rows when its
+    // emulated GoTo arrives: the name belongs to the catalog, so the package
+    // names it in `core_brick_inputs` instead of declaring an input that the
+    // engine already has (which install would refuse as taken).
+    let (_root, add_ons) = add_ons_with("core-fire", json!([]), json!(["onActivate"]));
+    let mut s = session();
+    s.set_event_catalog(bri_events::testing::catalog(), Vec::new())
+        .unwrap();
+    s.install_packages(add_ons, None).unwrap();
+
+    let builder = s
+        .join("Builder".into(), Vec3::new(5.0, 0.05, 0.0), false)
+        .unwrap();
+    steps(&mut s, &[builder], 10);
+    let Reply::Planted(brick) = s
+        .command(
+            builder,
+            1,
+            Command::Plant {
+                definition: "plate".into(),
+                position: [5.0, 0.3, -3.0],
+                quarter_turns: 0,
+                color: 0,
+            },
+        )
+        .unwrap()
+    else {
+        panic!("expected a plant")
+    };
+    let row = EventRow {
+        conditions: vec![],
+        preserved: None,
+        enabled: true,
+        input: "onActivate".into(),
+        delay_ms: 0,
+        target: EventTarget::Slot(bri_events::Slot::SelfBrick),
+        output: "setColor".into(),
+        params: vec![EventValue::Color(1)],
+    };
+    s.edit_brick(builder, brick, Edit::Events(vec![row]))
+        .unwrap();
+
+    // `steal` fires onActivate; without a core declaration it is refused (the
+    // test below), with one the catalog's own row runs.
+    run(&mut s, builder, 2, "steal", brick).unwrap();
+    steps(&mut s, &[builder], 2);
+    assert_eq!(
+        s.simulation().state().bricks[&brick].color,
+        1,
+        "the core row ran"
+    );
+    assert!(
+        s.package_diagnostics().is_empty(),
+        "{:?}",
+        s.package_diagnostics()
+    );
 }
 
 #[test]

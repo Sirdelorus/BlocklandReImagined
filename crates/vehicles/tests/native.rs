@@ -56,8 +56,17 @@ fn step(v: &mut VehiclesWorld, w: &mut PhysicsWorld, n: usize, water: Option<f32
 #[ignore = "requires generated v20 content"]
 fn native_catalog_assets_and_authored_values() {
     let p = common::content_pack();
-    p.verify_assets(common::content_dir()).unwrap();
-    assert_eq!(p.definitions.len(), 11);
+    // The merged pack stamps every asset with its package's dir; each
+    // part's own `vehicles.json` verifies its assets against its folder.
+    for (_key, dir) in common::content_parts() {
+        Pack::load(dir.join("vehicles.json"))
+            .unwrap()
+            .verify_assets(dir)
+            .unwrap();
+    }
+    // Eleven native vehicles plus the `steel-ball` Add-On's own: the
+    // merged catalog is every provider's, not the base pack's alone.
+    assert_eq!(p.definitions.len(), 12);
     assert_eq!(p.animation_aliases.len(), 39);
     let jeep = p
         .definitions
@@ -615,6 +624,33 @@ fn rejects_invalid_native_data_and_fixed_rate(f: &Fixture) {
     assert!(p.validate().is_err());
     let mut p = f.pack.clone();
     p.definitions[0].id = p.definitions[1].id.clone();
+    assert!(p.validate().is_err());
+    let mut p = f.pack.clone();
+    p.definitions[0].downforce = -1.;
+    assert!(p.validate().is_err());
+    let mut p = f.pack.clone();
+    p.definitions[0].brake_assist = 1.5;
+    assert!(p.validate().is_err());
+    let mut p = f.pack.clone();
+    p.definitions[0].drift = Some(schema::Drift {
+        min_speed: -1.,
+        grip: 0.5,
+        brake: None,
+    });
+    assert!(p.validate().is_err());
+    let mut p = f.pack.clone();
+    p.definitions[0].drift = Some(schema::Drift {
+        min_speed: 10.,
+        grip: 1.5,
+        brake: None,
+    });
+    assert!(p.validate().is_err());
+    let mut p = f.pack.clone();
+    p.definitions[0].drift = Some(schema::Drift {
+        min_speed: 10.,
+        grip: 0.5,
+        brake: Some(1.5),
+    });
     assert!(p.validate().is_err());
     let (mut v, mut w) = setup(f);
     w.integration_parameters.dt = 1. / 60.;
@@ -1192,6 +1228,42 @@ fn runover_needs_speed_but_always_pushes_and_skips_player_type_mounts(f: &Fixtur
         v.drain_intents().is_empty(),
         "horses do not run players over"
     );
+}
+}
+on_both! {
+/// The run-over intent carries the vehicle's own speed whatever the damage
+/// rule made of it: a `shove_speed` gate bowls players over below the damage
+/// threshold, so the speed must arrive whole.
+fn runover_intents_carry_the_speed_for_the_shove_gate(f: &Fixture) {
+    // Driven past `runover_speed`: the speed and its damage together.
+    let d = f.definition(f.car);
+    assert!(10. > d.runover_speed && d.runover_damage > 0.);
+    let damage_scale = d.runover_damage;
+    let (mut v, mut w) = setup(f);
+    spawn(&mut v, &mut w, f.car, 3.);
+    mount(&mut v, &w, 0);
+    let (_, b) = w.bodies.iter_mut().find(|(_, b)| b.is_dynamic()).unwrap();
+    b.set_linvel(Vec3::new(10., 0., 0.), true);
+    v.player_contact(&w, VehicleId(1), OccupantId(99), [0.; 3])
+        .unwrap();
+    let driven = v.drain_intents().into_iter().find_map(|i| match i {
+        Intent::RunOver { speed, damage, .. } => Some((speed, damage)),
+        _ => None,
+    });
+    assert_eq!(driven, Some((10., 10. * damage_scale)));
+    // Undriven under `runover_speed` plus 2: no damage, but the speed still
+    // arrives — the shove gate reads it against its own threshold.
+    let (mut v, mut w) = setup(f);
+    spawn(&mut v, &mut w, f.car, 3.);
+    let (_, b) = w.bodies.iter_mut().find(|(_, b)| b.is_dynamic()).unwrap();
+    b.set_linvel(Vec3::new(5., 0., 0.), true);
+    v.player_contact(&w, VehicleId(1), OccupantId(99), [0.; 3])
+        .unwrap();
+    let idle = v.drain_intents().into_iter().find_map(|i| match i {
+        Intent::RunOver { speed, damage, .. } => Some((speed, damage)),
+        _ => None,
+    });
+    assert_eq!(idle, Some((5., 0.)));
 }
 }
 on_both! {

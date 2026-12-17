@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 
 pub const MAX_OBJECTIVES: usize = 8;
 pub const MAX_DESTINATIONS: usize = 8;
+/// Extra turns after a drive offer's exit. Limits per-driver work on every tick.
+pub const MAX_ROAD_PREVIEW: usize = 3;
 const MAX_TEXT_BYTES: usize = 8192;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -16,6 +18,7 @@ pub enum DesiredState {
     CarryReturn(CarryReturn),
     Work(Work),
     Guard(Guard),
+    Drive(Drive),
 }
 
 /// Most bots that may work or guard one offer at once.
@@ -52,6 +55,34 @@ pub struct Work {
     #[serde(default = "one")]
     pub claimants: u8,
     /// The rules' priority among offers.
+    #[serde(default = "unit")]
+    pub weight: f32,
+}
+
+/// Reach a place in a specific ground vehicle. The mode identifies the
+/// next section of road and observes progress through its own rules.
+/// Entering the approach area alone never awards progress.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Drive {
+    pub id: String,
+    pub vehicle: u64,
+    pub at: [f32; 3],
+    /// On a straight jump, the edge of a ramp or a level road above
+    /// a lower deck. Allow room at the destination to land and stop.
+    #[serde(default)]
+    pub launch: Option<[f32; 3]>,
+    /// The next point on a road through `at`. The driver may carry speed
+    /// through this point. Omitting it asks for a normal destination.
+    #[serde(default)]
+    pub exit: Option<[f32; 3]>,
+    /// Upcoming road points beyond the exit, in driving order. Advisory only.
+    #[serde(default)]
+    pub lookahead: Vec<[f32; 3]>,
+    /// Optional takeoff on the following leg, between at and exit.
+    #[serde(default)]
+    pub next_launch: Option<[f32; 3]>,
+    pub completion: CounterBinding,
     #[serde(default = "unit")]
     pub weight: f32,
 }
@@ -221,10 +252,11 @@ fn id(value: u64) -> bool {
     value > 0 && value <= i64::MAX as u64
 }
 
-fn place(at: &[f32; 3], radius: f32) -> bool {
+fn position(at: &[f32; 3]) -> bool {
     at.iter().all(|c| c.is_finite() && c.abs() <= 1.0e6)
-        && radius.is_finite()
-        && (0.25..=MAX_WORK_RADIUS).contains(&radius)
+}
+fn place(at: &[f32; 3], radius: f32) -> bool {
+    position(at) && radius.is_finite() && (0.25..=MAX_WORK_RADIUS).contains(&radius)
 }
 fn binding(b: &CounterBinding) -> bool {
     state_key(&b.key) && b.path.len() <= 4 && b.path.iter().all(|p| text(p))
@@ -245,12 +277,55 @@ impl DesiredState {
             Self::CarryReturn(goal) => &goal.id,
             Self::Work(work) => &work.id,
             Self::Guard(guard) => &guard.id,
+            Self::Drive(drive) => &drive.id,
         }
     }
     pub fn validate(&self) -> Result<usize, String> {
         match self {
             Self::CarryReturn(goal) => goal.validate(),
             Self::Work(work) => work.validate(),
+            Self::Drive(drive) => {
+                if !id(drive.vehicle)
+                    || !text(&drive.id)
+                    || !position(&drive.at)
+                    || drive.exit.is_some_and(|exit| {
+                        !position(&exit) || (exit[0] == drive.at[0] && exit[2] == drive.at[2])
+                    })
+                    || drive.launch.is_some_and(|lip| {
+                        !position(&lip) || (lip[0] == drive.at[0] && lip[2] == drive.at[2])
+                    })
+                    || !share(1, drive.weight)
+                {
+                    return Err("invalid driving destination".into());
+                }
+                if drive.lookahead.len() > MAX_ROAD_PREVIEW
+                    || (drive.exit.is_none()
+                        && (!drive.lookahead.is_empty() || drive.next_launch.is_some()))
+                {
+                    return Err(
+                        "road preview requires an exit and at most three further points".into(),
+                    );
+                }
+                let mut last = drive.exit.unwrap_or(drive.at);
+                for point in &drive.lookahead {
+                    if !position(point) || (last[0] == point[0] && last[2] == point[2]) {
+                        return Err("invalid road preview".into());
+                    }
+                    last = *point;
+                }
+                if let (Some(lip), Some(end)) = (drive.next_launch, drive.exit) {
+                    let dx = end[0] - drive.at[0];
+                    let dz = end[2] - drive.at[2];
+                    let along = (lip[0] - drive.at[0]) * dx + (lip[2] - drive.at[2]) * dz;
+                    if !position(&lip) || along <= 0. || along >= dx * dx + dz * dz {
+                        return Err("takeoff must lie ahead on the next leg".into());
+                    }
+                }
+                if drive.completion.scope != CounterScope::Player || !binding(&drive.completion) {
+                    return Err("driving progress must be a player counter".into());
+                }
+                Ok(drive.id.len() + binding_bytes(&drive.completion))
+            }
             Self::Guard(guard) => {
                 if !text(&guard.id) || !place(&guard.at, guard.radius) {
                     return Err("guard identity or place is invalid".into());
@@ -426,6 +501,27 @@ mod tests {
     }
     fn parse(value: serde_json::Value) -> Result<Vec<DesiredState>, String> {
         decode(&rhai::serde::to_dynamic(value).unwrap())
+    }
+    #[test]
+    fn road_preview_is_bounded_and_never_stands_in_for_a_destination() {
+        let drive = json!({"kind":"drive","vehicle":4,"id":"delivery","at":[2,1,0],
+            "exit":[24,0,0],"next_launch":[8,2,0],"lookahead":[[30,0,0],[31,0,5],[35,0,5]],
+            "completion":{"scope":"player","key":"received"}});
+        assert!(parse(json!([drive])).is_ok());
+        for (key, value) in [
+            ("exit", json!(null)),
+            ("next_launch", json!([25, 0, 0])),
+            ("lookahead", json!([[24, 1, 0]])),
+            (
+                "lookahead",
+                json!([[30, 0, 0], [31, 0, 5], [35, 0, 5], [41, 0, 1]]),
+            ),
+            ("lookahead", json!([[30, 0, 1000001]])),
+        ] {
+            let mut invalid = drive.clone();
+            invalid[key] = value;
+            assert!(parse(json!([invalid])).is_err(), "{key}");
+        }
     }
     fn work() -> serde_json::Value {
         json!({"kind":"work","id":"valve:primary","at":[1.0,2.0,3.0],"radius":1.5,

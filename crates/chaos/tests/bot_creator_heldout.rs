@@ -166,7 +166,7 @@ impl Game {
         s.set_item_bounds(Default::default()).unwrap();
         let (vehicles, _) = fixture::synthetic_vehicles().unwrap();
         let mut kinds = bri_sim::bot_kind::BotPack::from_json(include_bytes!(
-            "../../../packages/blockhead_bot/assets/bots.json"
+            "../../../packages/bot_blockhead/assets/bots.json"
         ))
         .unwrap()
         .bots;

@@ -122,6 +122,12 @@ fn drain() -> Option<File> {
     tee.done.recv_timeout(DRAIN_WAIT).ok()
 }
 
+/// Whether the tee is currently routing every stderr line into the session
+/// log: installed by [`tee_stderr`], taken again by [`drain`] at the end.
+pub(crate) fn teed() -> bool {
+    TEE.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+}
+
 /// Deliver everything written so far and stop teeing (the program's end).
 pub(crate) fn finish() {
     drain();

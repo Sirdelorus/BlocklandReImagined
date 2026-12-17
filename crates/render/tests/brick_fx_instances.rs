@@ -103,7 +103,7 @@ fn chrome_on_a_moved_instance_matches_the_brick_built_in_place() -> Result<()> {
     })?;
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
     let (width, height) = (128u32, 128u32);
-    let mut renderer = SceneRenderer::with_settings(&device, format, 1, None);
+    let mut renderer = SceneRenderer::with_settings(&device, format, 1, None, false);
     let chrome = BrickFx::new(2, 0)?;
     let half = Vec3::splat(0.5);
     let at = Vec3::new(40.0, 3.0, -30.0);

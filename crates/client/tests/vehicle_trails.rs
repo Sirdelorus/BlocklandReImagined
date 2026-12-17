@@ -234,6 +234,8 @@ impl Viewer {
                 turret_broken: false,
                 scale: 1.0,
                 lights: false,
+                powered_off: false,
+                stereo: None,
             },
         )]);
         let tick = pose.tick as f64;

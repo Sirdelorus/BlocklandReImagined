@@ -7,7 +7,10 @@ use bri_content::{
     effects::Library,
     scene::{Kind, Scene},
 };
-use bri_package::{environment::Environment, packages::PackageSet};
+use bri_package::{
+    environment::Environment,
+    packages::{PackageSet, package_dir},
+};
 use bri_ui::{
     api::{BrickInfo, Choice, DatablockMenus, IconRef, MapInfo, PaintDivision},
     pack::Pack,
@@ -29,8 +32,6 @@ const GEOMETRY_LIMIT: u64 = 256 * 1024 * 1024;
 /// A native model of a map bundle (a whole level is one model, 1.6 million
 /// triangles in the largest so far).
 const MAP_GEOMETRY_LIMIT: u64 = 1024 * 1024 * 1024;
-
-pub use bri_sim::map::LOADABLE_MAPS;
 
 /// How a source checkout creates or refreshes its content (tools/bootstrap.py).
 pub const REGENERATE_HINT: &str = "If content packs are missing or out of date, regenerate them from a source checkout with: python tools/bootstrap.py --v20 \"<Blockland v20 folder>\" (docs/content-regeneration.md)";
@@ -54,8 +55,10 @@ pub struct ContentPaths {
     pub ui_image_extras: Vec<(String, PathBuf)>,
     /// Each Add-On's bot kinds file (`content_identity::bot_providers`).
     pub bot_extras: Vec<(String, PathBuf)>,
-    /// The base game's converted map bundle.
-    pub map_bundle: PathBuf,
+    /// The base game's converted map bundle, when a package fills the
+    /// `map_bundle` role. Vanilla maps may live entirely in Add-On folders,
+    /// and then no package fills it.
+    pub map_bundle: Option<PathBuf>,
     /// Every map this content can load: the base bundle's and each
     /// enabled Add-On's ([`bri_sim::map_catalog`]).
     pub maps: bri_sim::map_catalog::MapCatalog,
@@ -73,7 +76,11 @@ pub struct ContentPaths {
     pub weapons: PathBuf,
     pub item_presentation: PathBuf,
     pub weapon_debris: PathBuf,
-    pub vehicles: PathBuf,
+    /// The base game's converted vehicles pack, when a package fills the
+    /// `vehicles` role. The vehicles may live entirely in Add-On folders
+    /// (the hollowed base stub was removed 2026-12-15), and then no
+    /// package fills it.
+    pub vehicles: Option<PathBuf>,
     pub events: PathBuf,
     pub tutorial: PathBuf,
     /// What every Host, Join and Change Map of this content builds alike,
@@ -106,6 +113,10 @@ pub struct WorldEntry {
     pub map_id: String,
     /// Validated package-local native filename, not an original BLS path.
     pub file: String,
+    /// The provider pack's directory; `file` resolves against it (the
+    /// `worlds` role pack, or an add-on carrying its own reference-world
+    /// index).
+    pub root: PathBuf,
     pub brick_count: usize,
     pub loadable: bool,
     /// Whether the conversion brought the save's picture along
@@ -139,6 +150,10 @@ pub struct ClientContent<P = Rc<Pack>> {
     pub vehicles: bri_vehicles::Pack,
     /// Music-brick loops: (sound id, display name).
     pub music: Vec<(String, String)>,
+    /// The drop-in tracks scanned from the content root's `addons/music` folder at
+    /// load: what [`music`](Self::music) gained beyond the audio pack, by
+    /// id, name and file, for the audio to decode when a track first plays.
+    pub music_folder: Vec<bri_package::music_folder::Track>,
     /// Wrench event catalog and the sounds `playSound` may use.
     pub events: bri_events::Catalog,
     pub event_sounds: Vec<(String, String)>,
@@ -164,6 +179,7 @@ impl<P> ClientContent<P> {
             item_physics,
             vehicles,
             music,
+            music_folder,
             events,
             event_sounds,
             warnings,
@@ -184,6 +200,7 @@ impl<P> ClientContent<P> {
             item_physics,
             vehicles,
             music,
+            music_folder,
             events,
             event_sounds,
             warnings,
@@ -342,8 +359,17 @@ impl ContentPaths {
             missing.join(", ")
         );
         let role = |role: &str| packages.role_dir(&root, role);
+        let weapons = role("weapons")?;
+        // The item-presentation pack was merged into the weapons pack: when its
+        // role is absent, presentation.json and its models/textures share the
+        // weapons directory.
+        let item_presentation = role("item_presentation").unwrap_or_else(|_| weapons.clone());
+        // The weapon-debris pack was merged into the weapons pack: when its
+        // role is absent, pack.json and its shell models/textures
+        // share the weapons directory.
+        let weapon_debris = role("weapon_debris").unwrap_or_else(|_| weapons.clone());
         Ok(Self {
-            map_bundle: role("map_bundle")?,
+            map_bundle: role("map_bundle").ok(),
             maps: bri_net::map_content::catalog(&root, packages)?,
             brick_catalog: role("brick_catalog")?,
             geometry: role("geometry")?,
@@ -356,10 +382,10 @@ impl ContentPaths {
             audio: role("audio")?,
             weather: role("weather")?,
             foliage: role("foliage")?,
-            weapons: role("weapons")?,
-            item_presentation: role("item_presentation")?,
-            weapon_debris: role("weapon_debris")?,
-            vehicles: role("vehicles")?,
+            weapons,
+            item_presentation,
+            weapon_debris,
+            vehicles: role("vehicles").ok(),
             events: role("events")?,
             tutorial: role("tutorial")?,
             environments: role("environments").ok(),
@@ -465,8 +491,13 @@ impl ContentPaths {
             part.verify_assets(abs)?;
             parts.push((dir.clone(), part));
         }
-        let (pack, problems) =
-            bri_vehicles::Pack::load(self.vehicles.join("vehicles.json"))?.merge(parts);
+        // No package fills the `vehicles` role (the hollowed base stub was
+        // removed 2026-12-15): the merged view is the Add-Ons' alone.
+        let base = match &self.vehicles {
+            Some(dir) => bri_vehicles::Pack::load(dir.join("vehicles.json"))?,
+            None => bri_vehicles::Pack::empty(),
+        };
+        let (pack, problems) = base.merge(parts);
         pack.validate()?;
         Ok((pack, problems))
     }
@@ -514,6 +545,14 @@ impl ContentPaths {
             world_id.is_none() || palette.is_none(),
             "Cannot replace a saved world's colorset"
         );
+        // Old saves and menu rules name vanilla maps by their v20 mission
+        // ids; the loaders match a bundle's scenes by the catalog's exact
+        // id, so normalize here — the one boundary every loaded world
+        // crosses.
+        let map_id = self
+            .maps
+            .canonical_id(map_id)
+            .with_context(|| format!("Unknown native map {map_id}"))?;
         let root = self.maps.root(map_id)?;
         let bundle = load_bundle(root)?;
         let entry = bundle
@@ -524,22 +563,31 @@ impl ContentPaths {
         validate_scene(root, entry, &bundle)?;
         validate_catalog(self)?;
         Ok(if let Some(id) = world_id {
-            let index = world_index(&self.worlds)?;
-            let entry = index
+            let (saves, bundled) = self.world_entries()?;
+            let entry = saves
                 .iter()
+                .chain(bundled.iter())
                 .find(|w| w.id == id)
                 .context("Unknown native reference-world ID")?;
             ensure!(
-                entry.map_id == map_id,
+                self.maps.canonical_id(&entry.map_id) == Some(map_id),
                 "Reference world belongs to another map: {}",
                 entry.name
             );
             let path = file(
-                &self.worlds,
+                &entry.root,
                 &entry.file,
                 bri_world::persistence::MAX_SAVE_BYTES,
             )?;
-            let world = bri_world::persistence::load(&path)?;
+            let mut world = bri_world::persistence::load(&path)?;
+            // The save names its map by whatever id it was written with
+            // (a v20 mission id for old builds); the catalog's id is
+            // canonical from here on.
+            let saved = self
+                .maps
+                .canonical_id(&world.map_id)
+                .with_context(|| format!("Saved world names unknown map {}", world.map_id))?;
+            world.map_id = saved.to_string();
             ensure!(
                 world.map_id == map_id && world.bricks.len() == entry.brick_count,
                 "Native reference world metadata disagrees with its index"
@@ -629,9 +677,15 @@ impl ClientContent {
         }
         let item_physics = paths.item_physics(&weapons)?;
         let mut schema = load_ui_schema(&paths.ui_pack)?;
-        install_death_icons(&mut schema, &weapons.pack, &paths.weapons)?;
+        install_death_icons(&mut schema, &weapons.pack, &paths.root, &paths.weapons)?;
         let paint = palette(&schema)?;
-        let bundle = load_bundle(&paths.map_bundle)?;
+        // The base bundle, while a package fills the `map_bundle` role;
+        // once the vanilla maps live entirely in Add-On folders there is
+        // no bundle, and the folders' maps are all there is.
+        let base_bundle = match &paths.map_bundle {
+            Some(map_bundle) => Some(load_bundle(map_bundle)?),
+            None => None,
+        };
         let mut maps = Vec::new();
         let mut warnings = vec![
             "All 14 reference maps load native architecture, fixtures and water; Tutorial behavior, weather, foliage and full gameplay fidelity remain required.".into(),
@@ -640,36 +694,27 @@ impl ClientContent {
             "Reference worlds include installed sample/community builds; their index is not vanilla certification.".into(),
             "Terrain streams around the camera and bodies at full detail with classic detail/emboss passes; underwater presentation and dynamic map-object behavior remain pending.".into(),
         ];
-        for entry in &bundle.maps {
-            if !LOADABLE_MAPS.contains(&entry.id.as_str()) {
-                warnings.push(format!(
-                    "Native bundle map retained but not integrated: {}",
-                    entry.id
-                ));
-                continue;
+        // The base bundle's maps in the list. A bundle holds nothing but
+        // integrated maps, so every entry loads and none is filtered.
+        if let (Some(map_bundle), Some(bundle)) = (&paths.map_bundle, base_bundle.as_ref()) {
+            for entry in &bundle.maps {
+                validate_scene(map_bundle, entry, bundle)?;
+                let legacy = entry.id.strip_prefix("v20/").unwrap_or(&entry.id);
+                let display = schema
+                    .maps
+                    .iter()
+                    .find(|m| m.mission.eq_ignore_ascii_case(legacy));
+                let preview = display
+                    .and_then(|m| m.preview.clone())
+                    .filter(|id| schema.images.contains_key(id))
+                    .map_or(IconRef::None, IconRef::Pack);
+                maps.push(MapInfo {
+                    id: entry.id.clone(),
+                    name: entry.name.clone(),
+                    description: display.map(|m| m.description.clone()).unwrap_or_default(),
+                    preview,
+                });
             }
-            validate_scene(&paths.map_bundle, entry, &bundle)?;
-            let legacy = entry.id.strip_prefix("v20/").unwrap_or(&entry.id);
-            let display = schema
-                .maps
-                .iter()
-                .find(|m| m.mission.eq_ignore_ascii_case(legacy));
-            let preview = display
-                .and_then(|m| m.preview.clone())
-                .filter(|id| schema.images.contains_key(id))
-                .map_or(IconRef::None, IconRef::Pack);
-            maps.push(MapInfo {
-                id: entry.id.clone(),
-                name: entry.name.clone(),
-                description: display.map(|m| m.description.clone()).unwrap_or_default(),
-                preview,
-            });
-        }
-        for expected in LOADABLE_MAPS {
-            ensure!(
-                maps.iter().any(|m| m.id == *expected),
-                "Required integrated map missing: {expected}"
-            );
         }
         // Add-On maps follow the base game's, named by their own bundles.
         for source in paths.maps.iter().filter(|m| m.package.is_some()) {
@@ -689,11 +734,25 @@ impl ClientContent {
                 entry.preview.as_ref(),
                 &mut warnings,
             );
+            // A vanilla map now living in its Add-On folder keeps the
+            // description the UI pack wrote for it: the pack names the
+            // mission v20-relative (`Add-Ons/Map_Bedroom/bedroom.mis`), so
+            // match it against the folder's own package name. A map no
+            // pack describes stays "Add-On <package>" — player-facing,
+            // never "package".
+            let described = source.package.as_deref().and_then(|package| {
+                let prefix = format!("add-ons/{}/", package.to_ascii_lowercase());
+                schema
+                    .maps
+                    .iter()
+                    .find(|m| m.mission.to_ascii_lowercase().starts_with(&prefix))
+            });
             maps.push(MapInfo {
                 id: source.id.clone(),
                 name: source.name.clone(),
-                // Player-facing: "Add-On", never "package".
-                description: format!("Add-On {}", source.package.as_deref().unwrap_or_default()),
+                description: described.map(|m| m.description.clone()).unwrap_or_else(|| {
+                    format!("Add-On {}", source.package.as_deref().unwrap_or_default())
+                }),
                 preview,
             });
         }
@@ -790,9 +849,12 @@ impl ClientContent {
                 })
                 .collect(),
         );
-        let worlds = world_index(&paths.worlds)?;
-        let bundled_saves = bundled_index(&paths.worlds)?;
-        if !bundle.unresolved_textures.is_empty() {
+        // Every provider pack's index, merged: the `worlds` role pack first,
+        // then add-ons carrying their own reference-world saves.
+        let (worlds, bundled_saves) = paths.world_entries()?;
+        if let Some(bundle) = &base_bundle
+            && !bundle.unresolved_textures.is_empty()
+        {
             warnings.push(format!(
                 "Map bundle reports {} unresolved textures",
                 bundle.unresolved_textures.len()
@@ -803,13 +865,22 @@ impl ClientContent {
         vehicle_problems
             .into_iter()
             .for_each(crate::add_on_health::report);
-        let music = music_choices(&paths.audio)?;
+        let music_folder = dropin_music(&paths.root, &paths.audio);
+        let mut music = music_choices(&paths.audio)?;
+        for track in &music_folder {
+            // The audio pack's own ids never carry the `music:` prefix,
+            // but a track named alike is listed once, the pack's first.
+            if !music.iter().any(|(id, _)| id == &track.id) {
+                music.push((track.id.clone(), track.name.clone()));
+            }
+        }
         let event_sounds = event_sound_choices(&paths.audio)?;
         let events = bri_events::Catalog::load(paths.events.join("catalog.json"))
             .context("Loading the wrench event catalog")?;
         Ok(Self {
             vehicles,
             music,
+            music_folder,
             events,
             event_sounds,
             ui_pack: Rc::new(Pack::from_parts(schema, paths.ui_pack.clone())),
@@ -954,6 +1025,26 @@ fn music_choices(audio: &Path) -> Result<Vec<(String, String)>> {
             Some((t.sound, name.replace('_', " ").trim().to_string()))
         })
         .collect())
+}
+
+/// The drop-in tracks in the content root's `addons/music` folder: every playable
+/// file the audio pack does not manage, named by its path. Problems are
+/// warned by name — a personal folder never fails the load, and its
+/// warnings stay out of the counted fallbacks, which the push gate polices
+/// against stock content.
+pub fn dropin_music(root: &Path, audio: &Path) -> Vec<bri_package::music_folder::Track> {
+    let manifest = file(audio, "manifest.json", INDEX_LIMIT)
+        .and_then(|path| read_json(&path, INDEX_LIMIT))
+        .unwrap_or_default();
+    let scan =
+        bri_package::music_folder::scan(root, &bri_package::music_folder::pack_managed(&manifest));
+    for problem in &scan.problems {
+        bri_console::warn(format!(
+            "Music folder {}: {}",
+            problem.relative, problem.reason
+        ));
+    }
+    scan.tracks
 }
 
 fn load_bundle(root: &Path) -> Result<Bundle> {
@@ -1138,9 +1229,12 @@ fn validate_catalog(paths: &ContentPaths) -> Result<Catalog> {
 
 /// Kill messages name add-on death icons (`AddDamageType`) that live in the
 /// weapon pack as original bytes; the UI draws them beside its own images.
+/// `content_root` is the content directory the merged packages' stamped
+/// `dir`s are relative to; `root` is the base weapons pack's own directory.
 fn install_death_icons(
     schema: &mut UiPack,
     weapons: &bri_weapons::Pack,
+    content_root: &Path,
     root: &Path,
 ) -> Result<()> {
     for (key, id) in weapons
@@ -1161,7 +1255,7 @@ fn install_death_icons(
                 .and_then(|r| Some((r, r.native_file.as_deref()?)))
                 .with_context(|| format!("Weapon pack lacks death icon {id}"))?;
             let path = file(
-                &bri_weapons::resource_root(root, resource),
+                &bri_weapons::resource_root(content_root, root, resource),
                 native,
                 INDEX_LIMIT,
             )?;
@@ -1191,7 +1285,7 @@ fn install_death_icons(
             .and_then(|r| {
                 let dir = r.package.as_ref()?;
                 Some(bri_package::library::add_on_label(
-                    &bri_weapons::resource_root(root, r),
+                    &bri_weapons::resource_root(content_root, root, r),
                     dir,
                 ))
             })
@@ -1501,46 +1595,113 @@ fn palette(pack: &UiPack) -> Result<Vec<PaintDivision>> {
     Ok(paint)
 }
 
-/// The map a v20 `saves/<folder>/` belongs to. v20 names the folder after the
+/// The map a v20 `saves/<folder>/` belongs to, by the v20 mission id the
+/// saves and rules still name it by. v20 names the folder after the
 /// mission's `saveName`, which every Slate variant shares with Slate and the
 /// dark rooms share with their lit ones, so the base map stands for them.
+/// Wherever the map lives now — base bundle or Add-On folder — the map
+/// catalog resolves these ids to it.
 pub fn map_for_save_folder(folder: &str) -> Option<&'static str> {
     Some(match folder.to_ascii_lowercase().as_str() {
-        "bedroom" => LOADABLE_MAPS[0],
-        "kitchen" => LOADABLE_MAPS[1],
-        "slopes" => LOADABLE_MAPS[2],
-        "slate" => LOADABLE_MAPS[3],
+        "bedroom" => "v20/add-ons/map_bedroom/bedroom.mis",
+        "kitchen" => "v20/add-ons/map_kitchen/kitchen.mis",
+        "slopes" => "v20/add-ons/map_slopes/slopes.mis",
+        "slate" => "v20/add-ons/map_slate/slate.mis",
         "tutorial" => bri_sim::tutorial::MAP_ID,
         _ => return None,
     })
 }
 
-/// The bundled builds of a worlds pack (`WorldReport::bundled`): native
-/// builds made for this game, each named after its file in a map's save
-/// folder (`Slate/Soccer 2v2.world.json`).
-fn bundled_index(root: &Path) -> Result<Vec<WorldEntry>> {
-    let report: WorldReport = read_json(&file(root, "report.json", INDEX_LIMIT)?, INDEX_LIMIT)?;
-    entries(root, report.bundled, ".world.json", "bri/build")
+/// Every package contributing reference worlds: the `worlds` role pack
+/// first (required), then any other package whose root `report.json` is a
+/// schema-1 reference-world index. An add-on can carry its own saves this
+/// way — SpeedKart's gamemode ships its tracks beside its rules.
+fn world_providers(root: &Path, packages: &PackageSet) -> Result<Vec<PathBuf>> {
+    let mut out = vec![package_dir(root, packages.role("worlds")?)?];
+    for package in &packages.packages {
+        if package.role.as_deref() == Some("worlds") {
+            continue;
+        }
+        let dir = match package_dir(root, package) {
+            Ok(dir) => dir,
+            Err(_) => continue,
+        };
+        // A root report.json counts as a worlds index only when it sniffs
+        // as one: schema 1 with save records. The other packs' reports
+        // (effects, tutorial) lack the fields or use another schema and are
+        // skipped.
+        let path = dir.join("report.json");
+        let meta = fs::metadata(&path).ok();
+        if !meta.is_some_and(|m| m.is_file() && m.len() <= INDEX_LIMIT) {
+            continue;
+        }
+        #[derive(Deserialize)]
+        struct WorldsIndexSniff {
+            schema_version: u32,
+            saves: Vec<WorldRecord>,
+        }
+        let bytes = fs::read(&path)
+            .with_context(|| format!("Reading native content {}", path.display()))?;
+        // An index with no saves at all is not a worlds provider.
+        if !serde_json::from_slice::<WorldsIndexSniff>(&bytes)
+            .is_ok_and(|index| index.schema_version == 1 && !index.saves.is_empty())
+        {
+            continue;
+        }
+        out.push(dir);
+    }
+    Ok(out)
 }
 
-fn world_index(root: &Path) -> Result<Vec<WorldEntry>> {
-    let report: WorldReport = read_json(&file(root, "report.json", INDEX_LIMIT)?, INDEX_LIMIT)?;
-    ensure!(
-        report.schema_version == 1,
-        "Unsupported reference-world index schema"
-    );
-    entries(root, report.saves, ".bls", "v20/world")
+/// The merged reference-world index of every provider pack (the first
+/// provider wins a duplicate id): converted originals, then bundled builds.
+fn all_world_indexes(providers: &[PathBuf]) -> Result<(Vec<WorldEntry>, Vec<WorldEntry>)> {
+    let mut ids = BTreeSet::new();
+    let mut saves = Vec::new();
+    let mut bundled = Vec::new();
+    for provider in providers {
+        let report: WorldReport =
+            read_json(&file(provider, "report.json", INDEX_LIMIT)?, INDEX_LIMIT)?;
+        ensure!(
+            report.schema_version == 1,
+            "Unsupported reference-world index schema"
+        );
+        saves.extend(entries(
+            provider,
+            &report.saves,
+            ".bls",
+            "v20/world",
+            &mut ids,
+        )?);
+        bundled.extend(entries(
+            provider,
+            &report.bundled,
+            ".world.json",
+            "bri/build",
+            &mut ids,
+        )?);
+    }
+    Ok((saves, bundled))
 }
 
-/// A worlds pack's records as Load Bricks entries: each source is
+impl ContentPaths {
+    /// The reference-world index of every provider pack this content has:
+    /// converted originals first, then bundled builds, each entry resolving
+    /// its files against its own provider directory.
+    pub(crate) fn world_entries(&self) -> Result<(Vec<WorldEntry>, Vec<WorldEntry>)> {
+        all_world_indexes(&world_providers(&self.root, &self.packages)?)
+    }
+}
+
+/// A pack's records as Load Bricks entries: each source is
 /// `<map save folder>/<name><suffix>`, its id `<prefix>/<folder>/<name>`.
 fn entries(
     root: &Path,
-    records: Vec<WorldRecord>,
+    records: &[WorldRecord],
     suffix: &str,
     prefix: &str,
+    seen_ids: &mut BTreeSet<String>,
 ) -> Result<Vec<WorldEntry>> {
-    let mut ids = BTreeSet::new();
     let mut out = Vec::new();
     for entry in records {
         relative_name(&entry.source)?;
@@ -1562,13 +1723,19 @@ fn entries(
             folder.to_ascii_lowercase(),
             name.to_ascii_lowercase()
         );
-        ensure!(ids.insert(id.clone()), "Duplicate reference-world ID {id}");
+        ensure!(
+            seen_ids.insert(id.clone()),
+            "Duplicate reference-world ID {id}"
+        );
         out.push(WorldEntry {
             id,
             name: name.into(),
-            loadable: LOADABLE_MAPS.contains(&map_id.as_str()),
+            // A save folder whose map is known: the world loads on that
+            // map, whatever name the catalog gives it now.
+            loadable: !map_id.is_empty(),
             map_id,
-            file: entry.file,
+            file: entry.file.clone(),
+            root: root.to_path_buf(),
             brick_count: entry.bricks,
             picture: entry.picture,
         });
@@ -1582,14 +1749,46 @@ pub fn world_picture(file: &str) -> Option<String> {
     Some(format!("{}.jpg", file.strip_suffix(".world.json")?))
 }
 
+#[cfg(test)]
+/// One pack's converted originals, for the tests below.
+fn world_index(root: &Path) -> Result<Vec<WorldEntry>> {
+    let report: WorldReport = read_json(&file(root, "report.json", INDEX_LIMIT)?, INDEX_LIMIT)?;
+    ensure!(
+        report.schema_version == 1,
+        "Unsupported reference-world index schema"
+    );
+    entries(
+        root,
+        &report.saves,
+        ".bls",
+        "v20/world",
+        &mut BTreeSet::new(),
+    )
+}
+
+#[cfg(test)]
+/// One pack's bundled builds, for the tests below.
+fn bundled_index(root: &Path) -> Result<Vec<WorldEntry>> {
+    let report: WorldReport = read_json(&file(root, "report.json", INDEX_LIMIT)?, INDEX_LIMIT)?;
+    entries(
+        root,
+        &report.bundled,
+        ".world.json",
+        "bri/build",
+        &mut BTreeSet::new(),
+    )
+}
+
 /// How many converted stock builds bring their picture, checked for
 /// `--check` and the release: a pack converted before pictures travelled
 /// with their worlds, one that recorded a picture it does not have, or one
 /// with builds but no pictures at all is stale and fails, so it cannot ship
 /// silently again.
 pub fn check_world_pictures(root: &Path, worlds: &[WorldEntry]) -> Result<usize> {
+    // Only the pack named by `root` is checked; entries of other provider
+    // packs (add-ons carrying their own saves) keep their own records.
     let mut found = 0;
-    for world in worlds {
+    for world in worlds.iter().filter(|w| w.root.as_path() == root) {
         let picture = world.picture.with_context(|| {
             format!(
                 "The worlds pack was converted before save pictures; {}",
@@ -1603,8 +1802,9 @@ pub fn check_world_pictures(root: &Path, worlds: &[WorldEntry]) -> Result<usize>
             found += 1;
         }
     }
+    let in_pack = worlds.iter().filter(|w| w.root.as_path() == root).count();
     ensure!(
-        worlds.is_empty() || found > 0,
+        in_pack == 0 || found > 0,
         "No converted build has its save picture; {REBUILD_WORLDS}"
     );
     Ok(found)
@@ -1709,7 +1909,7 @@ mod tests {
         assert_eq!(index[0].id, "v20/world/bedroom/example");
         assert!(index[0].loadable);
         assert!(index[1].loadable);
-        assert_eq!(index[1].map_id, LOADABLE_MAPS[3]);
+        assert_eq!(index[1].map_id, "v20/add-ons/map_slate/slate.mis");
         assert!(!index[2].loadable);
         assert!(bri_world::persistence::load(&fixture.0.join(&index[0].file)).is_err());
     }
@@ -1732,7 +1932,7 @@ mod tests {
         assert_eq!(bundled.len(), 1);
         assert_eq!(bundled[0].id, "bri/build/slate/soccer 2v2");
         assert_eq!(bundled[0].name, "Soccer 2v2");
-        assert_eq!(bundled[0].map_id, LOADABLE_MAPS[3]);
+        assert_eq!(bundled[0].map_id, "v20/add-ons/map_slate/slate.mis");
         assert_eq!(bundled[0].brick_count, 90);
         // A pack made before builds shipped has none.
         fs::write(
@@ -1790,16 +1990,20 @@ mod tests {
     fn every_converted_stock_build_brings_its_save_picture() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
         let content = ClientContent::load(&root).unwrap();
+        // The stock pack ships pictures; add-on packs may carry saves
+        // without them.
+        let in_stock_pack = |w: &&WorldEntry| w.root == content.paths.worlds;
         let missing: Vec<_> = content
             .worlds
             .iter()
-            .filter(|w| w.picture != Some(true))
+            .filter(|w| in_stock_pack(w) && w.picture != Some(true))
             .map(|w| &w.name)
             .collect();
         assert!(missing.is_empty(), "no save picture: {missing:?}");
+        let stock_count = content.worlds.iter().filter(in_stock_pack).count();
         assert_eq!(
             check_world_pictures(&content.paths.worlds, &content.worlds).unwrap(),
-            content.worlds.len()
+            stock_count
         );
     }
 
@@ -1888,12 +2092,21 @@ mod tests {
             .map(PathBuf::from)
             .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content"));
         let content = ClientContent::load(&root).unwrap();
+        // The 14 vanilla maps, whichever name the catalog knows them by:
+        // their v20 mission ids resolve to the Add-On folders' ids, and
+        // every resolved id is one the list offers.
+        let vanilla: std::collections::BTreeSet<String> = crate::testing::content_root::V20_MAP_IDS
+            .iter()
+            .filter_map(|legacy| content.paths.maps.canonical_id(legacy))
+            .map(|id| id.to_string())
+            .collect();
+        assert_eq!(vanilla.len(), 14);
         assert_eq!(
             (
                 content
                     .maps
                     .iter()
-                    .filter(|m| LOADABLE_MAPS.contains(&m.id.as_str()))
+                    .filter(|m| vanilla.contains(m.id.as_str()))
                     .count(),
                 content
                     .bricks
@@ -1910,7 +2123,7 @@ mod tests {
             content
                 .maps
                 .iter()
-                .filter(|m| LOADABLE_MAPS.contains(&m.id.as_str()))
+                .filter(|m| vanilla.contains(m.id.as_str()))
                 .all(|m| matches!(m.preview, IconRef::Pack(_)))
         );
         // v20's 21 items, plus any a loaded Add-On adds (the default
@@ -1940,6 +2153,12 @@ mod tests {
                 .is_err()
         );
         let mut maps = Vec::new();
+        // Sea's authored surface floats its native spawn: find the map by
+        // the id the catalog resolves, legacy v20 or Add-On folder alike.
+        let sea = content
+            .paths
+            .maps
+            .canonical_id("v20/add-ons/map_slate_sea_revised/slatesearevised.mis");
         for map in &content.maps {
             let loaded = content.paths.load_map(&map.id, None).unwrap();
             assert!(loaded.simulation.state().bricks.is_empty());
@@ -1947,7 +2166,7 @@ mod tests {
             assert!(loaded.spawn.iter().all(|v| v.is_finite()));
             maps.push(serde_json::json!({"id":map.id,"spawn":loaded.spawn,"scene_nodes":loaded.scene.nodes.len(),
                 "colliders":loaded.simulation.physics.colliders.len(),"water_regions":loaded.simulation.waters.len(),"empty_world":true,"pending_objects":loaded.pending_objects}));
-            if map.id == "v20/add-ons/map_slate_sea_revised/slatesearevised.mis" {
+            if sea == Some(map.id.as_str()) {
                 assert_eq!(loaded.simulation.waters.len(), 2);
                 let mut session = bri_sim::session::Session::new(loaded.simulation);
                 session
@@ -1977,7 +2196,7 @@ mod tests {
         assert!(
             content
                 .paths
-                .load_map(LOADABLE_MAPS[1], Some(&demo.id))
+                .load_map("v20/add-ons/map_kitchen/kitchen.mis", Some(&demo.id))
                 .is_err()
         );
         let report = serde_json::json!({"schema_version":1,"passed":true,"maps":maps,"selectable_bricks":content.bricks.len(),

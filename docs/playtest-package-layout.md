@@ -12,13 +12,12 @@ missing selected content and content paths that escape the content root.
 The packager reads the package list the client loads: `content/packages.json`
 when present, otherwise `crates/package/base-packages.json`
 (`docs/architecture/packages.md`). The package receives that list as
-`content/packages.json`. It copies only the listed package directories with
-all nested files, plus the bundled Add-Ons declared by
-`packages/default-addons.json`, including ones shipped turned off, under
-`content/addons/`. Original community resources come from the separately
-prepared Add-On bundle. With `-StressLab`, the Stress Lab is added under
-`content/stresslab/`. Arbitrary local/community/private Add-Ons are not copied.
-Inputs with symbolic links or
+`content/packages.json`, and with it `content/packages-disabled.json` when
+the content has one — the lists are the release's on/off state. It copies the
+listed package directories with all nested files, plus every Add-On folder
+under `content/addons/` whole, listed or not (the game discovers the
+unlisted ones for a player to turn on). With `-StressLab`, the Stress Lab is
+added under `content/stresslab/`. Inputs with symbolic links or
 junctions are rejected.
 
 Package layout:
@@ -32,8 +31,9 @@ BlocklandReImagined-<version>-windows/
   bri-addon-run.exe       runs an Add-On's rules headless, for modders
   content/
     packages.json
+    packages-disabled.json  when the content has one
     <the listed native packages, recursively copied>
-    addons/               bundled Add-Ons, enabled or disabled by their defaults
+    addons/               every Add-On folder the content carries, on or off as the lists say
     stresslab/            with -StressLab only
   README.txt              current version and launch/report instructions
   docs/                   current player guides and creator recipes
@@ -44,7 +44,7 @@ BlocklandReImagined-<version>-windows/
     DEDICATED-SERVER.md
     RULE-WORKSHOP-PLAYTEST.md
     PLAYTEST-STRESS-LAB.md with -StressLab only
-  CREDITS.md              bundled original Add-On credits
+  CREDITS.md              the Add-On authors the release credits (tools/release_credits.py)
   dxcompiler.dll, dxil.dll pinned Windows shader compiler and validator
   licenses/               third-party licenses and winit patch notice
   Launch.cmd

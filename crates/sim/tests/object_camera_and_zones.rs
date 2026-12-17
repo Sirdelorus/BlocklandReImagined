@@ -21,7 +21,7 @@ use serde_json::json;
 use std::{path::PathBuf, sync::Arc};
 
 const CUP: &str = "v20/brick/cup";
-const BALL: &str = "steel-ball-kit:vehicle/steelball";
+const BALL: &str = "steel-ball:vehicle/steelball";
 
 const SCRIPT: &str = r#"
 fn cmd_watch(p) { orbit_object(p, objects()[0].ref, 6.0); }
@@ -113,6 +113,7 @@ fn definitions() -> Definitions {
                 collision,
                 shape,
                 indestructible: false,
+                terrain: false,
                 special: Default::default(),
                 reflection: None,
                 link: None,
@@ -149,7 +150,7 @@ fn session() -> (Root, Session) {
     s.set_vehicle_pack(
         bri_vehicles::Pack::load(
             PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("../../packages/showcase/steel-ball-kit/assets/vehicles.json"),
+                .join("../../packages/showcase/steel-ball/content/assets/vehicles.json"),
         )
         .unwrap(),
         Vec::new(),

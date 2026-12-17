@@ -434,6 +434,7 @@ fn plate() -> Definitions {
         collision,
         shape,
         indestructible: true,
+        terrain: false,
         special: Special::None,
         reflection: None,
         link: None,

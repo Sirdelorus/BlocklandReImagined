@@ -14,6 +14,88 @@ pub fn weapon_pack() -> bri_weapons::Pack {
         .unwrap()
 }
 
+/// The native vehicle pack: the base pack when a package fills the
+/// `vehicles` role, merged with every Add-On's `assets/vehicles.json` (as
+/// the dedicated host collects them). The hollowed base stub was removed
+/// 2026-12-15 — the vehicles live in Add-On folders — so the base is
+/// usually absent and the merge starts from [`bri_vehicles::Pack::empty`].
+pub fn native_vehicles() -> bri_vehicles::Pack {
+    let content = content_root().join("content");
+    let set = bri_package::packages::PackageSet::load_root(&content)
+        .expect("content packages: run the documented importer first");
+    let base = match set.role("vehicles") {
+        Ok(entry) => {
+            let dir = bri_package::packages::package_dir(&content, entry)
+                .expect("vehicles package directory");
+            bri_vehicles::Pack::load(dir.join("vehicles.json"))
+                .expect("Run the documented importer first")
+        }
+        Err(_) => bri_vehicles::Pack::empty(),
+    };
+    let mut parts = Vec::new();
+    for p in set.packages.iter().filter(|p| p.role.is_none()) {
+        let Ok(dir) = bri_package::packages::package_dir(&content, p) else {
+            continue;
+        };
+        let file = dir.join("assets/vehicles.json");
+        if !file.is_file() {
+            continue;
+        }
+        let part = bri_vehicles::Pack::load(&file).unwrap_or_else(|e| panic!("{file:?}: {e:#}"));
+        parts.push((format!("{}/assets", p.dir), part));
+    }
+    let (pack, problems) = base.merge(parts);
+    for problem in &problems {
+        eprintln!("vehicle merge: {problem}");
+    }
+    pack
+}
+
+/// The base game's brick materials with every Add-On's print pack
+/// (`assets/prints.json`) after its prints, in `packages.json` order —
+/// the merge `bri_net::content_identity::brick_materials_with` performs
+/// for the client (sim cannot depend on bri_net, so this mirrors it). The
+/// C4 move (2026-12-15) took the stock prints out of the base
+/// `brick-materials.json`; they live in the Add-On folders now.
+pub fn merged_materials() -> bri_content::brick_materials::Bundle {
+    let content = content_root().join("content");
+    let base: bri_content::brick_materials::Bundle = serde_json::from_slice(
+        &std::fs::read(
+            bri_package::testing::pack_dir(&content, "brick_materials")
+                .join("brick-materials.json"),
+        )
+        .expect("Run the documented importer first"),
+    )
+    .expect("base brick-materials.json");
+    base.validate()
+        .expect("base brick-materials.json validates");
+    let set = bri_package::packages::PackageSet::load_root(&content)
+        .expect("content packages: run the documented importer first");
+    let mut found = Vec::new();
+    for p in set.packages.iter().filter(|p| p.role.is_none()) {
+        let Ok(dir) = bri_package::packages::package_dir(&content, p) else {
+            continue;
+        };
+        let file = dir.join("assets/prints.json");
+        if file.is_file() {
+            found.push((format!("{}/assets", p.dir), file));
+        }
+    }
+    let mut packs = Vec::new();
+    for (key, file) in &found {
+        let pack: bri_content::brick_materials::PrintPack = serde_json::from_slice(
+            &std::fs::read(file).unwrap_or_else(|e| panic!("{file:?}: {e:#}")),
+        )
+        .unwrap_or_else(|e| panic!("{file:?}: {e:#}"));
+        packs.push((key.as_str(), pack));
+    }
+    let (bundle, merged) = base.with_print_packs(packs);
+    for note in &merged {
+        eprintln!("print merge: {note}");
+    }
+    bundle
+}
+
 /// The repository root, where the generated `content/` folder lives.
 fn content_root() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -152,11 +234,7 @@ impl Fixture {
         self.vehicles
             .get_or_init(|| {
                 if self.native {
-                    bri_vehicles::Pack::load(
-                        bri_package::testing::pack_dir(&content_root().join("content"), "vehicles")
-                            .join("vehicles.json"),
-                    )
-                    .expect("Run the documented importer first")
+                    native_vehicles()
                 } else {
                     bri_vehicles::testing::pack()
                 }

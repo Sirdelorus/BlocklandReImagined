@@ -348,7 +348,7 @@ impl Session {
                 .try_cast::<ImmutableString>()
                 .is_some_and(|s| s == "map")
             {
-                return Some(self.map_spawn());
+                return Some(self.map_spawn(owner));
             }
             if let Ok(brick) = answer.as_int() {
                 match self.brick_spawn_point(brick as u64) {
@@ -717,6 +717,26 @@ impl Session {
             "That colour is not in this server's palette"
         );
         self.simulation.mutate(brick, |b| b.color = color)?;
+        self.dirty.insert(brick);
+        Ok(())
+    }
+    /// `set_brick_definition`: give a brick another definition, as v20's
+    /// `setDataBlock` did (the treasure chest's `openTreasureChest`). A
+    /// brick whose current definition is a native special is one the
+    /// engine's own special handling already swaps ungated (a chest
+    /// opening, a pumpkin taking a face), so the rules that own such a
+    /// brick's behaviour may swap it too; anything else follows the
+    /// ordinary edit trust.
+    pub(in crate::session) fn package_set_brick_definition(
+        &mut self,
+        brick: BrickId,
+        definition: &str,
+        caller: Option<OwnerId>,
+    ) -> Result<()> {
+        if self.special_of(brick) == crate::definitions::Special::None {
+            self.package_may_edit(brick, caller)?;
+        }
+        self.simulation.set_definition(brick, definition)?;
         self.dirty.insert(brick);
         Ok(())
     }

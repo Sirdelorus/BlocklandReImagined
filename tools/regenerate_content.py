@@ -43,6 +43,12 @@ BL_DECOMPILED_COMMIT = 'b519133d89ff68768abcfe70ce38c958d6f5bf5b'
 DECOMPILE_PIN = f'dso-sharp {DSO_SHARP_COMMIT}; bl-decompiled {BL_DECOMPILED_COMMIT}; -g blv20 -X'
 
 # Brick add-ons whose literal datablocks join the stock catalog.
+# Since the 2026-12-14 dedup split, Brick_Arch and Brick_V15 live only in
+# content/addons/{brick_arch,brick_v15}: re-running this list verbatim would
+# recreate their base entries and duplicate those folders — drop the two names
+# before regenerating (docs/content-regeneration.md). Brick_Large_Cubes,
+# Brick_Checkpoint, Brick_Teledoor and the five Brick_Halloween root bricks are
+# deliberately base-only; their add-on folders are absent.
 BRICK_ADDONS = ['Brick_Large_Cubes', 'Brick_Arch', 'Brick_V15', 'Brick_Checkpoint',
                 'Brick_Treasure_Chest', 'Brick_Halloween', 'Brick_Teledoor']
 
@@ -53,6 +59,10 @@ KNOWN_GEOMETRY_FAILURES = {'base/data/bricks/rounds/1x1x5spike.blb',
 
 RESEARCH = REPO / '.research'
 DECOMPILED = RESEARCH / 'v20-dso'
+# Absent in checkouts without the decompile step (.research/v20-dso): every
+# step reading it -- including stock_catalog -- cannot run there, so the
+# committed 2026-12-14 catalog state stands until a full regeneration
+# (docs/content-regeneration.md).
 CORE = DECOMPILED / 'server/scripts/allGameScripts-Vanilla.cs'
 DAMAGE_TYPES = DECOMPILED / 'server/scripts/DamageTypes.cs'
 BL_DECOMPILED = RESEARCH / 'bl-decompiled'
@@ -84,21 +94,23 @@ STEP_INPUTS = {
     'brick_materials': ([], CONVERT, ['docs/vanilla-inventory.json'], 1),
     'avatar': (['geometry', 'ui_pack'], CONVERT, [], 1),
     'effects': ([], CONVERT, ['docs/vanilla-inventory.json'], 1),
-    'weapons': ([], [('cargo', 'bri-weapons-import')],
+    'weapons': (['ui_pack', 'avatar'], [('cargo', 'bri-weapons-import'),
+                ('manifest', WEAPON_DEBRIS),
+                ('files', 'docs/research/item-rendering/build_presentation.py')],
                 ['assets/blockhead-footsteps', 'assets/blockhead-jets',
                  'tools/prepare_tool_swishes.py', 'tools/tool_swishes/sources.json',
-                 'tools/tool_swishes/policy.json'], 3),
-    'weapon_debris': (['weapons'], [('manifest', WEAPON_DEBRIS)], [], 1),
+                 'tools/tool_swishes/policy.json'], 5),
     'effects_runtime': (['effects', 'weapons'],
                         [('cargo', 'bri-fx-import'), ('manifest', WEAPON_EFFECTS)], [], 1),
-    'item_presentation': (['weapons', 'ui_pack', 'avatar'], [('files', 'docs/research/item-rendering/build_presentation.py')], [], 1),
     'audio': ([], [('cargo', 'bri-audio-import')], [], 1),
-    'vehicles': (['geometry'], [('cargo', 'bri-vehicles-import')], [], 1),
+    # No vehicles step: the hollowed base stub was removed (2026-12-15) and
+    # no package fills that role — the runtime merges the Add-Ons'
+    # assets/vehicles.json instead.
     'events': ([], [('files', 'crates/events-import')], [], 1),
     'weather': (['map_bundle'], [('cargo', 'bri-weather-import')], [], 1),
     'foliage': (['map_bundle'], [('cargo', 'bri-foliage-import')], [], 1),
-    'worlds': (['brick_catalog', 'effects', 'events', 'audio', 'weapons', 'vehicles'], CONVERT, [BUNDLED_SAVES], 2),
-    'tutorial': (['brick_catalog', 'effects', 'events', 'audio', 'weapons', 'vehicles'], CONVERT, [], 2),
+    'worlds': (['brick_catalog', 'effects', 'events', 'audio', 'weapons'], CONVERT, [BUNDLED_SAVES], 2),
+    'tutorial': (['brick_catalog', 'effects', 'events', 'audio', 'weapons'], CONVERT, [], 3),
     # Steam Blockland's skies, grounds and waters; empty without --steam.
     'environments': ([], CONVERT, [], 1),
 }
@@ -110,11 +122,11 @@ STEP_CARGO = {
     'geometry': ['bri-convert'], 'brick_catalog': ['bri-convert'], 'map_bundle': ['bri-convert'],
     'ui_pack': ['bri-ui-import'], 'brick_materials': ['bri-convert'], 'avatar': ['bri-convert'],
     'effects': ['bri-convert'], 'weapons': ['bri-weapons-import'], 'effects_runtime': ['bri-fx-import'],
-    'audio': ['bri-audio-import'], 'vehicles': ['bri-vehicles-import'], 'weather': ['bri-weather-import'],
+    'audio': ['bri-audio-import'], 'weather': ['bri-weather-import'],
     'foliage': ['bri-foliage-import'], 'worlds': ['bri-convert'], 'tutorial': ['bri-convert'],
     'environments': ['bri-convert'],
 }
-STEP_MANIFESTS = {'weapon_debris': [WEAPON_DEBRIS], 'effects_runtime': [WEAPON_EFFECTS]}
+STEP_MANIFESTS = {'weapons': [WEAPON_DEBRIS], 'effects_runtime': [WEAPON_EFFECTS]}
 
 # Directories and files that never change what an importer produces.
 SKIP_DIRS = {'target', 'tests', 'benches', 'examples', '__pycache__', '.git'}
@@ -376,7 +388,9 @@ class Pipeline:
     # --- Stamps and planning -------------------------------------------------
 
     def stamp_path(self, key):
-        return self.stamps / f'{self.packs[key]}.json'
+        # The stamp is named by the pack's folder name, so a `base/` prefix
+        # (or any other nesting) keeps the stamp file it already has.
+        return self.stamps / (pathlib.PurePosixPath(self.packs[key]).name + '.json')
 
     def read_stamp(self, key):
         try:
@@ -621,21 +635,93 @@ class Pipeline:
         run(self.bin('bri-weapons-import'), self.v20, CORE, DAMAGE_TYPES, self.pack('weapons'))
         run(sys.executable, REPO / 'tools/prepare_tool_swishes.py',
             '--augment-weapons', self.pack('weapons'), '--download')
-
-    def weapon_debris(self):
+        self.held_item_presentation(self.pack('weapons'))
+        self.flatten_weapon_resources(self.pack('weapons'))
+        # The weapon-debris pack merged into the weapons pack (2026-12-15):
+        # its importer writes pack.json and the shell models/textures into
+        # the same directory, and reads the final weapons.json for its pin.
         run(self.bin('bri-weapon-debris-import'), self.v20, self.pack('weapons') / 'weapons.json',
-            self.pack('weapon_debris'))
+            self.pack('weapons'))
+
+    def held_item_presentation(self, dest):
+        """Held/dropped item presentation, merged into the weapons pack dir.
+
+        build_presentation.py demands a fresh output directory, so it builds
+        into scratch first; the presentation pack was merged into the weapons
+        pack (2026-12-15) and the two share one directory. Identical files
+        are kept, differing ones are flagged rather than overwritten.
+        """
+        scratch = self.fresh_scratch('item-presentation')
+        run(sys.executable, REPO / 'docs/research/item-rendering/build_presentation.py', '--repo', REPO,
+            '--original', self.v20, '--weapons', dest, '--ui', self.pack('ui_pack'),
+            '--avatar', self.pack('avatar'), '--output', scratch)
+        for src in sorted(scratch.rglob('*')):
+            if not src.is_file():
+                continue
+            rel = src.relative_to(scratch)
+            dst = dest / rel
+            if dst.exists():
+                if dst.read_bytes() == src.read_bytes():
+                    continue
+                fail(f'generated {rel} differs from the weapons pack copy')
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+
+    def flatten_weapon_resources(self, dest):
+        """Unhashify the importer's resource file names (2026-12-15).
+
+        bri-weapons-import names converted files by a SHA-256 prefix of
+        their v20 source; the held-item presentation writes the same
+        conversions under readable names. Every hash-named file with a
+        byte-identical readable twin is repointed at the twin and dropped,
+        so the pack carries one copy under each name; a resource without a
+        twin keeps its hash name. resources[].sha256 remains the v20 source
+        hash either way. The presentation manifest pins weapons.json's
+        hash, so its pin is refreshed after the repoint.
+        """
+        index = dest / 'weapons.json'
+        text = index.read_text(encoding='utf-8')
+        manifest = json.loads(text)
+        renamed = 0
+        for resource in manifest['resources']:
+            native = resource.get('native_file') or ''
+            match = re.fullmatch(r'(shapes|textures)/([0-9a-f]{24})\.(glb|png|jpg)', native)
+            if not match:
+                continue
+            hashed = dest / native
+            if not hashed.is_file():
+                continue
+            stem = pathlib.PurePosixPath(resource['path']).stem.lower()
+            folder = 'models' if match.group(1) == 'shapes' else 'textures'
+            twin = dest / folder / f'{stem}.{match.group(3)}'
+            if twin == hashed or not twin.is_file() or twin.read_bytes() != hashed.read_bytes():
+                continue  # no byte-identical readable twin: the hash name stays
+            if text.count(native) != 1:
+                fail(f'{native} is referenced more than once in weapons.json')
+            text = text.replace(native, twin.relative_to(dest).as_posix())
+            hashed.unlink()
+            renamed += 1
+        index.write_text(text, encoding='utf-8')
+        shapes = dest / 'shapes'
+        if shapes.is_dir() and not any(shapes.iterdir()):
+            shapes.rmdir()
+        presentation = dest / 'presentation.json'
+        if presentation.is_file() and renamed:
+            data = json.loads(presentation.read_text(encoding='utf-8'))
+            old = data['weapons_sha256']
+            new = hashlib.sha256(index.read_bytes()).hexdigest()
+            if old != new:
+                pin_text = presentation.read_text(encoding='utf-8')
+                if pin_text.count(old) != 1:
+                    fail('presentation.json weapons_sha256 pin is not uniquely located')
+                presentation.write_text(pin_text.replace(old, new), encoding='utf-8')
+        log(f'weapons: {renamed} hash-named resource(s) repointed at readable twins')
 
     def effects_runtime(self):
         base = self.fresh_scratch('effects-runtime-base')
         run(self.bin('bri-fx-import'), self.v20, self.pack('effects'), CORE, base)
         run(self.bin('bri-weapon-effects-import'), self.v20, base, self.pack('weapons') / 'weapons.json',
             self.pack('effects_runtime'), CORE)
-
-    def item_presentation(self):
-        run(sys.executable, REPO / 'docs/research/item-rendering/build_presentation.py', '--repo', REPO,
-            '--original', self.v20, '--weapons', self.pack('weapons'), '--ui', self.pack('ui_pack'),
-            '--avatar', self.pack('avatar'), '--output', self.pack('item_presentation'))
 
     def audio(self):
         run(self.bin('bri-audio-import'), '--v20', self.v20, '--decompiled', DECOMPILED,
@@ -711,9 +797,10 @@ TITLES = {
     'brick_catalog': 'Stock brick catalog and collision',
     'map_bundle': 'Maps: architecture, terrain, environment, water and baked lighting',
     'ui_pack': 'UI', 'brick_materials': 'Brick surfaces and prints', 'avatar': 'Avatar rig and customization',
-    'effects': 'Particle and light effects', 'weapons': 'Weapons, tools and items',
-    'weapon_debris': 'Weapon debris', 'effects_runtime': 'Runtime effects, including weapon effects',
-    'item_presentation': 'Held and dropped item presentation', 'audio': 'Audio', 'vehicles': 'Vehicles',
+    'effects': 'Particle and light effects',
+    'weapons': 'Weapons, tools, held-item presentation and weapon debris',
+    'effects_runtime': 'Runtime effects, including weapon effects',
+    'audio': 'Audio',
     'events': 'Wrench events', 'weather': 'Weather', 'foliage': 'Foliage', 'worlds': 'Stock saves',
     'tutorial': 'Tutorial', 'environments': 'Steam skies, grounds and waters',
     'modern_lighting': 'Modern live-light parameters (offline recovery)',
@@ -758,7 +845,7 @@ def regenerate(v20, content, steps, rebuild_decompiled=False, keep_stale=False, 
     pipeline.make_plan({s for s in steps if s in PACK_STEPS})
     pipeline.print_plan()
     building = [s for s in PACK_STEPS if pipeline.plan[s]['build']]
-    if building and 'item_presentation' in building:
+    if building and 'weapons' in building:
         try:
             import PIL  # noqa: F401
         except ImportError:

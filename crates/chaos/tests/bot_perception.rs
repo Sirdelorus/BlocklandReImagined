@@ -19,7 +19,7 @@ const HIDDEN: Vec3 = Vec3::new(-80.0, 0.05, 90.0);
 
 fn blockhead() -> BotKind {
     let mut kind = BotPack::from_json(include_bytes!(
-        "../../../packages/blockhead_bot/assets/bots.json"
+        "../../../packages/bot_blockhead/assets/bots.json"
     ))
     .unwrap()
     .bots

@@ -313,6 +313,12 @@ impl Motion {
             predictor.set_drive_prefs(prefs);
         }
     }
+    /// The driven vehicle's engine was switched off or on.
+    pub fn set_drive_power(&mut self, powered_off: bool) {
+        if let Some(predictor) = &mut self.predictor {
+            predictor.set_drive_power(powered_off);
+        }
+    }
     /// Correct the driven vehicle from a newer host pose, carrying the jump
     /// in its drawn place as a correction that fades.
     pub fn observe_vehicle(&mut self, pose: &bri_sim::session::VehiclePose) -> Result<()> {
@@ -374,14 +380,21 @@ impl Motion {
         self.correction = Vec3::ZERO;
         true
     }
-    /// Where the driven vehicle is drawn: between its last two predicted
-    /// ticks, with any correction still fading.
-    pub fn driven_frame(&self) -> Option<(u64, Vec3, glam::Quat)> {
+    /// Where the driven vehicle is drawn, and the wheel it turns with:
+    /// between its last two predicted ticks, with any correction still
+    /// fading. The steering rides the prediction's own ticks like the
+    /// body does — the replicated poses arrive in steps, and a steering
+    /// wheel sampled off them would turn in those steps, not with the
+    /// render.
+    pub fn driven_frame(&self) -> Option<(u64, Vec3, glam::Quat, f32)> {
         let (id, position, rotation) = self.drawn_drive()?;
+        let (previous, current) = self.predictor.as_ref()?.driven_steer()?;
+        let alpha = (self.accumulator / TICK).clamped(0.0, 1.0);
         Some((
             id,
             position + self.drive_offset,
             (self.drive_turn * rotation).normalize(),
+            previous + (current - previous) * alpha,
         ))
     }
     /// The predicted place between the driven vehicle's last two ticks,
@@ -475,8 +488,9 @@ impl Motion {
         }
     }
     /// Ingest the latest replicated view: brick collision, the local
-    /// authoritative pose and remote pose history.
-    pub fn observe(&mut self, view: &View) -> Result<()> {
+    /// authoritative pose, remote pose history and the vehicles around
+    /// them (the pack they are defined in, to mirror their hulls).
+    pub fn observe(&mut self, view: &View, vehicles: &bri_vehicles::Pack) -> Result<()> {
         self.owner = view.owner;
         if self
             .mirrored
@@ -573,6 +587,11 @@ impl Motion {
                     .filter_map(|(_, history)| history.back())
                     .map(|pose| &pose.player),
             )?;
+            // The host collides every live vehicle with every other, so the
+            // predicted body must too: remote karts are mirrored as solids
+            // at their poses, or the kart a client drives passes through
+            // the karts around it.
+            predictor.set_vehicles(vehicles, &view.vehicles, &view.vehicle_poses)?;
         }
         Ok(())
     }
@@ -1255,7 +1274,9 @@ fn blend(a: &PlayerState, b: &PlayerState, t: f32) -> PlayerState {
         .to_array();
     out.yaw = lerp_angle(a.yaw, b.yaw, t);
     out.pitch = a.pitch + (b.pitch - a.pitch) * t;
-    out.head_yaw = a.head_yaw + (b.head_yaw - a.head_yaw) * t;
+    // A strafe driver's third-person free look wraps through the whole
+    // circle, so the head's turn blends the short way round too.
+    out.head_yaw = lerp_angle(a.head_yaw, b.head_yaw, t);
     // A controller's own heading turns smoothly too, from or to the look
     // when only one side has one.
     if let Some(controller) = &mut out.controller
@@ -1624,20 +1645,51 @@ mod tests {
     }
     /// The pack `definition` is in: a plane's is the stand-in plane's
     /// (crates/vehicles/tests/fixtures), in place of the bundled Stunt Plane
-    /// no checkout holds.
+    /// no checkout holds. The native vehicles pack is the base role pack
+    /// merged with every Add-On folder providing `vehicles.json` — the
+    /// 2026-12-14 extraction moved the reference families (the horse armor
+    /// among them) out of base, and the client draws the merged view.
     fn pack_for(definition: &str) -> Option<bri_vehicles::Pack> {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let path = if definition.starts_with("test_plane:") {
-            root.join("crates/vehicles/tests/fixtures/stand-in-plane/assets/vehicles.json")
-        } else {
-            if !root.join("content").is_dir() {
-                return None;
+        if definition.starts_with("test_plane:") {
+            let path =
+                root.join("crates/vehicles/tests/fixtures/stand-in-plane/assets/vehicles.json");
+            return Some(
+                bri_vehicles::Pack::load(&path)
+                    .unwrap_or_else(|e| panic!("{}: {e:#}", path.display())),
+            );
+        }
+        let content = root.join("content");
+        if !content.is_dir() {
+            return None;
+        }
+        let mut set = bri_package::packages::PackageSet::load_root(&content)
+            .unwrap_or_else(|e| panic!("content packages: {e:#}"));
+        // Tolerate listed-but-missing Add-On folders (the pre-existing
+        // `brick_demianscbfix` drift), as `load_leaving_out_broken` does.
+        set.packages.retain(|p| content.join(&p.dir).is_dir());
+        // The hollowed base vehicles stub was removed 2026-12-15: with no
+        // package filling the role, the merged view is the Add-Ons' alone.
+        let pack = match set.role("vehicles") {
+            Ok(entry) => {
+                let dir = bri_package::packages::package_dir(&content, entry)
+                    .unwrap_or_else(|e| panic!("vehicles package: {e:#}"));
+                let path = dir.join("vehicles.json");
+                bri_vehicles::Pack::load(&path)
+                    .unwrap_or_else(|e| panic!("{}: {e:#}", path.display()))
             }
-            bri_package::testing::pack_dir(&root.join("content"), "vehicles").join("vehicles.json")
+            Err(_) => bri_vehicles::Pack::empty(),
         };
-        Some(
-            bri_vehicles::Pack::load(&path).unwrap_or_else(|e| panic!("{}: {e:#}", path.display())),
-        )
+        let extras = bri_net::content_identity::kind_providers(&content, &set, "vehicles.json")
+            .unwrap_or_else(|e| panic!("vehicle providers: {e:#}"));
+        let mut parts = Vec::new();
+        for (dir, abs) in &extras {
+            let json = abs.join("vehicles.json");
+            let part = bri_vehicles::Pack::load(&json)
+                .unwrap_or_else(|e| panic!("{}: {e:#}", json.display()));
+            parts.push((dir.clone(), part));
+        }
+        Some(pack.merge(parts).0)
     }
     #[test]
     fn ordinary_mounted_portal_prediction_keeps_the_drawn_centre_and_look_together() -> Result<()> {
@@ -2011,6 +2063,7 @@ mod tests {
                 },
                 seat: 0,
                 prefs: (false, false),
+                powered_off: false,
             },
             current.motion(),
         )))?;
@@ -2248,6 +2301,7 @@ mod tests {
                     },
                     seat: usize::from(mounted.1),
                     prefs: (false, false),
+                    powered_off: false,
                 },
                 start.motion(),
             )))?;
@@ -2647,6 +2701,7 @@ mod tests {
                     },
                     seat: usize::from(mounted.1),
                     prefs: (false, false),
+                    powered_off: false,
                 },
                 start.motion(),
             )))?;
@@ -2727,7 +2782,7 @@ mod tests {
                         // The Jeep default third-person boom starts from the same
                         // drawn root/heading; its point and look agree with a
                         // continuously unfolded camera across the quarter turn.
-                        let (_, root, rotation) = motion.driven_frame().unwrap();
+                        let (_, root, rotation, _) = motion.driven_frame().unwrap();
                         let d = pack
                             .definitions
                             .iter()
@@ -2741,6 +2796,7 @@ mod tests {
                                 rotation,
                                 centre,
                                 &d.camera,
+                                None,
                                 None,
                                 1.,
                                 |_, _| Ok(None),
@@ -2756,6 +2812,7 @@ mod tests {
                                 raw_rotation,
                                 centre,
                                 &d.camera,
+                                None,
                                 None,
                                 1.,
                                 |_, _| Ok(None),
@@ -2865,6 +2922,7 @@ mod tests {
                     (last.yaw, last.pitch),
                     false,
                     (!steering.0, !steering.1),
+                    false,
                 ),
             };
             host.set_controls(VehicleOwner(2), OccupantId(2), controls)?;
@@ -2931,6 +2989,7 @@ mod tests {
                 spawn,
                 seat: 0,
                 prefs: (!steering.0, !steering.1),
+                powered_off: false,
             },
             start.motion(),
         )))?;
@@ -3045,7 +3104,7 @@ mod tests {
                     }
                 }
             }
-            let (_, position, rotation) = motion.driven_frame().unwrap();
+            let (_, position, rotation, _) = motion.driven_frame().unwrap();
             if time > 1.0 {
                 run.pop.0 = run.pop.0.max(position.distance(before.1));
                 run.pop.1 = run.pop.1.max(rotation.angle_between(before.2));
@@ -3148,6 +3207,164 @@ mod tests {
                 );
             }
         }
+        Ok(())
+    }
+    /// The steering wheel in the driver's hands turns with the prediction's
+    /// own ticks, drawn between them with the render's time. Sampled off the
+    /// replicated poses - 40 Hz, jittered - it holds still between them and
+    /// turns in steps: the 30 FPS wheel in a 60 FPS game.
+    #[test]
+    fn a_driven_wheel_turns_with_the_render_between_ticks() -> Result<()> {
+        use bri_vehicles::{
+            Occupant, OccupantId, OwnerId as VehicleOwner, Spawn, Transform, VehicleId,
+            VehiclesWorld,
+        };
+        use rapier3d::prelude::{ColliderBuilder, RigidBodyBuilder, Vector};
+        // The shipped steering prefs: the mouse steers, nothing returns.
+        let steering = bri_sim::session::DEFAULT_STEERING;
+        let ground =
+            || ColliderBuilder::cuboid(2000., 0.5, 2000.).translation(Vector::new(0., -0.5, 0.));
+        let pack = bri_vehicles::testing::pack();
+        let occupant = Occupant {
+            id: OccupantId(2),
+            owner: VehicleOwner(2),
+            body: [1.25, 2.65],
+        };
+        let spawn = Spawn {
+            scale: 1.,
+            id: VehicleId(7),
+            owner: VehicleOwner(2),
+            definition: bri_vehicles::testing::CAR.into(),
+            transform: Transform {
+                position: [0., 3., 0.],
+                ..Default::default()
+            },
+            spawn_id: None,
+            respawn_ticks: None,
+        };
+        // The host: the vehicle settled on the ground with its driver, the
+        // pose the client's prediction starts from.
+        let mut host = VehiclesWorld::new(pack.clone())?;
+        let mut world = bri_physics::new_world();
+        world.insert(RigidBodyBuilder::fixed(), ground());
+        host.spawn(&mut world, spawn.clone())?;
+        bri_physics::detect_collisions(&mut world);
+        let seat = host.seat_position(&world, VehicleId(7), 0).unwrap();
+        host.mount(&world, VehicleId(7), 0, occupant, seat)?;
+        for _ in 0..60 {
+            host.set_controls(
+                VehicleOwner(2),
+                OccupantId(2),
+                bri_sim::session::driver_controls(
+                    &MoveInput::default(),
+                    (0., 0.),
+                    false,
+                    (!steering.0, !steering.1),
+                    false,
+                ),
+            )?;
+            host.pre_step(&mut world, &[])?;
+            world.step();
+            host.post_step(&mut world)?;
+            host.drain_intents();
+        }
+        let s = host.vehicle_snapshot(&world, VehicleId(7)).unwrap();
+        let start = bri_sim::session::VehiclePose {
+            passage_frame: Default::default(),
+            id: 7,
+            tick: 0,
+            position: s.shown_transform().position,
+            rotation: s.transform.rotation,
+            velocity: s.velocity,
+            steering: s.steering,
+            wheel_suspension: s.wheel_suspension,
+            wheel_rotation: s.wheel_rotation,
+            wheel_contact: s.wheel_contact,
+            wheel_tire: s.wheel_tire,
+            turret_aim: s.turret_aim,
+            jetting: s.jetting,
+            driver_jump_held: s.driver_jump_held,
+            driver_reversing: s.driver_reversing,
+            driver_braking: s.driver_braking,
+            angular_velocity: s.angular_velocity,
+            mouse_steering: s.mouse_steering,
+            driver_input: 0,
+            driver_steering: steering,
+            steering_quiet: s.steering_quiet,
+            actor: s.actor,
+        };
+        // The client, seated and predicting from that pose. No host pose
+        // ever arrives again: everything the wheel draws comes from the
+        // prediction, and a wheel sampled off poses would sit at its start.
+        let mirror = CollisionMirror::new(Default::default(), vec![ground()], vec![]);
+        let rider = PlayerState {
+            feet: start.position,
+            ..state(0.0, 0.0)
+        };
+        let mut motion = Motion {
+            predictor: Some(Predictor::new(mirror, rider, Default::default())?),
+            mounted: true,
+            ..Default::default()
+        };
+        motion.drive(Some((
+            7,
+            pack,
+            bri_sim::prediction::DriveSpawn {
+                spawn,
+                seat: 0,
+                prefs: (!steering.0, !steering.1),
+                powered_off: false,
+            },
+            start.motion(),
+        )))?;
+        // A slow mouse ramp: the wheel turns every tick the prediction
+        // records, well inside the lock, for the whole run.
+        let ramp = |frame: usize| MoveInput {
+            yaw: frame as f32 * 0.01,
+            ..Default::default()
+        };
+        for frame in 0..30 {
+            motion.advance(0.01, ramp(frame), 6)?;
+        }
+        // Small frames: the prediction steps about every eighth one, and
+        // between its steps the drawn wheel must keep turning with the
+        // render's own time - by exactly the share of the tick the render
+        // advanced through.
+        let frame = TICK / 8.;
+        let mut last: Option<(f32, f32, f32, f32)> = None;
+        let mut turned = 0;
+        let mut swept = (f32::MAX, f32::MIN);
+        for f in 0..48 {
+            motion.advance(frame, ramp(30 + f), 6)?;
+            let (previous, current) = motion.predictor.as_ref().unwrap().driven_steer().unwrap();
+            let alpha = (motion.accumulator / TICK).clamped(0.0, 1.0);
+            let drawn = motion.driven_frame().unwrap().3;
+            swept = (swept.0.min(drawn), swept.1.max(drawn));
+            if let Some((p0, c0, a0, d0)) = last
+                && (previous, current) == (p0, c0)
+                && current != p0
+            {
+                assert!(
+                    (drawn - d0).abs() > 1e-6,
+                    "frame {f}: the wheel held still at {drawn} between ticks"
+                );
+                let expected = (current - p0) * (alpha - a0);
+                assert!(
+                    ((drawn - d0) - expected).abs() < 1e-4,
+                    "frame {f}: the wheel moved {} of the tick's share {expected}",
+                    drawn - d0
+                );
+                turned += 1;
+            }
+            last = Some((previous, current, alpha, drawn));
+        }
+        assert!(turned >= 8, "only {turned} frames between ticks");
+        assert!(
+            swept.1 - swept.0 > 0.05,
+            "the wheel barely turned: {:.3}..{:.3}",
+            swept.0,
+            swept.1
+        );
         Ok(())
     }
 }

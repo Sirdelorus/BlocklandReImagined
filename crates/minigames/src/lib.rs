@@ -909,6 +909,16 @@ impl MinigamesWorld {
         p.respawn_held = held;
         Ok(())
     }
+    /// A world load replaces the whole map, so whatever round state the old
+    /// one carried dies with it: an ended-but-unreset round must not refuse
+    /// the new map's `end_round` as RoundOver. V21's SpeedKart changed tracks
+    /// right on a win without resetting; its next track's round end was then
+    /// refused until some later reset happened to clear the flag.
+    pub fn invalidate_rounds(&mut self) {
+        for g in self.games.values_mut() {
+            g.round_over = false;
+        }
+    }
     /// A rule ends `game`'s round, won by `teams` and `players` (Slayer's
     /// `endRound`). Winners must belong to the game; the round stays over
     /// until the game resets.

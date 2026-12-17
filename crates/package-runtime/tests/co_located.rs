@@ -135,6 +135,87 @@ fn authoring_dependencies_cross_wrapper_boundaries_without_relocating_packages()
     Ok(())
 }
 
+/// A game mode that names an Add-On runs its host rules with it, so the
+/// rules' server settings (the Add-On Settings menu's rows) show in that
+/// mode's game; the mode claims the pair together, and a Custom game
+/// leaves it out together.
+#[test]
+fn a_game_mode_naming_an_add_on_runs_its_host_rules_too() -> anyhow::Result<()> {
+    use bri_package::packages::Side;
+    use serde_json::json;
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let write = |path: &str, data: serde_json::Value| -> anyhow::Result<()> {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap())?;
+        std::fs::write(path, serde_json::to_vec(&data)?)?;
+        Ok(())
+    };
+    write(
+        "story-art/package.json",
+        json!({"schema_version":1,"id":"story-art","version":"1.0.0","api":1,"name":"Story Art","license":"CC0-1.0","companions":["story-policy"],"provides":[]}),
+    )?;
+    write(
+        "story-policy/package.json",
+        json!({"schema_version":1,"id":"story-policy","version":"1.0.0","api":1,"name":"Story host rules","license":"CC0-1.0","dependencies":{"story-art":"=1.0.0"},"provides":[{"kind":"behaviour","id":"story-policy:behaviour/main","file":"behaviour.json"},{"kind":"script","id":"story-policy:script/main","file":"main.rhai"}]}),
+    )?;
+    write(
+        "story-policy/behaviour.json",
+        json!({"schema_version":1,"script":"main.rhai","on_join":true,"settings":[{"key":"greeting","title":"Story greeting","scope":"server","type":"bool","default":true}]}),
+    )?;
+    std::fs::write(root.join("story-policy/main.rhai"), "fn on_join(p) {}")?;
+    // The mode names the content Add-On only — not its host rules.
+    write(
+        "story-mode/package.json",
+        json!({"schema_version":1,"id":"story-mode","version":"1.0.0","api":1,"name":"Story Mode","license":"CC0-1.0","dependencies":{"story-art":"=1.0.0"},"provides":[{"kind":"mode","id":"story-mode:mode/story","file":"mode.json"}]}),
+    )?;
+    write(
+        "story-mode/mode.json",
+        json!({"schema_version":1,"name":"Story","add_ons":["story-art"]}),
+    )?;
+    let set = PackageSet {
+        schema_version: 1,
+        packages: [
+            ("story-art", "story-art", Side::Shared),
+            ("story-policy", "story-policy", Side::Server),
+            ("story-mode", "story-mode", Side::Server),
+        ]
+        .into_iter()
+        .map(|(id, dir, side)| bri_package::packages::PackageEntry {
+            id: id.into(),
+            version: "1.0.0".into(),
+            side,
+            dir: dir.into(),
+            role: None,
+        })
+        .collect(),
+    };
+    let catalog = Catalog::load(root, &set, true).unwrap_or_else(|e| panic!("{e:#?}"));
+    let mode = catalog.for_mode("story-mode:mode/story").unwrap();
+    assert!(mode.packages.contains_key("story-art"));
+    assert!(
+        mode.packages.contains_key("story-policy"),
+        "the host rules must run with the content a mode names"
+    );
+    assert!(mode.packages["story-policy"].behaviour.is_some());
+    let listed = catalog.mode_add_ons("story-mode:mode/story");
+    assert!(
+        listed.contains(&"story-art".to_string()) && listed.contains(&"story-policy".to_string()),
+        "{listed:?}"
+    );
+    // The mode's own game leaves nothing of its own out.
+    assert!(
+        catalog
+            .left_out(Some("story-mode:mode/story"), "Slate")
+            .is_empty()
+    );
+    // A Custom game leaves the claimed pair out together.
+    let custom = catalog.for_base_map().unwrap();
+    assert!(!custom.packages.contains_key("story-art"));
+    assert!(!custom.packages.contains_key("story-policy"));
+    Ok(())
+}
+
 #[test]
 fn co_location_does_not_allow_path_escape_or_client_rules() {
     for json in [

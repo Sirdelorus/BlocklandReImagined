@@ -56,6 +56,7 @@ impl Water {
         let image = crate::environment::Image {
             file: "volume.png".into(),
             source: "volume".into(),
+            package: None,
             sha256: "0".repeat(64),
             width: 1,
             height: 1,
@@ -222,6 +223,7 @@ mod tests {
         let image = Image {
             file: "test.png".into(),
             source: "fixture".into(),
+            package: None,
             sha256: "0".repeat(64),
             width: 1,
             height: 1,

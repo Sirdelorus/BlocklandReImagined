@@ -134,6 +134,28 @@ pub fn install(program: &str, candidates: &[PathBuf]) -> io::Result<Capture> {
     })
 }
 
+/// This run's session log file, when [`install`] succeeded; `None` for tools
+/// that never installed capture.
+pub fn session_log_path() -> Option<PathBuf> {
+    STATE.get().map(|state| state.session_log.clone())
+}
+
+/// Whether the session log currently receives a copy of every line written
+/// to stderr. Windows tees stderr into the log while the game runs (and
+/// [`finish`] stops it); a line sent to the console already reaches the file
+/// there, so writers that would append to the log themselves should skip the
+/// direct append while this is true.
+#[cfg(windows)]
+pub fn session_log_tees_stderr() -> bool {
+    windows::teed()
+}
+
+/// See the Windows definition; other platforms have no tee.
+#[cfg(not(windows))]
+pub fn session_log_tees_stderr() -> bool {
+    false
+}
+
 /// Deliver everything written to stderr so far to the session log and the
 /// terminal, and stop teeing. Call it as the program's last step; the panic
 /// hook calls it when the main thread panics.

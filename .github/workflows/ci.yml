@@ -124,9 +124,14 @@ jobs:
   # Serial software-GPU coverage runs past two hours on one hosted Windows
   # runner, so the test targets are split into even shares, one runner
   # each (tools/gate.py --shard); together they run every target once.
-  # A test binary still running after 30 minutes is stopped as hung (the
+  # A test binary still running after 60 minutes is stopped as hung (the
   # gate's own limit is ten): the hosted runner draws on the WARP software
   # renderer, where the lighting and mirror targets take several minutes.
+  # The cap went 30 to 60 on 2026-12-09 after #463's far-shadow paging:
+  # bri-client/lib needs well past half an hour on WARP now (run
+  # 48229728342 hit the 30-minute kill three times at 1800.2 s, against
+  # 590 to 647 s before it). Stopgap; the slow water test gets its own
+  # root-cause pass after.
   test:
     if: github.event_name != 'pull_request' && !inputs.release_record
     runs-on: windows-latest
@@ -146,7 +151,7 @@ jobs:
       - name: Provision software graphics for offscreen tests
         run: ./tools/setup_ci_gpu.ps1
       - name: Test (${{ env.TEST_TIER }} tier, shard ${{ matrix.shard }} of 4)
-        run: python tools/gate.py --ci-test --tier ${{ env.TEST_TIER }} --shard ${{ matrix.shard }}/4 --binary-timeout 30
+        run: python tools/gate.py --ci-test --tier ${{ env.TEST_TIER }} --shard ${{ matrix.shard }}/4 --binary-timeout 60
         env:
           WGPU_BACKEND: dx12
           WGPU_DX12_COMPILER: dxc
@@ -157,10 +162,18 @@ jobs:
   # 11 minutes warm (18 cold), against 9 to 22 on Windows runners, whose queue
   # and 140 MB debug links are slower. Pushes to main and the nightly run
   # still test on Windows, the platform the game ships on.
+  # The job cap went 60 to 120, matching the Windows test job, on 2026-12-09:
+  # since #463's far-shadow paging shard 0 sometimes runs past an hour (run
+  # 48271244259's shard 0 was cancelled at the 60-minute cap with shards 1 to
+  # 3 done in 15 to 23 minutes), while the same targets passed in 27 minutes
+  # total that morning in run 48240147315 -- runner variance on top of the
+  # paging cost, so the cap gets headroom. This job's 30-minute per-binary
+  # hang kill is unchanged, so one runaway binary still fails its shard
+  # visibly (bri-client/lib itself takes ~11 minutes here, run 48240147315).
   test-linux:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:

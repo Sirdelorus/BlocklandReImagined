@@ -161,6 +161,21 @@ impl World for ScriptWorld<'_> {
     fn brick(&self, brick: u64) -> Option<bri_package_runtime::script::BrickView> {
         self.session.brick_view(brick)
     }
+    fn brick_by_name(&self, name: &str) -> Option<bri_package_runtime::script::BrickView> {
+        let id = self
+            .session
+            .simulation
+            .state()
+            .bricks
+            .iter()
+            .find(|(_, b)| {
+                b.name
+                    .as_deref()
+                    .is_some_and(|n| n.eq_ignore_ascii_case(name))
+            })?
+            .0;
+        self.session.brick_view(*id)
+    }
     fn brick_field(&self, brick: u64, key: &str) -> Option<serde_json::Value> {
         self.session.brick_field(self.package, brick, key)
     }
@@ -211,6 +226,23 @@ impl World for ScriptWorld<'_> {
     }
     fn sound_seconds(&self, profile: &str) -> Option<f32> {
         self.session.weapons.pack.sound(profile)?.seconds
+    }
+    fn music_tracks(&self) -> Vec<(String, String)> {
+        let catalog = &self.session.tool_catalog;
+        catalog
+            .sounds
+            .iter()
+            .map(|id| {
+                (
+                    id.clone(),
+                    catalog
+                        .sound_names
+                        .get(id)
+                        .cloned()
+                        .unwrap_or_else(|| id.clone()),
+                )
+            })
+            .collect()
     }
     fn map_region_at(&self, at: [f32; 3]) -> Option<bri_package_runtime::script::RegionInfo> {
         let (number, region) = self.session.simulation.map_region_at(at)?;

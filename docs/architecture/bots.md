@@ -483,14 +483,13 @@ the plain linear turn and the old fire gate.
   back within a degree. Handling things (Carry, Objective, Interact) keeps
   the plain turn its controllers are built on, and a startle does not stop
   it.
-- **Sight budget.** `Session::bot_sees` and `Session::bot_sees_player`
-  answer every bot sight query from one budget per tick: 128 rays shared
-  by ordinary queries (scans for enemies, watcher polls, arming, team and
-  surprise checks) and 4 per bot (sized for 32) for checking its current
-  target or attacker, which therefore always run. An ordinary answer is
-  cached per (viewer, subject) for 6 ticks while neither end moves half a
-  unit; with the ordinary share spent, the last answer stands in. A player
-  is seen at the eye or else at the chest. Vehicles with seats hide what is
+- **Sight budget.** Ordinary queries share 128 rays per tick. Each of up
+  to 64 bots gets four more for its current target or attacker. Sight
+  checks the eyes and then the chest. A positive answer can be reused only
+  in the same tick with identical endpoints and reach. A blocked line can
+  be reused for six ticks within half a unit. Geometry changes invalidate
+  both. A scan that runs out of rays resumes at the deferred candidate
+  after ranking the current field again. Vehicles with seats hide what is
   behind them, except the viewer's and the subject's own mounts and a body
   the viewer is pushing; seatless bodies (a ball, a crate) are looked
   past (they hid soccer opponents and pushed the 2v2 hammer match's

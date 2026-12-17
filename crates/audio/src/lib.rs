@@ -1,6 +1,6 @@
 //! Blockland ReImagined native audio runtime.
 //!
-//! * [`schema`] – versioned native audio pack (`content/audio-pack-NNN/manifest.json`).
+//! * [`schema`] – versioned native audio pack (`content/base/audio-pack-NNN/manifest.json`).
 //! * [`SoundBank`] – loads a pack: verifies hashes, preloads PCM, keeps music streamable.
 //! * [`AudioRuntime`] – game-facing typed commands (play/stop/attach/listener/volume),
 //!   bounded voices with observable culling, events and counters.
@@ -17,6 +17,7 @@ pub mod decode;
 mod device;
 pub mod engine;
 pub mod error;
+pub mod live;
 pub mod reverb;
 pub mod runtime;
 pub mod schema;
@@ -31,6 +32,7 @@ pub use bank::{BankOptions, ClipData, SoundAsset, SoundBank, Sustain};
 pub use command::{AudioEvent, CullReason, EntityKey, Placement, SoundHandle, VolumeControl};
 pub use engine::{EngineConfig, VoicePolicy};
 pub use error::AudioError;
+pub use live::{BytePipe, LiveClip, Pump, PumpRing, RingStatus};
 pub use reverb::Room;
 pub use runtime::{AudioRuntime, AudioStats, OutputKind, RuntimeConfig};
 pub use spatial::{GainCurve, Hearing, Listener, Vec3, Window};

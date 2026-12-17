@@ -7,7 +7,7 @@ use bri_world::OwnerId;
 use glam::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
 
-pub use bri_package_runtime::ops::OrbitBody;
+pub use bri_package_runtime::ops::{LockedView, OrbitBody};
 
 /// What a connection's moves steer. Replicated in [`super::Vitals`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -54,13 +54,20 @@ pub enum ControlObject {
     /// A rule's orbit around a point (`orbit_point`,
     /// `Camera::setOrbitPointMode`), at [`super::Vitals::camera_point`].
     Point,
+    /// A rule's locked camera (`lock_camera`; V21 Event_Camera_Control):
+    /// the eye sits at [`super::Vitals::camera_lock`] looking at its target,
+    /// fixed - but as V21's `setCameraBrick` did, the body keeps its own
+    /// control: it walks and drives while the view stays put. Only the
+    /// Add-On taking it back ends it.
+    Locked,
 }
 
 impl ControlObject {
     /// The cameras rules hand out and take back (`watch`, `follow_path`,
     /// `free_camera`, `orbit_point`) besides the body itself: the player's
     /// keys go to the rules (`on_observer`). An admin's cameras, a driven
-    /// entity and an orbit whose body still acts are not among them.
+    /// entity, an orbit whose body still acts and the locked view (whose
+    /// body keeps its own control) are not among them.
     pub fn rules_camera(self) -> bool {
         matches!(
             self,
@@ -184,10 +191,11 @@ impl Peer {
             .map_or_else(|| self.player.state().forward(), ActionAim::direction)
     }
     /// The motor input for this tick: controls only while the body is in
-    /// control. Otherwise it idles and keeps its own aim, so neither a corpse
+    /// control - a locked view keeps its body (V21's `setCameraBrick`), so it
+    /// counts. Otherwise it idles and keeps its own aim, so neither a corpse
     /// nor a camera operator turns the blockhead.
     pub(super) fn body_input(&self, input: MoveInput) -> MoveInput {
-        if self.control == ControlObject::Player {
+        if self.control == ControlObject::Player || self.control == ControlObject::Locked {
             input
         } else {
             let state = self.player.state();
@@ -244,6 +252,7 @@ impl Session {
                 .map(|c| c.eye)
                 .or(Some(peer.player.state().feet)),
             ControlObject::Point => peer.orbit.map(|o| o.at).or(Some(peer.player.state().feet)),
+            ControlObject::Locked => peer.locked.map(|v| v.at).or(Some(peer.player.state().feet)),
             ControlObject::Spy(target) | ControlObject::Orbit { target, .. } => {
                 Some(self.peers.get(&target)?.player.state().feet)
             }
@@ -418,6 +427,38 @@ impl Session {
             }
         };
         self.peers.get_mut(&owner).expect("checked").control = control;
+        Ok(())
+    }
+    /// A rule's `lock_camera`: fix the player's camera at `view` looking at
+    /// its target, or (`None`) hand it back to their body. Taken only from
+    /// the body, another rules camera or a locked view (which keeps its
+    /// source for re-locking and release); an admin camera or a driven
+    /// entity always keeps control.
+    pub(super) fn locked_camera(&mut self, owner: OwnerId, view: Option<LockedView>) -> Result<()> {
+        let peer = self.peers.get(&owner).context("No such player")?;
+        ensure!(
+            peer.control.rules_camera()
+                || matches!(peer.control, ControlObject::Player | ControlObject::Locked),
+            "That player is controlling something else"
+        );
+        if let Some(view) = view {
+            ensure!(view.valid(), "Invalid locked camera");
+        }
+        let peer = self.peers.get_mut(&owner).context("No such player")?;
+        peer.control = match view {
+            None => {
+                peer.locked = None;
+                if peer.combat.alive {
+                    ControlObject::Player
+                } else {
+                    ControlObject::Corpse
+                }
+            }
+            Some(view) => {
+                peer.locked = Some(view);
+                ControlObject::Locked
+            }
+        };
         Ok(())
     }
     /// Whoever watched `target` (an admin spy, an Add-On orbit) has their

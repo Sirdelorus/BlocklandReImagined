@@ -8,12 +8,33 @@
 //! [`ContentRoot`] is that root or the generated v20 one, for tests that
 //! run on both (`synthetic_and_content!`). Every value is invented.
 use super::{ScratchDir, png, sha256, write_file};
-use crate::content::LOADABLE_MAPS;
 use anyhow::Result;
 use bri_net::testing as server;
 use std::path::{Path, PathBuf};
 
 pub use bri_net::testing::MENU_BRICKS;
+
+/// The 14 v20 mission ids, in the order saves and the Start Game list have
+/// always known them. Test roots name their bundle rooms by these ids, and
+/// the real content answers to them through the map catalog's alias once a
+/// vanilla map lives in its Add-On folder — production code needs no list:
+/// it asks the catalog ([`bri_sim::map_catalog::MapCatalog`]).
+pub const V20_MAP_IDS: [&str; 14] = [
+    "v20/add-ons/map_bedroom/bedroom.mis",
+    "v20/add-ons/map_kitchen/kitchen.mis",
+    "v20/add-ons/map_slopes/slopes.mis",
+    "v20/add-ons/map_slate/slate.mis",
+    "v20/add-ons/map_bedroomdark/bedroomdark.mis",
+    "v20/add-ons/map_construct/construct.mis",
+    "v20/add-ons/map_destruct/destruct.mis",
+    "v20/add-ons/map_halloween_slate/halloweenslate.mis",
+    "v20/add-ons/map_kitchendark/kitchendark.mis",
+    "v20/add-ons/map_skylands/skylands.mis",
+    "v20/add-ons/map_slate_desert/slatedesert.mis",
+    "v20/add-ons/map_slate_sea_revised/slatesearevised.mis",
+    "v20/add-ons/map_slate_storm_revised/slatestormrevised.mis",
+    bri_sim::tutorial::MAP_ID,
+];
 
 /// Every base role, in the base package list's order.
 pub const ROLES: [&str; 18] = [
@@ -49,8 +70,10 @@ pub struct ContentRoot {
     pub vehicle_spawn: String,
     /// A brick emitter that runs until stopped.
     pub emitter: String,
-    /// The first loadable map (v20's Bedroom), by id and by the name the
-    /// Start Game list and the save folders show.
+    /// The first v20 mission id (Bedroom), by id and by the name the
+    /// Start Game list and the save folders show. Saves and rules still
+    /// name maps by their mission id; the catalog answers to them on
+    /// folder content too.
     pub map: (String, String),
     /// A map whose sun reaches its floor, by id and name: v20's Bedroom on
     /// the generated content; the made-up root's second room, open to the
@@ -71,8 +94,8 @@ impl ContentRoot {
             brick: "v20/brick/brick2x2data".into(),
             vehicle_spawn: "v20/brick/brickvehiclespawndata".into(),
             emitter: "v20/emitter/playerjetemitter".into(),
-            map: (LOADABLE_MAPS[0].into(), "Bedroom".into()),
-            open_map: (LOADABLE_MAPS[0].into(), "Bedroom".into()),
+            map: (V20_MAP_IDS[0].into(), "Bedroom".into()),
+            open_map: (V20_MAP_IDS[0].into(), "Bedroom".into()),
             _scratch: None,
         })
     }
@@ -81,15 +104,15 @@ impl ContentRoot {
     pub fn synthetic() -> Result<Self> {
         let dir = ScratchDir::new("content-root")?;
         write_root(dir.path())?;
-        let rooms = bri_content::testing::map_bundle::rooms_for(&LOADABLE_MAPS[..2]);
+        let rooms = bri_content::testing::map_bundle::rooms_for(&V20_MAP_IDS[..2]);
         Ok(Self {
             root: dir.path().to_path_buf(),
             content: false,
             brick: MENU_BRICKS[2].0.into(),
             vehicle_spawn: MENU_BRICKS[3].0.into(),
             emitter: CONTINUOUS_EMITTER.into(),
-            map: (LOADABLE_MAPS[0].into(), rooms[0].name.clone()),
-            open_map: (LOADABLE_MAPS[1].into(), rooms[1].name.clone()),
+            map: (V20_MAP_IDS[0].into(), rooms[0].name.clone()),
+            open_map: (V20_MAP_IDS[1].into(), rooms[1].name.clone()),
             _scratch: Some(dir),
         })
     }
@@ -160,10 +183,10 @@ fn link_dir(from: &Path, to: &Path) -> Result<()> {
 }
 
 /// Write the whole made-up root into `root`: the server's packages (one
-/// lit room per map in [`LOADABLE_MAPS`]), the client's, and a
+/// lit room per map in [`V20_MAP_IDS`]), the client's, and a
 /// `packages.json` naming all of them.
 pub fn write_root(root: &Path) -> Result<()> {
-    let written = server::write_root(root, LOADABLE_MAPS)?;
+    let written = server::write_root(root, &V20_MAP_IDS)?;
     let dir = |role: &str| server::role_dir(root, role);
     super::items::write(&dir("item_presentation")?, &dir("weapons")?)?;
     write_effects(&dir("effects")?)?;
@@ -249,10 +272,7 @@ pub const RAIN: (&str, u32) = (
 /// its textures written as PNG files.
 fn write_weather(dir: &Path) -> Result<()> {
     use bri_weather::testing as weather;
-    anyhow::ensure!(
-        LOADABLE_MAPS.contains(&RAIN.0),
-        "it rains on a loadable map"
-    );
+    anyhow::ensure!(V20_MAP_IDS.contains(&RAIN.0), "it rains on a loadable map");
     let textures = [
         weather::texture("fixture/rain", 8, 16, 60),
         weather::texture("fixture/splash", 8, 8, 140),
@@ -395,7 +415,7 @@ fn write_ui(dir: &Path, icons: &[String]) -> Result<()> {
             command: b.command.clone(),
         })
         .collect();
-    data.maps = LOADABLE_MAPS
+    data.maps = V20_MAP_IDS
         .iter()
         .enumerate()
         .map(|(i, id)| MapEntry {

@@ -39,7 +39,12 @@ impl Session {
         }
         if tick >= state.next {
             state.failed.prune(tick, |f| {
-                f.executor.validate(self, bot)
+                f.run_up.as_ref().is_none_or(|run| {
+                    self.simulation.state().revision == run.revision
+                        && self.observed_vehicle(run.vehicle).is_some_and(|v| {
+                            run.at.distance(Vec3::from(v.transform.position)) < run.length
+                        })
+                }) && f.executor.validate(self, bot)
                     && f.cause.validate(self, bot, true)
                     && self.game_of(bot) == Some(f.game)
                     && self
@@ -75,13 +80,15 @@ impl Session {
             // provides the step: a long route keeps its deadline while it
             // advances, and only a stalled approach times out.
             if step.waiting.is_none()
-                && let Some(point) = step.view(self, bot).map(|v| v.point)
+                && let Some(view) = step.view(self, bot)
                 && let Some(peer) = self.peers.get(&bot)
             {
-                let gap = point.distance(Vec3::from(peer.player.state().feet));
-                if state
-                    .approach
-                    .note(gap, tick, |best, gap| gap < best - APPROACH_PROGRESS)
+                let gap = view.point.distance(Vec3::from(peer.player.state().feet));
+                // Waiting at a powered-down start is not a stalled drive.
+                if view.drive.is_some() && view.waiting
+                    || state
+                        .approach
+                        .note(gap, tick, |best, gap| gap < best - APPROACH_PROGRESS)
                 {
                     step.deadline = step.deadline.max(tick.saturating_add(APPROACH_TIMEOUT));
                 }
@@ -102,9 +109,11 @@ impl Session {
                     .reports
                     .tell(super::super::Report::ObjectiveCompleted(bot));
             }
+            let driving =
+                matches!(&state.desired.as_ref()?.completion, Completion::Place(p) if p.drives());
             let diagnostic = match &state.desired.as_ref()?.completion {
                 Completion::PackageCounter(_) => "objective completed: declared package state",
-                Completion::Place(_) => "objective completed: declared place worked",
+                Completion::Place(_) => "objective completed: declared place progress",
                 Completion::RoundWin { .. } if outcome => "objective completed: canonical winner",
                 Completion::RoundWin { .. } => "objective ended without requested winner",
                 Completion::ScoreRise { .. } if outcome => "objective completed: score rose",
@@ -117,7 +126,11 @@ impl Session {
             // What it achieved may be offered again at once (a flag back on
             // its stand): look for the next objective as soon as the effects
             // of the completing event have landed, not after a retry's wait.
-            state.next = tick + COMPLETION_SETTLE;
+            state.next = if driving {
+                tick
+            } else {
+                tick + COMPLETION_SETTLE
+            };
             state.paused = true;
             state.diagnostic = Some(diagnostic);
             self.bots.brains.get_mut(&bot)?.objective = state;
@@ -147,14 +160,13 @@ impl Session {
                     state.fail(tick, "objective approach timed out");
                 }
             } else if step.progress(self, bot, tick).is_none() {
-                // A guard has no completion counter or timeout. Revisit the
-                // provider's live offers on its ordinary fair planning turn,
-                // or it could defend a withdrawn post forever. Work keeps its
+                // A mode can withdraw a guard post or redirect a driver.
+                // Revisit these on the fair planning turn. Work keeps its
                 // admitted hold until its own state changes.
-                let refresh_guard = tick >= state.next
+                let refresh_place = tick >= state.next
                     && self.bots.objective_candidate == Some(bot)
-                    && matches!(&step.executor, Executor::Place(action) if action.stamp.is_guard());
-                if !refresh_guard {
+                    && matches!(&step.executor, Executor::Place(action) if action.stamp.refreshable());
+                if !refresh_place {
                     let out = state
                         .step
                         .as_ref()
@@ -231,11 +243,10 @@ impl Session {
                         // stays while the Add-On still lets it be worked.
                         Completion::Place(stamp) => {
                             !stamp.validate(self, bot)
-                                || stamp.is_guard()
-                                    && (!desireds.iter().any(|offered| offered == d)
-                                        || desireds.iter().any(|d| {
-                                            matches!(&d.completion, Completion::Place(p) if !p.is_guard())
-                                        }))
+                                || stamp.refreshable() && !desireds.contains(d)
+                                || stamp.is_guard() && desireds.iter().any(|d| {
+                                    matches!(&d.completion, Completion::Place(p) if !p.is_guard())
+                                })
                         }
                         Completion::RoundWin { .. } | Completion::ScoreRise { .. } => {
                             !desireds.iter().any(|offered| offered == d)
@@ -243,12 +254,17 @@ impl Session {
                     }) {
                         state.desired = None;
                         if state.step.as_ref().is_some_and(|step| {
-                            matches!(&step.executor, Executor::Place(action) if action.stamp.is_guard())
+                            matches!(&step.executor, Executor::Place(action) if action.stamp.refreshable())
                         }) {
                             state.step = None;
                             state.route.clear();
                             self.bots.claims.release_place(bot);
                         }
+                    }
+                    // An unchanged assignment keeps its approach deadline
+                    // and route. Rediscovery alone is not progress.
+                    if state.desired.is_some() && let Some(step) = state.step.take() {
+                        return Ok(step);
                     }
                     let desired = state
                         .desired
@@ -263,17 +279,16 @@ impl Session {
                     untried = desireds
                         .iter()
                         .any(|d| *d != desired && !state.failed_desired.holds(d));
+                    state.approach.clear();
                     state.desired = Some(desired.clone());
-                    self.objective_snapshot_with_budget(
+                    let (facts, desired, actions, mut steps) = self.objective_snapshot_with_budget(
                         bot,
                         tick,
                         &state.failed,
                         desired,
                         &discovery,
                         &mut budget,
-                    )
-                })
-                .and_then(|(facts, desired, actions, mut steps)| {
+                    )?;
                     let game = self.game_of(bot).ok_or(planning::Failure::NoPlan)?;
                     let round = self
                         .minigames
@@ -329,7 +344,9 @@ impl Session {
                 Ok(step) => {
                     // The place is held from the moment it is chosen, so the
                     // next bot to plan sees it taken.
-                    if let Executor::Place(action) = &step.executor {
+                    if let Executor::Place(action) = &step.executor
+                        && !action.stamp.drives()
+                    {
                         self.bots.claims.hold_place(bot, action.stamp.key(), tick);
                     }
                     state.step = Some(step);
@@ -343,6 +360,11 @@ impl Session {
                     state.paused = false;
                 }
                 Err(f) => {
+                    // Failed discovery cannot renew a withdrawn assignment.
+                    // Drop its controls and claim along with the desired state.
+                    if state.step.take().is_some() {
+                        self.bots.claims.release_place(bot);
+                    }
                     let was_paused = std::mem::take(&mut state.paused);
                     if let Some(desired) = state.desired.take() {
                         state

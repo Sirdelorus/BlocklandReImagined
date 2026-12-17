@@ -1982,6 +1982,19 @@ fn link_pose(linker: &mut Linker<HostState>) -> wasmtime::Result<()> {
     )?;
     linker.func_wrap(
         m,
+        "skeleton_hat",
+        |caller: Host<'_>, player: i32| -> wasmtime::Result<i32> {
+            Ok(caller
+                .data()
+                .world
+                .skeletons
+                .get(&(player as u32 as u64))
+                .and_then(|s| s.hat)
+                .map_or(-1, |node| node as i32))
+        },
+    )?;
+    linker.func_wrap(
+        m,
         "pose",
         |mut caller: Host<'_>, player: i32, ptr: i32, count: i32| -> wasmtime::Result<i32> {
             let count = count as u32 as usize;

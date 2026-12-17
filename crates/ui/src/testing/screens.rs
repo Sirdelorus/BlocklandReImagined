@@ -928,6 +928,24 @@ fn options() -> Control {
                 edit("Opt_MaxChatLines", Rect::new(125, 48, 70, 18)),
             ],
         ),
+        // The real pack's Advanced pane; its steering toggles move to the
+        // Controls pane's Options section, retiring this one.
+        section(
+            "Control Options",
+            Rect::new(0, 160, 580, 70),
+            vec![
+                var_check(
+                    "$pref::Input::UseStrafeSteering",
+                    Rect::new(10, 24, 200, 18),
+                    "Strafe Steering",
+                ),
+                var_check(
+                    "$pref::Input::UseAutoReturnSteering",
+                    Rect::new(10, 46, 200, 18),
+                    "Steering Auto-Return",
+                ),
+            ],
+        ),
     ];
     let mut scroll = ctrl(
         "GuiScrollCtrl",

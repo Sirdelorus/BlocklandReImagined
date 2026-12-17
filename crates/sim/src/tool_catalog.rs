@@ -1,6 +1,6 @@
 //! Shared native tool bindings for dedicated and local hosts; no UI dependency.
 use crate::session::ToolCatalog;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use bri_content::{brick::Catalog, brick_materials::Bundle, effects::Library};
 use std::collections::BTreeSet;
 
@@ -22,9 +22,19 @@ impl ToolCatalog {
                 brick_print_aspects.insert(brick.id.clone(), aspect.clone());
             }
         }
-        let default = materials
-            .resolve("Letters/A")
-            .context("Native tool catalog requires the original Letters/A default")?;
+        // The stock content carries the original Letters/A default; when
+        // one is missing the catalog says so and carries on without it,
+        // the way a missing tutorial or horse body is reported rather
+        // than fatal: the session names missing prints per brick.
+        let default = match materials.resolve("Letters/A") {
+            Some(print) => Some(print.id.clone()),
+            None => {
+                eprintln!(
+                    "The original Letters/A default is not in the content; planted bricks will carry no default print."
+                );
+                None
+            }
+        };
         Ok(Self {
             foundation_bricks: catalog
                 .bricks
@@ -71,9 +81,10 @@ impl ToolCatalog {
                     (b.id.clone(), name)
                 })
                 .collect(),
-            default_print: Some(default.id.clone()),
+            default_print: default,
             items: BTreeSet::new(),
             sounds: BTreeSet::new(),
+            sound_names: std::collections::BTreeMap::new(),
             vehicles: BTreeSet::new(),
             sound_bricks: catalog
                 .bricks
@@ -178,6 +189,7 @@ mod tests {
             orientation_fix: 0,
             can_cover: false,
             indestructible: false,
+            terrain: false,
             special_kind: None,
             other_properties: Default::default(),
             reflection: None,
@@ -252,10 +264,35 @@ mod tests {
         let effects: Library = serde_json::from_slice(&std::fs::read(
             bri_package::testing::pack_dir(&root.join("content"), "effects").join("effects.json"),
         )?)?;
-        let materials: Bundle = serde_json::from_slice(&std::fs::read(
+        let mut materials: Bundle = serde_json::from_slice(&std::fs::read(
             bri_package::testing::pack_dir(&root.join("content"), "brick_materials")
                 .join("brick-materials.json"),
         )?)?;
+        // The C4 move (2026-12-15) took the stock prints out of the base
+        // `brick-materials.json` into the Add-On folders: merge each
+        // provider's `assets/prints.json`, as the client's loader does.
+        let packages = bri_package::packages::PackageSet::load_root(&root.join("content"))?;
+        let mut found = Vec::new();
+        for p in packages.packages.iter().filter(|p| p.role.is_none()) {
+            let Ok(dir) = bri_package::packages::package_dir(&root.join("content"), p) else {
+                continue;
+            };
+            let file = dir.join("assets/prints.json");
+            if file.is_file() {
+                found.push((format!("{}/assets", p.dir), file));
+            }
+        }
+        let mut packs = Vec::new();
+        for (key, file) in &found {
+            let pack: bri_content::brick_materials::PrintPack =
+                serde_json::from_slice(&std::fs::read(file)?)?;
+            packs.push((key.as_str(), pack));
+        }
+        let (merged, notes) = materials.with_print_packs(packs);
+        for note in &notes {
+            eprintln!("print merge: {note}");
+        }
+        materials = merged;
         let definitions = Definitions::load(
             &catalog_dir,
             &bri_package::testing::pack_dir(&root.join("content"), "geometry"),
@@ -310,8 +347,9 @@ mod tests {
     }
 
     /// The catalog lists every print, printable brick, named light and
-    /// named emitter; it needs the `Letters/A` default, and a printable
-    /// brick planted from it carries that default.
+    /// named emitter; it takes the `Letters/A` default when the content
+    /// has it, a printable brick planted from it carries that default,
+    /// and content without the default still builds.
     fn installs_and_plants_the_default_print(
         (catalog, effects, materials, definitions): (Catalog, Library, Bundle, Definitions),
     ) -> Result<String> {
@@ -335,9 +373,12 @@ mod tests {
         );
         let default = materials.resolve("Letters/A").unwrap().id.clone();
         assert_eq!(tools.default_print.as_deref(), Some(default.as_str()));
+        // Without the default the catalog still builds: it simply has no
+        // default print, reported on the way in rather than rejected.
         let mut missing = materials.clone();
         missing.prints.retain(|p| p.id != default);
-        assert!(ToolCatalog::from_native(&catalog, &effects, &missing).is_err());
+        let without = ToolCatalog::from_native(&catalog, &effects, &missing).unwrap();
+        assert_eq!(without.default_print, None);
         // A 2x2 printable brick, the stock one on the native content.
         let brick = printable
             .iter()
@@ -399,7 +440,7 @@ mod tests {
                 tools.lights.len(),
                 tools.emitters.len()
             ),
-            (77, 7, 13, 102)
+            (99, 7, 13, 102)
         );
         let default = installs_and_plants_the_default_print(native_inputs()?)?;
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -407,7 +448,7 @@ mod tests {
         std::fs::write(
             root.join("artifacts/native-dedicated-content/tool-catalog.json"),
             serde_json::to_vec_pretty(
-                &serde_json::json!({"schema_version":1,"passed":true,"prints":77,"printable_definitions":7,"lights":13,"emitters":102,"planted_default_print":default,"missing_default_rejected":true,"runtime_legacy_dependencies":false}),
+                &serde_json::json!({"schema_version":1,"passed":true,"prints":99,"printable_definitions":7,"lights":13,"emitters":102,"planted_default_print":default,"missing_default_not_fatal":true,"runtime_legacy_dependencies":false}),
             )?,
         )?;
         Ok(())

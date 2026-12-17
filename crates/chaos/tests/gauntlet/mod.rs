@@ -360,7 +360,7 @@ impl Arena {
 }
 
 /// The shipped `bots.json`, as text: the tuning tools read its dials.
-pub const BOTS_JSON: &[u8] = include_bytes!("../../../../packages/blockhead_bot/assets/bots.json");
+pub const BOTS_JSON: &[u8] = include_bytes!("../../../../packages/bot_blockhead/assets/bots.json");
 
 /// The shipped kinds, with this thread's tuning dials applied
 /// ([`tuning::with_dials`]; none outside the tuning tools).

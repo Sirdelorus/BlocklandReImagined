@@ -125,6 +125,7 @@ impl App {
                         },
                         seat: 0,
                         prefs,
+                        powered_off: info.powered_off,
                     },
                     pose.motion(),
                 )
@@ -139,7 +140,10 @@ impl App {
             }
         }
         motion.set_drive_prefs(prefs);
-        if let Some((_, _, pose)) = wanted {
+        if let Some((_, info, pose)) = wanted {
+            // The engine may switch while seated (the SpeedKart gate):
+            // the host's power state steers the prediction too.
+            motion.set_drive_power(info.powered_off);
             let corrected = motion.observe_vehicle(pose);
             if faults.absorb("vehicle prediction", corrected).is_none() {
                 motion.drive_state.refused = motion.drive_state.target.take();

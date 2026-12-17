@@ -64,7 +64,7 @@ const CLASSIC: [&str; 5] = [
 ];
 const SHIPPED_ON_CONTENT: [&str; 4] = [
     "brick_portal",
-    "blockhead_bot",
+    "bot_blockhead",
     "playground-buggy",
     "playground-rifle",
 ];

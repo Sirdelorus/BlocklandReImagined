@@ -9,18 +9,45 @@ use bri_render::{
 /// Half the size, in units, of the box a held or dropped item takes its zone and room light from.
 const ITEM_LIGHT_REACH: f32 = 0.5;
 
+/// The map's shadow geometry: the map scene, the instanced terrain's
+/// draws, and the terrain fields' whole-world extent.
+type MapShadowGeometry<'a> = (
+    Option<&'a GpuScene>,
+    Vec<(&'a GpuScene, &'a GpuInstances)>,
+    Option<(Vec3, Vec3)>,
+);
+
 fn map_shadow_geometry<'a>(
     lighting: u8,
     map: Option<&'a GpuScene>,
     terrain: &'a [GpuTerrain],
-) -> (Option<&'a GpuScene>, Vec<(&'a GpuScene, &'a GpuInstances)>) {
+) -> MapShadowGeometry<'a> {
     let map = map.filter(|_| lighting != 0);
-    let terrain = if lighting == 3 {
+    let drawn = if lighting == 3 {
         terrain.iter().flat_map(GpuTerrain::draws).collect()
     } else {
         Vec::new()
     };
-    (map, terrain)
+    // The instanced map geometry's whole-world extent for the far map fit's
+    // box: the fields' own extents hold still wherever the eye is, so the
+    // box - and the square its coverage fades at - stops following the
+    // camera. None where nothing instanced draws or every field repeats.
+    let field_extents = if lighting == 3 {
+        terrain_field_extents(terrain)
+    } else {
+        None
+    };
+    (map, drawn, field_extents)
+}
+
+/// The union of the terrain fields' whole-world extents (see
+/// [`GpuTerrain::shadow_extent`]): the instanced map geometry's extent,
+/// independent of the eye. None while no finite field draws.
+fn terrain_field_extents(terrain: &[GpuTerrain]) -> Option<(Vec3, Vec3)> {
+    terrain
+        .iter()
+        .filter_map(GpuTerrain::shadow_extent)
+        .reduce(|(alo, ahi), (blo, bhi)| (alo.min(blo), ahi.max(bhi)))
 }
 
 impl App {
@@ -1041,7 +1068,7 @@ impl App {
             .map(|p| p.face_views())
             .unwrap_or_default();
         let shadow_reach = {
-            let (map, terrain) = map_shadow_geometry(
+            let (map, terrain, _) = map_shadow_geometry(
                 effective.lighting,
                 self.gpu.gpu_scene.as_ref(),
                 &self.gpu.gpu_terrain,
@@ -1808,7 +1835,8 @@ impl App {
         shared_draws.extend(self.fx.beams.draws());
         shared_draws.extend(self.fx.decals.draws());
         shared_draws.extend(self.fx.tutorial_targets.draws());
-        shared_draws.extend(self.fx.map_movers.draws());
+        let mover_draws = self.fx.map_movers.draws();
+        shared_draws.extend(mover_draws.iter().copied());
         shared_draws.extend(self.fx.map_scatter.draws());
         if let Some((scene, instances)) = &self.gpu.shell_gpu
             && self.fx.weapon_shells.active_count() > 0
@@ -1835,7 +1863,7 @@ impl App {
                 bodies_drawn.contains(&owner) && (owner != view.owner || third_person)
             }),
         );
-        let (map, terrain_map) = map_shadow_geometry(
+        let (map, terrain_map, field_extents) = map_shadow_geometry(
             effective.lighting,
             self.gpu.gpu_scene.as_ref(),
             &self.gpu.gpu_terrain,
@@ -1873,6 +1901,11 @@ impl App {
             models.extend(avatar_draws.iter().map(|(_, draw)| *draw));
             models.extend(crate::vehicles::ClientVehicles::draws(&self.vehicle_assets));
             models.extend(mount_draws.iter().copied());
+            // The same visible, interpolated poses drive every moving
+            // shadow and sky pass. Hidden doors never enter the static map.
+            if effective.lighting != 0 {
+                models.extend(mover_draws);
+            }
             if let Some((scene, instances)) = &self.gpu.shell_gpu
                 && self.fx.weapon_shells.active_count() > 0
             {
@@ -1926,6 +1959,7 @@ impl App {
                     instances: &blocking,
                 },
                 map_casters,
+                field_extents,
             );
         };
         let _recording = crate::frame_trace::span("record passes");
@@ -2985,6 +3019,7 @@ mod repeated_water_tests {
         let picture = Image {
             file: "fixture.png".into(),
             source: "invented".into(),
+            package: None,
             sha256: crate::testing::sha256(&bytes),
             width: 2,
             height: 2,

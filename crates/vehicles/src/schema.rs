@@ -298,6 +298,13 @@ pub struct Wheel {
     /// landing without pogoing (an off-road truck) sets it.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub rebound_damping: f32,
+    /// Weight transfer: newtons of load shifted front-to-back per unit of
+    /// brake or throttle input. Under braking the front wheels (negative
+    /// z) take more load and the rear less; under throttle it reverses.
+    /// Gives the kart a visible dive under brake and squat under power
+    /// without changing the ride height. 0, the default, is v20 bit for bit.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub weight_transfer: f32,
     pub tire: Tire,
     pub steering: f32,
     /// Steering is already a wheel angle in radians. Off preserves the
@@ -398,6 +405,79 @@ impl DriveRates {
         [self.acceleration, self.deceleration]
             .iter()
             .all(|r| r.is_finite() && *r > 0. && *r <= 1000.)
+    }
+}
+
+/// Drift assist ([`Definition::drift`]): v20's brakes stop a kart far
+/// before a slide can build, so it cannot be drifted. With drift, above
+/// `min_speed` a braking turn trades grip for a slide: the brake's
+/// demand backs off to [`Drift::brake`]'s share of its v20 strength
+/// (None, `grip`'s share) — the kart keeps its speed in the drift
+/// window — and the tyre's lateral room, the cornering share of its
+/// friction circle, shrinks by `grip`, so the steering's demand runs
+/// past the shrunk edge and the kart drifts: a long, steered slide
+/// that carries its speed through the turn. Braking straight keeps
+/// v20's full strength, a turn on the throttle keeps v20's circle, and
+/// released or below `min_speed` the tyres hold v20's ellipse bit for
+/// bit.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Drift {
+    /// The ground speed (units per second) the assist waits for. Below
+    /// it the tyres hold their whole circle, exactly as in v20.
+    pub min_speed: f32,
+    /// The share of v20's lateral room the tyre keeps in a live drift:
+    /// 1 changes nothing, less slides harder.
+    pub grip: f32,
+    /// The share of `brake_force` a live drift's brake demand runs at,
+    /// apart from the lateral share: None rides `grip`'s share, bit for
+    /// bit as every drift ran before the field. A pack that raises
+    /// `brake_force` — so the plain pedal locks the wheels — can keep
+    /// its drift's braking at the share it was tuned with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brake: Option<f32>,
+}
+impl Drift {
+    pub fn valid(&self) -> bool {
+        self.min_speed.is_finite()
+            && self.min_speed >= 0.
+            && self.grip.is_finite()
+            && (0.05..=1.).contains(&self.grip)
+            // The brake share's floor sits under grip's: a pack that
+            // raises brake_force for a sooner lock keeps its drift's
+            // swept torque with a share as small as 1/32.
+            && self
+                .brake
+                .is_none_or(|brake| brake.is_finite() && (0.01..=1.).contains(&brake))
+    }
+}
+/// The pedal's skid ([`Definition::brake_skid`]): what a wheel the
+/// brake pedal brakes pulls with above `min_speed`, instead of the
+/// tyre's whole friction circle — the wheel winds down to its lock as
+/// ever, but the kart skids on carrying its momentum.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BrakeSkid {
+    /// The ground speed (units per second) the cap waits for. Below
+    /// it the pedal holds the tyre's whole circle, so a kart settling
+    /// to a stop still stops crisply — the locked wheel is what lets
+    /// the tyre's damper settle the vehicle near a stop.
+    pub min_speed: f32,
+    /// The friction the braking force along the tyre is capped at, in
+    /// the tyre's own friction units: a wheel the pedal brakes above
+    /// `min_speed` pulls with at most this much of its load, so the
+    /// pedal's braking skids on carrying the kart's momentum instead
+    /// of stopping it in a yard. The wheel winds down to its lock as
+    /// ever — the squeal and the streaks ride spin 0 — and the tyre's
+    /// lateral grip is untouched, so a skidding kart still steers.
+    pub friction: f32,
+}
+impl BrakeSkid {
+    pub fn valid(&self) -> bool {
+        self.min_speed.is_finite()
+            && self.min_speed >= 0.
+            && self.friction.is_finite()
+            && (0. ..=10.).contains(&self.friction)
     }
 }
 
@@ -586,6 +666,11 @@ pub struct SteeringSettings {
     /// instead. Releasing it resumes steering toward the look.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keyboard_override: bool,
+    /// With strafe steering, a held key also rolls the body by its steer
+    /// angle (v21's SpeedKart `rollForce`), so the kart leans into a turn.
+    /// Left out, v20's strafe keys yaw only.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub strafe_roll: bool,
     /// The share of `max_steering` the driver can still turn to at
     /// `max_speed`, narrowing in a straight line from the full lock
     /// standing: a fast truck that turns sharply in a yard but cannot spin
@@ -617,6 +702,7 @@ impl Default for SteeringSettings {
             auto_return_max_speed: 10.,
             toward_look: false,
             keyboard_override: false,
+            strafe_roll: false,
             speed_lock: 1.,
         }
     }
@@ -730,9 +816,16 @@ pub struct VehicleCamera {
     pub offset: f32,
     /// `cameraTilt`: the view looks down this many radians.
     pub tilt: f32,
-    /// `cameraLag`/`cameraDecay`: stock Torque's trailing camera. Blockland's
-    /// `Vehicle::getCameraTransform` (0x56cc10) never reads them.
+    /// `cameraLag`: how far the chase camera's heading trails the vehicle's,
+    /// seconds — through a turn the camera swings round the kart and catches
+    /// up, at a boom distance that never changes, so it follows the kart
+    /// like a weight on a spring without ever falling behind. 0 follows the
+    /// vehicle exactly, v20's rigid chase. An intentional deviation: stock
+    /// Torque's trailing camera, which Blockland's `Vehicle::getCameraTransform`
+    /// (0x56cc10) never read.
     pub lag: f32,
+    /// `cameraDecay`: stock Torque's trailing camera damping, still never
+    /// read — the heading trail's catch-up rate is `lag` alone.
     pub decay: f32,
     /// The driver's third-person camera orbits the vehicle with the mouse
     /// instead of sitting level behind it. Not a v20 mode. Left out, v20's
@@ -852,12 +945,85 @@ pub struct Definition {
     pub invulnerable_ticks: u64,
     pub initial_explosion: Option<String>,
     pub final_explosion: Option<String>,
+    /// A sound the driver's trigger plays at the vehicle while riding
+    /// (v21's SpeedKart horn): one beep per pull, at most every 200 ms.
+    /// Left out, the trigger does nothing on a gunless seat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub horn_sound: Option<String>,
     pub initial_explosion_offset: f32,
     pub final_explosion_offset: f32,
     pub mount_distance: f32,
     pub engine_force: f32,
     pub engine_brake: f32,
     pub brake_force: f32,
+    /// Aero downforce: a grip bonus in newtons per square of ground
+    /// speed, split across the wheels' friction circles. Only the
+    /// circles grow — never the springs, the ride height or the load
+    /// transfer — so a winged vehicle pins itself through a loop or a
+    /// crest at speed without its suspension turning stiff. 0, v20's:
+    /// grip never grows with speed.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub downforce: f32,
+    /// Brake assist, an ABS-like share: on the ground, at speed and on
+    /// the brake pedal, a braking wheel's spin never drops below this
+    /// share of its rolling speed, so the tyre keeps slip room inside
+    /// its friction circle to steer with. v20's stands near a stop,
+    /// under engine braking and under a reversed throttle's brake
+    /// (`throttle_brakes`): a locked wheel is what lets the tyre
+    /// settle the vehicle near a stop, and the reversed throttle's
+    /// crisp stop is what turns a kart around, which the floor's
+    /// stretch-limited braking would drag out. 0, v20's: the brake
+    /// locks whatever wheel it holds, and a locked tyre spends nearly
+    /// its whole circle sliding straight.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub brake_assist: f32,
+    /// Drift assist: above `min_speed`, a braking turn backs the brake's
+    /// demand off to [`Drift::brake`]'s share (None, `grip`'s) of its v20
+    /// strength and shrinks a tyre's lateral room — the cornering share
+    /// of its friction circle — by `grip`, so the kart drifts through
+    /// the turn — a long, steered slide that carries its speed — instead
+    /// of stopping straight. Braking straight, throttle turns, and
+    /// driving below the speed keep v20's circle whole. Left out, v20 at
+    /// every speed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drift: Option<Drift>,
+    /// Pedal skid ([`BrakeSkid`]): above `min_speed`, a wheel the brake
+    /// pedal brakes pulls with `friction` of its load instead of the
+    /// tyre's whole friction circle — the kart skids on carrying its
+    /// momentum instead of the pedal stopping it in a yard. The wheel
+    /// still winds down to its lock (the squeal and the streaks ride
+    /// it), the tyre's lateral grip is untouched so the skidding kart
+    /// still steers, and the reversed throttle's brake — whose crisp
+    /// stop turns a kart around — never skids. Left out, the pedal
+    /// stops on the tyre's whole circle, v20's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brake_skid: Option<BrakeSkid>,
+    /// Pedal lock-up in seconds: while the brake pedal is held, a wheel
+    /// on the ground winds its spin toward the lock at a rate that would
+    /// finish in this many seconds from its own rolling speed, so the
+    /// lock-up winds on progressively — the playtest's every
+    /// brake-attempt-to-drift failing under the pedal's instant slam:
+    /// "lock up the steering tires progressively like 0.5 seconds when
+    /// the space button is being held down to force the tires to skid
+    /// and for drifting". Each wheel winds at its own rolling speed, so
+    /// front and rear reach the lock together and the skid stays
+    /// balanced; the tyre slides on the stretch the wind-up feeds it,
+    /// the force along it still under [`BrakeSkid`]'s cap above its
+    /// floor, so the kart skids on carrying its momentum. A wheel with
+    /// no rolling to track — the air, a settled stop — keeps the pedal's
+    /// v20 demand, which stops the spin outright. Left out, every wheel
+    /// winds at the pedal's full demand, v20's lock-up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brake_lock_seconds: Option<f32>,
+    /// Surface grip: what the ground under a wheel is worth as a share of
+    /// the tyre's friction, by the surface kind a map names (`default`,
+    /// `terrain`, `brick` and up to 64 of the map's own — the vocabulary
+    /// of `bri_content::surface`). `*` worths every surface the row names
+    /// no kind for; a surface the row names no share for holds v20's
+    /// whole circle. Left out, every surface grips as in v20, whatever
+    /// the map names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface_grip: Option<BTreeMap<String, f32>>,
     /// How hard the vehicle speeds up and brakes, as the speed change a
     /// second on flat ground, in place of `engine_force` and `brake_force`
     /// (Halo's `speed_acceleration` and `speed_deceleration`). Loading turns
@@ -889,6 +1055,16 @@ pub struct Definition {
     /// engine pushes back, which near top speed is next to nothing.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub throttle_brakes: bool,
+    /// The share of `brake_force` the reversed throttle's brake pulls
+    /// with while the vehicle rolls straight: a casual deceleration that
+    /// carries the momentum and never winds the wheels to their lock.
+    /// A held turn keeps the whole force — its crisp stop is what turns
+    /// a kart around, and past the drift's floor the drift's own share
+    /// backs it off — and the pedal keeps the whole force for its
+    /// lock-up skid. Left out, the reversed throttle brakes with the
+    /// whole `brake_force`, bit for bit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub throttle_brake_share: Option<f32>,
     /// A wheeled vehicle's engine stops pushing it backward at
     /// `reverse_speed`, as Halo's Warthog backs up at under half its
     /// forward speed. Off, v20's: wheeled vehicles back up as fast as they
@@ -964,6 +1140,14 @@ pub struct Definition {
     /// a crowd).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shove: bool,
+    /// The speed a shover must reach to bowl a player over instead of only
+    /// popping them: 0 (the default) ties the bowl-over to the damage
+    /// threshold (`runover_speed`). Below it a gentle shover pops what it
+    /// touches; from it up it shoves, and past `runover_speed` it also
+    /// damages. A kart set to three quarters of its own threshold shoves a
+    /// fast nudge but saves the tumble-and-hurt for a real ram.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub shove_speed: f32,
     /// Harms nothing outside minigames: it breaks no bricks, hurts and
     /// bowls over no players and damages no vehicles there, whatever the
     /// host's rules for rockets are. It still pushes what it touches.
@@ -1002,10 +1186,17 @@ pub struct Definition {
     /// on and off. Who has them on is shared; the light is each client's.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lights: Vec<Lamp>,
-    /// Tyres that skid: dust or smoke at each grounded wheel and a squeal
-    /// while it slides across or spins along the ground. Cosmetic: each
-    /// client derives the slide from the vehicle's presented motion.
-    /// v20's vehicles have none.
+    /// The model's lens materials that glow in step with its lamps: headlamp
+    /// lenses as the driver's headlights ramp up, taillamp lenses while its
+    /// brake and reverse lamps are lit. Names match the model's material
+    /// names case-insensitively; a name may paint several parts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lens_materials: Option<LensMaterials>,
+    /// Tyres that skid: dust or smoke at each grounded wheel, a squeal
+    /// while it slides across or spins along the ground, and dark marks
+    /// streaked on the ground beneath them. Cosmetic: each client derives
+    /// the slide from the vehicle's presented motion. v20's vehicles have
+    /// none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skid: Option<Skid>,
     /// Effects and sounds a slipping tyre makes by the surface it is on.
@@ -1022,6 +1213,17 @@ pub struct Definition {
     /// Authored fields retained as metadata only. Runtime reads typed native fields above.
     pub authored: BTreeMap<String, String>,
     pub adaptations: Vec<String>,
+}
+/// The model materials a vehicle's lamps glow through ([`Definition::lens_materials`]):
+/// each client adds emission to these surfaces in step with the lamp light
+/// sources they stand for, dark when their lamp is off.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LensMaterials {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub headlamp: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub taillamp: Vec<String>,
 }
 /// A lamp on a vehicle ([`Definition::lights`]): a point light at a node
 /// of the vehicle's model, moved `offset` along the node's own axes (ahead
@@ -1232,6 +1434,10 @@ pub struct Skid {
     /// The slide at which the squeal is at its loudest.
     #[serde(default = "Skid::default_full_slip")]
     pub full_slip: f32,
+    /// Dark marks the sliding tyres streak on the ground beneath them.
+    /// None: no marks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub streaks: Option<Streaks>,
 }
 impl Skid {
     fn default_min_slip() -> f32 {
@@ -1249,8 +1455,8 @@ impl Skid {
         ensure!(
             name(&self.emitter)
                 && name(&self.sound)
-                && (self.emitter.is_some() || self.sound.is_some()),
-            "skid names an emitter or a sound"
+                && (self.emitter.is_some() || self.sound.is_some() || self.streaks.is_some()),
+            "skid names an emitter, a sound or streaks"
         );
         ensure!(
             self.min_slip.is_finite()
@@ -1260,6 +1466,9 @@ impl Skid {
                 && self.full_slip <= 200.0,
             "skid min_slip must be 0.1 to 100, below full_slip (at most 200)"
         );
+        if let Some(streaks) = &self.streaks {
+            streaks.validate()?;
+        }
         Ok(())
     }
     /// How hard a tyre sliding at `slip` units per second skids, 0 (below
@@ -1274,6 +1483,64 @@ impl Skid {
             1.0,
         )
         .max(0.05)
+    }
+}
+
+/// The ground marks [`Skid`]'s sliding tyres streak: a dark disc stamped
+/// under each sliding wheel once it has slid `spacing` units past the
+/// wheel's last mark. Like the marks projectiles leave on bricks, they
+/// fade and give way to newer ones as the client's marks fill up.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Streaks {
+    /// Units of slide between one mark and the next under a wheel. It
+    /// stays under `size`, so successive marks overlap into one streak
+    /// rather than the row of dots playtesting found.
+    #[serde(default = "Streaks::default_spacing")]
+    pub spacing: f32,
+    /// A mark's diameter, in units.
+    #[serde(default = "Streaks::default_size")]
+    pub size: f32,
+    /// A mark's tint, RGBA: dark like rubber on tarmac.
+    #[serde(default = "Streaks::default_color")]
+    pub color: [f32; 4],
+    /// Seconds a mark lives before it starts to fade.
+    #[serde(default = "Streaks::default_seconds")]
+    pub seconds: f32,
+}
+impl Streaks {
+    fn default_spacing() -> f32 {
+        0.2
+    }
+    fn default_size() -> f32 {
+        0.45
+    }
+    fn default_color() -> [f32; 4] {
+        [0.06, 0.06, 0.06, 0.6]
+    }
+    fn default_seconds() -> f32 {
+        5.0
+    }
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            self.spacing.is_finite() && (0.05..=10.0).contains(&self.spacing),
+            "skid streaks spacing must be 0.05 to 10"
+        );
+        ensure!(
+            self.size.is_finite() && (0.02..=12.0).contains(&self.size),
+            "skid streaks size must be 0.02 to 12"
+        );
+        ensure!(
+            self.color
+                .iter()
+                .all(|c| c.is_finite() && (0.0..=1.0).contains(c)),
+            "skid streaks color components must be 0 to 1"
+        );
+        ensure!(
+            self.seconds.is_finite() && (0.5..=600.0).contains(&self.seconds),
+            "skid streaks seconds must be 0.5 to 600"
+        );
+        Ok(())
     }
 }
 
@@ -1307,6 +1574,17 @@ pub struct EngineSound {
     /// (a pitch range that fades in and out as the engine revs).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub curve: Vec<[f32; 3]>,
+    /// Simulated gears for the engine sound. `1` (the default) plays the
+    /// loop straight from idle to full pitch as speed rises. More than one
+    /// makes the client track an effective RPM per vehicle: RPM climbs with
+    /// speed, hits redline, shifts up (pitch drops), and climbs again — a
+    /// transmission feel from the same looping sound. Purely presentational
+    /// on the client; nothing rides on the wire.
+    #[serde(default = "default_gears")]
+    pub gears: usize,
+}
+fn default_gears() -> usize {
+    1
 }
 impl EngineSound {
     fn default_idle_pitch() -> f32 {
@@ -1375,6 +1653,10 @@ impl EngineSound {
             self.full_speed
                 .is_none_or(|s| s.is_finite() && s > 0. && s <= 10_000.),
             "engine_sound full_speed must be above 0"
+        );
+        ensure!(
+            self.gears >= 1 && self.gears <= 16,
+            "engine_sound gears must be from 1 to 16"
         );
         ensure!(
             self.curve.len() <= 64
@@ -1586,7 +1868,10 @@ impl Pack {
         );
         let mut pack: Self = serde_json::from_slice(&std::fs::read(path)?)?;
         pack.validate()?;
-        pack.attach_muzzle_tracks(path.parent().unwrap_or(Path::new(".")))?;
+        // A pack loaded from disk is never merged, so no asset carries a
+        // package stamp: its own directory serves as both roots.
+        let dir = path.parent().unwrap_or(Path::new("."));
+        pack.attach_muzzle_tracks(dir, dir)?;
         Ok(pack)
     }
     pub fn validate(&self) -> Result<()> {
@@ -1834,6 +2119,35 @@ impl Pack {
                 "invalid steering speed lock: 0 to 1"
             );
             ensure!(
+                d.brake_assist.is_finite() && (0. ..=0.99).contains(&d.brake_assist),
+                "invalid brake assist: 0 to 0.99"
+            );
+            ensure!(
+                d.drift.as_ref().is_none_or(|drift| drift.valid()),
+                "invalid drift: finite min_speed of 0 or more, grip from 0.05 to 1, \
+                 and brake share from 0.01 to 1 or absent"
+            );
+            ensure!(
+                d.brake_skid.as_ref().is_none_or(|skid| skid.valid()),
+                "invalid brake skid: finite min_speed of 0 or more and friction from 0 to 10"
+            );
+            ensure!(
+                d.brake_lock_seconds
+                    .is_none_or(|s| s.is_finite() && (0. ..=10.).contains(&s)),
+                "invalid brake lock: seconds to the lock, above 0 and up to 10"
+            );
+            ensure!(
+                d.surface_grip.as_ref().is_none_or(|row| {
+                    (1..=65).contains(&row.len())
+                        && row.iter().all(|(kind, share)| {
+                            (kind == "*" || bri_content::surface::valid_name(kind))
+                                && share.is_finite()
+                                && (0. ..=4.).contains(share)
+                        })
+                }),
+                "invalid surface grip: `*` or a surface kind's name, each worth 0 to 4"
+            );
+            ensure!(
                 d.gravity_scale
                     .is_none_or(|g| g.is_finite() && (0. ..=4.).contains(&g)),
                 "invalid gravity scale: 0 to 4"
@@ -1865,6 +2179,7 @@ impl Pack {
                 d.engine_force,
                 d.engine_brake,
                 d.brake_force,
+                d.downforce,
                 d.max_speed,
                 d.reverse_speed,
                 d.mount_distance,
@@ -1873,7 +2188,6 @@ impl Pack {
                 d.reverse_thrust,
                 d.lift,
                 d.yaw_force,
-                d.pitch_force,
                 d.roll_force,
                 d.angular_drag,
                 d.jump_speed,
@@ -1888,6 +2202,15 @@ impl Pack {
             ensure!(
                 scalars.iter().all(|v| v.is_finite() && *v >= 0.),
                 "invalid physics coefficient"
+            );
+            // `pitch_force` alone may be negative: it inverts the pitch
+            // lean, a kart that dives when its driver pushes the mouse away.
+            ensure!(d.pitch_force.is_finite(), "invalid physics coefficient");
+            ensure!(
+                d.horn_sound
+                    .as_deref()
+                    .is_none_or(|s| !s.trim().is_empty() && s.len() <= 128),
+                "horn_sound names no sound"
             );
             ensure!(
                 d.density > 0. && d.burn_ticks < 120 * 3600 && d.invulnerable_ticks < 120 * 3600,
@@ -2194,6 +2517,51 @@ mod tests {
         let (volume, pitch) = engine.at(4.0, 10.0);
         assert!((volume - 0.5).abs() < 1e-5 && (pitch - 1.5).abs() < 1e-5);
     }
+
+    #[test]
+    fn skid_streaks_default_to_rubber_and_reject_out_of_range() {
+        let skid = |json: serde_json::Value| -> Skid { serde_json::from_value(json).unwrap() };
+        // Streaks alone are a skid; its marks default to rubber on tarmac.
+        let quiet = skid(serde_json::json!({ "streaks": {} }));
+        quiet.validate().unwrap();
+        let streaks = quiet.streaks.as_ref().unwrap();
+        assert_eq!(
+            (streaks.spacing, streaks.size, streaks.seconds),
+            (0.2, 0.45, 5.0)
+        );
+        assert_eq!(streaks.color, [0.06, 0.06, 0.06, 0.6]);
+        // A skid with none of emitter, sound or streaks names nothing.
+        assert!(
+            skid(serde_json::json!({ "min_slip": 3.0 }))
+                .validate()
+                .is_err()
+        );
+        // The marks' ranges match the discs they stamp.
+        for bad in [
+            serde_json::json!({ "streaks": { "spacing": 0.0 } }),
+            serde_json::json!({ "streaks": { "spacing": 11.0 } }),
+            serde_json::json!({ "streaks": { "size": 0.01 } }),
+            serde_json::json!({ "streaks": { "size": 13.0 } }),
+            serde_json::json!({ "streaks": { "color": [0.0, 0.0, 0.0, 1.5] } }),
+            serde_json::json!({ "streaks": { "seconds": 0.4 } }),
+            serde_json::json!({ "streaks": { "seconds": 601.0 } }),
+        ] {
+            assert!(skid(bad.clone()).validate().is_err(), "{bad}");
+        }
+        // An unknown field is refused at parse.
+        assert!(
+            serde_json::from_value::<Skid>(serde_json::json!({ "streaks": { "width": 1.0 } }))
+                .is_err()
+        );
+        // An authored mark rides through whole.
+        let authored = skid(serde_json::json!({ "sound": "a:b", "streaks": {
+            "spacing": 0.75, "size": 0.4, "color": [0.1, 0.1, 0.12, 0.5], "seconds": 8.0
+        } }));
+        authored.validate().unwrap();
+        let streaks = authored.streaks.as_ref().unwrap();
+        assert_eq!(streaks.spacing, 0.75);
+        assert_eq!(streaks.seconds, 8.0);
+    }
     use super::*;
     #[test]
     fn reordered_capabilities_and_ambiguous_roles_are_explicit() {
@@ -2233,6 +2601,7 @@ mod tests {
             damping: 1.0,
             anti_sway: 0.0,
             rebound_damping: 0.,
+            weight_transfer: 0.,
             tire: Tire::default(),
             steering,
             linear_steering: false,
@@ -2256,5 +2625,46 @@ mod tests {
         assert!((linear.steer_angle(-lock) + lock).abs() < 1e-6);
         // A speed lock is a share of the actual angle, not squared again.
         assert!((linear.steer_angle(lock * 0.6) - lock * 0.6).abs() < 1e-6);
+    }
+
+    #[test]
+    fn surface_grip_rows_name_real_kinds_and_hold_shares_in_range() {
+        let mut pack = crate::testing::pack();
+        // `*` and the map's own kind names, each worth a share in 0 to 4.
+        pack.definitions[0].surface_grip = Some(BTreeMap::from([
+            ("*".to_string(), 1.0),
+            ("dirt".to_string(), 0.5),
+            ("metal_grate".to_string(), 0.8),
+            ("snow-2".to_string(), 0.3),
+        ]));
+        pack.validate().unwrap();
+        // The most a row may hold: the map's 64 kinds plus `*`.
+        let widest: BTreeMap<String, f32> = (0..64)
+            .map(|i| (format!("kind{i}"), 1.0))
+            .chain([("*".to_string(), 1.0)])
+            .collect();
+        assert_eq!(widest.len(), 65);
+        pack.definitions[0].surface_grip = Some(widest);
+        pack.validate().unwrap();
+        // Shares past the range, not finite, names no kind, an empty row
+        // and a row past the most are all rejected.
+        let mut bad: Vec<Option<BTreeMap<String, f32>>> = vec![
+            Some(BTreeMap::from([("dirt".to_string(), -0.5)])),
+            Some(BTreeMap::from([("dirt".to_string(), 4.5)])),
+            Some(BTreeMap::from([("dirt".to_string(), f32::NAN)])),
+            Some(BTreeMap::from([("dirt".to_string(), f32::INFINITY)])),
+            Some(BTreeMap::from([("two words".to_string(), 1.0)])),
+            Some(BTreeMap::from([("".to_string(), 1.0)])),
+            Some(BTreeMap::from([(format!("x{}", "y".repeat(32)), 1.0)])),
+            Some(BTreeMap::new()),
+            Some((0..66).map(|i| (format!("k{i}"), 1.0)).collect()),
+        ];
+        for row in bad.drain(..) {
+            pack.definitions[0].surface_grip = row;
+            assert!(pack.validate().is_err());
+        }
+        // Left out, every surface holds v20's whole circle.
+        pack.definitions[0].surface_grip = None;
+        pack.validate().unwrap();
     }
 }

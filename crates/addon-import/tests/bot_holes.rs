@@ -1,6 +1,8 @@
 //! Bot_Hole bots on import: a hole bot `PlayerData` becomes a body and a bot
-//! kind, its hole brick keeps one, and the Zombie port adds what its scripts
-//! did. Run on our CC0 stand-in (`tests/fixtures/ports/Bot_Zombie`).
+//! kind, its hole brick keeps one, the Zombie port adds what its scripts
+//! did, and the hole port's own rows apply with their rules beside the
+//! import. Run on our CC0 stand-ins (`tests/fixtures/ports/Bot_Zombie` and
+//! `Bot_Hole`).
 use bri_addon_import::{Options, import};
 use std::path::{Path, PathBuf};
 
@@ -132,5 +134,51 @@ fn the_shark_port_makes_a_swimmer_that_bites_and_dies_on_land() {
         "{:?}",
         bricks.entries.keys().collect::<Vec<_>>()
     );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn the_hole_port_applies_with_its_rules_beside_the_import() {
+    let dir = fresh("hole");
+    let out = dir.join("bot_hole");
+    let report = import(&Options {
+        input: Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ports/Bot_Hole"),
+        out: out.clone(),
+        ..Default::default()
+    })
+    .unwrap();
+    let port = &report.ports[0];
+    assert!(port.applied, "{:?}", port.reason);
+    assert!(
+        report.needs_behaviour.iter().all(|b| b.port.is_some()),
+        "every function is ported"
+    );
+
+    // The rows' behaviour ships beside the import as its own Add-On, turned
+    // on and off with it.
+    let rules = out.with_file_name("bot_hole-rules");
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(rules.join("package.json")).unwrap()).unwrap();
+    assert_eq!(manifest["id"], "bot_hole-rules");
+    assert_eq!(manifest["name"], "Stand-in Bot Hole (host rules)");
+    assert_eq!(manifest["license"], "CC0-1.0");
+    assert_eq!(
+        manifest["capabilities"],
+        serde_json::json!([
+            "bots",
+            "brick_events",
+            "damage",
+            "effects",
+            "physics",
+            "player"
+        ])
+    );
+    let version = manifest["version"].as_str().unwrap();
+    assert_eq!(manifest["dependencies"]["bot_hole"], format!("={version}"));
+    assert!(rules.join("behaviour.json").is_file());
+    assert!(rules.join("setappearance.rhai").is_file());
+    let main: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(out.join("package.json")).unwrap()).unwrap();
+    assert_eq!(main["companions"], serde_json::json!(["bot_hole-rules"]));
     std::fs::remove_dir_all(dir).unwrap();
 }

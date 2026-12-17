@@ -1403,7 +1403,15 @@ impl EventHost<'_> {
         velocity: Vec3,
         scale: f32,
     ) {
-        let source = ActorId(self.instigator(d));
+        // A chain event a bot fires carries no client and its brick may be
+        // world-owned; then the actor performing it (the bot or player) is
+        // the projectile's source, as in v20 - never nobody.
+        let instigator = self.instigator(d);
+        let source = ActorId(if instigator > 0 {
+            instigator
+        } else {
+            d.target.id.index
+        });
         let scale = scale.clamp(0.1, 10.0);
         let tick = self.session.simulation.state().tick;
         let spawned = &mut self.session.events.spawned_tick;
@@ -1444,7 +1452,14 @@ impl EventHost<'_> {
     }
     /// `spawnExplosion`: explodes where it is made, as v20's `%p.explode()`.
     fn spawn_explosion(&mut self, d: &Dispatch, projectile: &str, at: Vec3, scale: f32) {
-        let source = ActorId(self.instigator(d));
+        // The actor performing the event is the explosion's source when no
+        // client or brick owner stands behind it (see spawn_projectile).
+        let instigator = self.instigator(d);
+        let source = ActorId(if instigator > 0 {
+            instigator
+        } else {
+            d.target.id.index
+        });
         let scale = scale.clamp(0.1, 10.0);
         if let Err(error) = self
             .session
@@ -1642,13 +1657,26 @@ impl EventHost<'_> {
             BrickOp::Vehicle(vehicle) => self.edit(brick, |b| {
                 let recolor = b.vehicle.as_ref().is_some_and(|v| v.recolor);
                 let team = b.vehicle.as_ref().and_then(|v| v.team);
-                b.vehicle = vehicle.clone().map(|id| {
-                    Box::new(bri_world::VehicleSpawn {
-                        vehicle: bri_world::ContentRef::Resolved(id),
-                        recolor,
-                        team,
-                    })
-                })
+                match vehicle.clone() {
+                    Some(id) => {
+                        b.vehicle = Some(Box::new(bri_world::VehicleSpawn {
+                            vehicle: bri_world::ContentRef::Resolved(id),
+                            recolor,
+                            team,
+                        }))
+                    }
+                    // A cleared brick keeps its paint and team on an inert
+                    // placeholder (V21's `setVehicle -1`): nothing spawns from
+                    // it, but the next vehicle set inherits the recolour.
+                    None if recolor || team.is_some() => {
+                        b.vehicle = Some(Box::new(bri_world::VehicleSpawn {
+                            vehicle: bri_world::ContentRef::unresolved("v20", "none"),
+                            recolor,
+                            team,
+                        }))
+                    }
+                    None => b.vehicle = None,
+                }
             })?,
             BrickOp::RespawnVehicle => self.session.respawn_vehicle_brick(brick)?,
             BrickOp::RecoverVehicle => self.session.recover_vehicle_brick(brick)?,

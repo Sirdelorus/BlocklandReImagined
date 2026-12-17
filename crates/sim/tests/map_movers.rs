@@ -95,6 +95,143 @@ fn feet(s: &Session) -> Vec3 {
 }
 
 #[test]
+fn stopping_between_ticks_keeps_the_last_checked_pose() {
+    let mut gate = door();
+    gate.def.keys[1].translation[2] = 3.;
+    gate.def.keys[1].rotation = [0.; 3];
+    let mut s = session_of(gate);
+    s.join("Stander".into(), Vec3::new(1.5, 0.05, 1.5), true)
+        .unwrap();
+    s.step().unwrap();
+    assert!(s.mover_goto("door", 1, 2. / 120.).unwrap());
+    s.step().unwrap();
+    s.mover_stop("door").unwrap();
+    s.step().unwrap();
+    assert_eq!(s.mover_views()[0].position, [0.; 3]);
+    assert_eq!(s.mover_at(Vec3::new(1., 1., 0.)), Some("door"));
+    assert_eq!(s.mover_at(Vec3::new(1., 1., 1.5)), None);
+}
+
+#[test]
+fn simultaneous_doors_publish_collision_together() {
+    let mut second = door();
+    second.node += 1;
+    second.def.id = "other".into();
+    second.placement = Mat4::from_translation(Vec3::X * 10.);
+    second.colliders = 1..2;
+    let mut first = door();
+    first.colliders = 0..1;
+    let mut s = Session::new(
+        Simulation::new(
+            World::new("Doors".into(), "test".into(), vec![[1.; 4]]),
+            bri_sim::testing::definitions(),
+            vec![door_collider(), door_collider()],
+        )
+        .unwrap(),
+    );
+    s.set_map_movers(vec![first, second]).unwrap();
+    s.step().unwrap();
+    for id in ["door", "other"] {
+        assert!(s.mover_goto(id, 1, 0.).unwrap());
+    }
+    let before = s.simulation().collision_refreshes();
+    for _ in 0..3 {
+        s.step().unwrap();
+    }
+    assert_eq!(s.simulation().collision_refreshes() - before, 1);
+    for (x, id) in [(0., "door"), (10., "other")] {
+        assert_eq!(s.mover_at(Vec3::new(x, 1., 2.)), Some(id));
+        assert_eq!(s.mover_at(Vec3::new(x + 2., 1., 0.)), None);
+    }
+}
+
+#[test]
+fn a_clear_destination_does_not_let_a_fast_mover_cross_a_body() {
+    for (shift, turn) in [
+        (3.0, 0.0),
+        (0.0, -std::f32::consts::FRAC_PI_2),
+        (0.0, -std::f32::consts::TAU),
+    ] {
+        for policy in [Encroach::Stop, Encroach::Return, Encroach::Ignore] {
+            let mut mover = door_that(policy);
+            mover.def.keys[1].translation[2] = shift;
+            mover.def.keys[1].rotation[1] = turn;
+            let mut s = session_of(mover);
+            s.join("Stander".into(), Vec3::new(1.5, 0.05, 1.5), true)
+                .unwrap();
+            s.step().unwrap();
+            assert!(s.mover_goto("door", 1, 0.0).unwrap());
+            for _ in 0..4 {
+                s.step().unwrap();
+            }
+            let v = &s.mover_views()[0];
+            assert_eq!(
+                v.key,
+                Some(if policy == Encroach::Ignore { 1 } else { 0 }),
+                "{policy:?}, shift={shift}, turn={turn}: {v:?}"
+            );
+            assert_eq!(v.blocked, policy == Encroach::Stop, "{v:?}");
+            assert!(!v.moving);
+        }
+    }
+}
+
+#[test]
+fn a_change_of_rotation_axis_does_not_block_the_entire_bounding_sphere() {
+    // At mid-key the local point (2, 1, 0) is at about (1.2, 1.8, -0.56).
+    // Both endpoint slabs are at z=0. The far sample is inside the hinge
+    // sphere but on the side the upper part of the door never visits.
+    let pi = std::f32::consts::PI;
+    for (feet, blocked) in [
+        (Vec3::new(1.2, 0.05, -0.8), true),
+        (Vec3::new(0.0, 0.05, -5.5), false),
+    ] {
+        let mut mover = door();
+        mover.def.keys[1].rotation = [pi, 0.0, 0.0];
+        mover.def.keys.push(MoverKey {
+            rotation: [0.0, pi, 0.0],
+            ..Default::default()
+        });
+        let mut s = session_of(mover);
+        s.step().unwrap();
+        assert!(s.mover_goto("door", 1, 0.0).unwrap());
+        for _ in 0..4 {
+            s.step().unwrap();
+        }
+        assert_eq!(s.mover_views()[0].key, Some(1));
+        s.join("Stander".into(), feet, true).unwrap();
+        s.step().unwrap();
+        assert!(s.mover_goto("door", 2, 0.0).unwrap());
+        s.step().unwrap();
+        s.step().unwrap();
+        assert_eq!(s.mover_views()[0].blocked, blocked, "{feet:?}");
+    }
+}
+
+#[test]
+fn hidden_movers_travel_freely_and_visible_sweeps_respect_near_misses() {
+    for (hidden, x, z) in [(true, 1.5, 1.5), (false, 2.95, 2.95)] {
+        let mut s = session();
+        s.join("Stander".into(), Vec3::new(x, 0.05, z), true)
+            .unwrap();
+        s.step().unwrap();
+        if hidden {
+            s.mover_show("door", false).unwrap();
+        }
+        assert!(
+            s.mover_goto("door", 1, if hidden { 0.25 } else { 0.0 })
+                .unwrap()
+        );
+        for _ in 0..40 {
+            s.step().unwrap();
+        }
+        let v = &s.mover_views()[0];
+        assert_eq!(v.key, Some(1), "{v:?}");
+        assert!(!v.blocked);
+    }
+}
+
+#[test]
 fn a_shut_door_stops_a_player_and_an_open_one_lets_them_through() {
     let mut s = session();
     let owner = s

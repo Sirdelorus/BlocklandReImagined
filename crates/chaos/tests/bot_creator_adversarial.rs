@@ -61,9 +61,9 @@ fn hold_content(
     let tool = format!("{}-instrument", v.ns());
     let grip = format!("{}-grip", v.ns());
     let disturbance = format!("{}-disturbance", v.ns());
-    let data = include_str!("../../../packages/showcase/gravity-gun-tool/assets/weapons.json")
-        .replace("gravity-gun-tool", &tool)
-        .replace("gravity-gun:", &format!("{grip}:"));
+    let data = include_str!("../../../packages/showcase/gravity-gun/content/assets/weapons.json")
+        .replace("gravity-gun-rules", &grip)
+        .replace("gravity-gun", &tool);
     let weapons = bri_weapons::Pack::from_json(data.as_bytes()).unwrap();
     for id in [&tool, &grip, &disturbance] {
         std::fs::create_dir_all(root.0.join(id)).unwrap();
@@ -73,8 +73,8 @@ fn hold_content(
     std::fs::write(root.0.join(&grip).join("package.json"),json!({"schema_version":1,"id":grip,"version":"1.0.0","api":1,"name":"Native grip adapter","license":"CC0-1.0","capabilities":["physics","player","chat"],"provides":[{"kind":"behaviour","id":format!("{grip}:behaviour/main"),"file":"behaviour.json"},{"kind":"script","id":format!("{grip}:script/main"),"file":"gravity.rhai"}]}).to_string()).unwrap();
     std::fs::write(
         root.0.join(&grip).join("behaviour.json"),
-        include_str!("../../../packages/showcase/gravity-gun/behaviour.json")
-            .replace("gravity-gun-tool", &tool)
+        include_str!("../../../packages/showcase/gravity-gun/server/behaviour.json")
+            .replace("gravity-gun", &tool)
             // This fixture gives the tool through its ordinary MiniGame
             // loadout. The optional outside-game automatic grant is unrelated
             // and would attempt to add it to the author's full stock slots.
@@ -83,7 +83,7 @@ fn hold_content(
     .unwrap();
     std::fs::write(
         root.0.join(&grip).join("gravity.rhai"),
-        include_str!("../../../packages/showcase/gravity-gun/gravity.rhai"),
+        include_str!("../../../packages/showcase/gravity-gun/server/gravity.rhai"),
     )
     .unwrap();
     let mut entries = vec![
@@ -233,7 +233,7 @@ impl Game {
         let kind = object.id.clone();
         pack.definitions.push(object);
         let mut kinds = bri_sim::bot_kind::BotPack::from_json(include_bytes!(
-            "../../../packages/blockhead_bot/assets/bots.json"
+            "../../../packages/bot_blockhead/assets/bots.json"
         ))
         .unwrap()
         .bots;
@@ -726,7 +726,7 @@ fn tool_loss_case(v: Variant, revoke_goal: bool) -> bool {
     // its authored tick interval; one end-of-step observation accounts for
     // ordinary hook/queue delivery, without waiting for unrelated snag expiry.
     let hook_ticks = serde_json::from_str::<serde_json::Value>(include_str!(
-        "../../../packages/showcase/gravity-gun/behaviour.json"
+        "../../../packages/showcase/gravity-gun/server/behaviour.json"
     ))
     .unwrap()["tick_interval"]
         .as_u64()

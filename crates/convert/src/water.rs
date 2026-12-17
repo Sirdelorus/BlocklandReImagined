@@ -62,6 +62,7 @@ pub fn resource(root: &Path, source: &str, reference: &str, output: &Path) -> Re
             return Ok(Image {
                 file,
                 source,
+                package: None,
                 sha256,
                 width,
                 height,

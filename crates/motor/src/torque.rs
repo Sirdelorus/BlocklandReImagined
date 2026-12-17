@@ -925,17 +925,72 @@ pub fn find_contact(
     run_cos: f32,
     jump_cos: f32,
 ) -> Contact {
-    contact_local(soup, feet - soup.origin, half_width, run_cos, jump_cos)
+    body_contact(soup, feet, half_width, false, run_cos, jump_cos)
 }
-fn contact_local(soup: &Soup, feet: Vec3, half_width: f32, run_cos: f32, jump_cos: f32) -> Contact {
+pub(crate) fn body_contact(
+    soup: &Soup,
+    feet: Vec3,
+    half_width: f32,
+    round: bool,
+    run_cos: f32,
+    jump_cos: f32,
+) -> Contact {
+    contact_local(
+        soup,
+        feet - soup.origin,
+        half_width,
+        round,
+        run_cos,
+        jump_cos,
+    )
+}
+
+/// A convex face clipped to the foot slab can still lie entirely in a
+/// square corner outside a cylinder. In projection the disc either meets
+/// an edge or its centre is inside the polygon. Checking only vertices
+/// would miss both long ledges and the middle of a broad floor.
+fn meets_disc(vertices: &[Vec3], feet: Vec3, radius: f32) -> bool {
+    use bri_console::Clamp;
+    use glam::Vec3Swizzles;
+    let mut a = (vertices[vertices.len() - 1] - feet).xz();
+    let mut positive = false;
+    let mut negative = false;
+    for &vertex in vertices {
+        let b = (vertex - feet).xz();
+        let edge = b - a;
+        let length_sq = edge.length_squared();
+        if length_sq > 0.0 {
+            let t = (-a.dot(edge) / length_sq).clamped(0.0, 1.0);
+            if (a + edge * t).length_squared() <= radius * radius {
+                return true;
+            }
+            let side = a.perp_dot(b);
+            positive |= side > 0.0;
+            negative |= side < 0.0;
+        } else if a.length_squared() <= radius * radius {
+            return true;
+        }
+        a = b;
+    }
+    positive != negative
+}
+
+fn contact_local(
+    soup: &Soup,
+    feet: Vec3,
+    half_width: f32,
+    round: bool,
+    run_cos: f32,
+    jump_cos: f32,
+) -> Contact {
     let slab = Box3 {
         min: Vec3::new(feet.x - half_width, feet.y - TRACTION, feet.z - half_width),
         max: Vec3::new(feet.x + half_width, feet.y + TRACTION, feet.z + half_width),
     };
     let mut best = -1.0_f32;
     let mut contact = Contact::default();
-    for (poly, _) in soup.clipped(slab, |_| true) {
-        if poly.normal.y > best {
+    for (poly, vertices) in soup.clipped(slab, |_| true) {
+        if poly.normal.y > best && (!round || meets_disc(&vertices, feet, half_width)) {
             best = poly.normal.y;
             contact.normal = Some(poly.normal);
             contact.tag = Some(poly.tag);
@@ -1178,7 +1233,7 @@ fn update_local(soup: &Soup, m: &Mover, feet: Vec3, velocity: &mut Vec3, time: f
         let contact_y = start.y + backed.y;
         // v20 steps only from a run surface, over hits low enough, off walls
         // or walkable slopes, and never off terrain.
-        if contact_local(soup, start, half, m.run_cos, m.jump_cos).run
+        if contact_local(soup, start, half, m.round, m.run_cos, m.jump_cos).run
             && list.max_height < start.y + m.step_reach
             && list.hits.iter().any(|c| {
                 c.kind != Kind::Terrain

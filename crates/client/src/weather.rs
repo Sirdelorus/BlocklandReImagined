@@ -327,6 +327,7 @@ mod tests {
         let image = bri_content::environment::Image {
             file: "snow.png".into(),
             source: "base/data/specialfx/snow.png".into(),
+            package: None,
             sha256: if reencoded { "b" } else { "a" }.repeat(64),
             width: 8,
             height: 8,

@@ -152,6 +152,10 @@ pub const LOOPS_PER_UNIT: std::ops::RangeInclusive<f32> = 0.001..=10.0;
 fn image(image: &Image) -> bool {
     crate::brick_materials::safe_relative(&image.file)
         && !image.file.contains('/')
+        && image
+            .package
+            .as_ref()
+            .is_none_or(|p| crate::environment::package_ok(p))
         && image.sha256.len() == 64
         && image.sha256.bytes().all(|b| b.is_ascii_hexdigit())
         && (1..=8192).contains(&image.width)

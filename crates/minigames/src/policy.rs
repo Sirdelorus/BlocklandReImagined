@@ -424,17 +424,36 @@ impl MinigamesWorld {
         points: &[SpawnPoint],
         random_word: u64,
     ) -> Result<Option<u64>, Error> {
+        let eligible = self.eligible_spawn_bricks(player, points)?;
+        if eligible.is_empty() {
+            return Ok(None);
+        }
+        let index = ((u128::from(random_word) * eligible.len() as u128) >> 64) as usize;
+        Ok(Some(eligible[index]))
+    }
+
+    /// The spawn bricks `player` may spawn on — exactly the candidates
+    /// [`Self::pick_spawn`] weights, sorted and deduplicated, without the
+    /// choice. Empty means the game's rules offer no bricks (nobody is in a
+    /// game, spawn bricks are off, or none is eligible) and the host falls
+    /// back to its own spawn flow. v21 scans this list for a brick nobody
+    /// stands on, so the host reads the positions and players itself.
+    pub fn eligible_spawn_bricks(
+        &self,
+        player: PlayerId,
+        points: &[SpawnPoint],
+    ) -> Result<Vec<u64>, Error> {
         if points.len() > 65536 {
             return Err(Error::Capacity);
         }
         let p = self.player(player)?;
         let Some(id) = p.game else {
-            return Ok(None);
+            return Ok(vec![]);
         };
         let g = &self.games[&id];
         let s = &g.settings;
         if !s.use_spawn_bricks {
-            return Ok(None);
+            return Ok(vec![]);
         }
         let mut eligible: Vec<_> = points
             .iter()
@@ -451,10 +470,6 @@ impl MinigamesWorld {
             .collect();
         eligible.sort_unstable();
         eligible.dedup();
-        if eligible.is_empty() {
-            return Ok(None);
-        }
-        let index = ((u128::from(random_word) * eligible.len() as u128) >> 64) as usize;
-        Ok(Some(eligible[index]))
+        Ok(eligible)
     }
 }

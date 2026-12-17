@@ -580,7 +580,7 @@ fn interrupted_restart_is_cancelled_by_lifecycle_identity_and_permission_changes
 #[test]
 fn an_authored_large_shark_reaches_a_human_and_finishes_a_real_capture() {
     let mut pack = bri_sim::bot_kind::BotPack::from_json(include_bytes!(
-        "../../../packages/blockhead_bot/assets/bots.json"
+        "../../../packages/bot_blockhead/assets/bots.json"
     ))
     .unwrap();
     let kind = &mut pack.bots[0];
@@ -606,7 +606,7 @@ fn real_harm_releases_the_rider_and_delays_the_brain_restart() {
         session::{Command, PackageArg, PackageCommand},
     };
     let mut kind = bri_sim::bot_kind::BotPack::from_json(include_bytes!(
-        "../../../packages/blockhead_bot/assets/bots.json"
+        "../../../packages/bot_blockhead/assets/bots.json"
     ))
     .unwrap()
     .bots
@@ -1028,7 +1028,7 @@ fn declared_companion_can_rest_its_brick_kind_but_cannot_rest_a_foreign_kind() {
     };
     for own in [true, false] {
         let mut kind = bri_sim::bot_kind::BotPack::from_json(include_bytes!(
-            "../../../packages/blockhead_bot/assets/bots.json"
+            "../../../packages/bot_blockhead/assets/bots.json"
         ))
         .unwrap()
         .bots

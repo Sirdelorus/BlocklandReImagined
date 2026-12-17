@@ -18,8 +18,8 @@ visuals depending on the rules. `bri-addon-check` tells you which it is.
 | `hud` | each player | a HUD panel, or a layout that claims a HUD region and draws textured elements in it ([HUD panels and regions](hud.md)) | `packages/samples/sample-points-hud` |
 | `binds` | each player | keys for an Add-On's commands, under its own heading in Controls (below) | `crates/addon-import/ports/tool_newduplicator/files/binds.json` |
 | `weapons` | everyone | weapons ([Weapons](weapons.md)) | `packages/samples/sample-bubble-blaster` |
-| `bricks`, `vehicles` | everyone | written by Import Add-On ([Old v20 Add-Ons and new bricks](old-addons.md)), or a `vehicles.json` you write (fields below) | `packages/showcase/steel-ball-kit` |
-| `bots` | everyone | bots a Vehicle Spawn brick can hold: name and how they play (fields below) | `packages/blockhead_bot` |
+| `bricks`, `vehicles` | everyone | written by Import Add-On ([Old v20 Add-Ons and new bricks](old-addons.md)), or a `vehicles.json` you write (fields below) | `packages/showcase/steel-ball` |
+| `bots` | everyone | bots a Vehicle Spawn brick can hold: name and how they play (fields below) | `packages/bot_blockhead` |
 | `body` | everyone | a player body: a compiled model (`.glb`) an `archetype` names as its `model`, its PNGs listed in `assets/content.json`. Carried with its archetype, it makes the Add-On everyone's, so joiners download the body and see it ([glTF models](gltf-models.md)) | `crates/client/tests/add_on_join.rs` |
 | `map` | everyone | a map in Start Game: a native map bundle's `bundle.json` holding one map, `<id>:map/<name>`, with its scene, models, textures, spawn points and lights beside it ([Making maps](maps.md)) | `packages/samples/sample-map` |
 | `texture`, `block` | everyone | a PNG for block faces or HUD atlases (4096 px per edge, 4M pixels total, 4 MiB encoded); textures or flipbooks per face with named states. Textures share a 64 MiB decoded RGBA budget per Add-On | `crates/sim/tests/blocks.rs` |
@@ -630,14 +630,17 @@ no seats cannot be mounted. These fields exist for Add-Ons:
   lens attributes. See [native presentation](native-presentation.md).
 
 - `"skid": { "emitter": "your-id:skid", "sound": "your-id:squeal" }`
-  makes its tyres skid. A grounded wheel whose contact slides sideways
-  (the vehicle's motion across the wheel's steered axle) faster than
-  `min_slip` units a second (3) runs `emitter` at the contact, harder the
-  harder it slides, and the vehicle plays `sound` (a looping sound, as for
-  `engine_sound`) louder and a little higher up to `full_slip` (12). Name
-  either or both; the emitter is one of the vehicle's `effects` or a base
-  game emitter. Every player sees and hears it from the vehicle's motion
-  as they see it; nothing is sent for it, and v20's vehicles have none.
+  makes its tyres skid. A grounded wheel whose contact slides — across
+  its steered axle, the vehicle's motion, or along its roll, the
+  difference between the speed the wheel's spin would carry and the
+  speed the vehicle travels, so a locking brake or a wheelspin skids
+  too — faster than `min_slip` units a second (3) runs `emitter` at the
+  contact, harder the harder it slides, and the vehicle plays `sound` (a
+  looping sound, as for `engine_sound`) louder and a little higher up to
+  `full_slip` (12). Name either or both; the emitter is one of the
+  vehicle's `effects` or a base game emitter. Every player sees and hears
+  it from the vehicle's motion as they see it; nothing is sent for it,
+  and v20's vehicles have none.
   `bri-addon-check` checks the sound as it does an engine sound.
 
 Every vehicle can be placed from a vehicle spawn brick and spawned by a
@@ -672,6 +675,7 @@ engine changes. The fields that decide how it flies and looks:
 | `steering` | `strafe_rate`, and `auto_return`, `auto_return_rate`, `auto_return_max_speed`: whether steering drifts back to straight | `steeringStrafeSteeringRate`, `steeringUseAutoReturn`, `steeringAutoReturnRate`, `steeringAutoReturnMaxSpeed` |
 | `wheels[].steering`, `wheels[].powered` | how far each wheel turns (1 fully, negative the other way) and whether it drives | `setWheelSteering`/`setWheelPowered` in `onAdd`, else v20's table by wheel count |
 | `steering.toward_look` | the driver steers by looking: the wheels turn the hull toward the driver's free look and ease off to arrive (Halo's Warthog); a `Flying` vehicle also pitches its nose to the look, so it flies where the driver looks, and its strafe keys slide it sideways. A bot drives it the same way. Off: v20's mouse or strafe steering | none (new) |
+| `camera.lag` | how far the driver's chase camera's heading trails the vehicle's, in seconds: the boom swings round the kart through a turn and catches up at a distance that never changes - a 0.2 trail closing about 63% of the gap each fifth of a second - so the camera follows the kart like a weight on a spring without ever falling behind, and a jump of over 20 units (a respawn, a teleport) catches up at once. 0 follows the vehicle exactly, the rigid chase the stock vehicles carry. An orbiting camera trails its pivot instead (`camera.orbit`'s `lag`) | `cameraLag`: v20's datablock holds it; 0x56cc10 never reads it |
 | `camera.orbit` | the driver's third-person camera orbits the vehicle with the mouse: `min_pitch` and `max_pitch` (degrees of elevation, -89 to 89; looking down raises it), `height` (the pivot over the box centre) and `lag` (seconds it trails the vehicle's motion). The ground and wall check keeps it out of both | none (new) |
 | `turret_sway` | the turret (`attachment_model`) tips on a spring against the vehicle's acceleration: `response` (radians per unit/s²), `frequency` (Hz, 3), `damping` (0.3), `max_degrees` (4). Drawn only | none (new) |
 | `steering.speed_lock` | the share (0 to 1) of `max_steering` left at `max_speed`, narrowing in a straight line from full lock at rest (1, the default, never narrows) | none (new) |
@@ -679,8 +683,13 @@ engine changes. The fields that decide how it flies and looks:
 | `wheels[].rebound_damping` | damping while the spring extends, apart from `damping` while it compresses: long, soft springs that soak a landing without bouncing. 0, the default: `damping` both ways, as v20 | none (new) |
 | `gravity_scale` | gravity on this vehicle as a share (0 to 4) of the game's (0.85 floats its jumps). Absent: the game's | none (new) |
 | `wheels[].tire.lateral_grip` | the tyre's grip across as a share (0.05 to 20) of its grip along (`static_friction`, `kinetic_friction`), stretching the friction circle into an ellipse: Halo's Warthog front tyres 0.6, rear 1.44. 1, the default: v20's circle | none (new) |
+| `surface_grip` | what the ground under a wheel is worth as a share (0 to 4) of the tyre's friction, by the surface kind a map names (`default`, `terrain`, `brick` and the map's own, up to 64): `*` worths every kind the row names no share for, and a kind the row names no share for holds v20's whole circle. Absent: every surface grips as in v20, whatever the map names | none (new) |
+| `downforce` | a grip bonus in newtons per square of the ground speed, split across the wheels' friction circles alone - never the springs - so a wing pins the vehicle through a loop or a crest at speed without its suspension turning stiff. 0, v20's: grip never grows with speed | none (new) |
 | `board_on_use` | the use key (the empty-hand click) on the vehicle within 6 units seats the player in the free seat nearest them; an upturned one still flips. Off: riders board only by landing on it, as in v20 | none (new) |
 | `throttle_brakes` | the throttle against the way the vehicle rolls brakes it with `brake_force` until it stops, then drives the other way (Halo's hard stop when you pull back). Off: v20's reversed engine, which does next to nothing near top speed | none (new) |
+| `brake_assist` | an ABS-like floor: on the ground, at speed and on the brake pedal, a braking wheel's spin never drops below this share of its rolling speed, so the tyre keeps slip room inside its friction circle to steer with. v20's stands near a stop, under engine braking and under a reversed throttle's brake. 0, v20's: the pedal locks whatever wheel it holds | none (new) |
+| `drift` | drift assist: above `min_speed`, a braking turn backs the brake's demand off to `brake`'s share (None, `grip`'s) of `brake_force` and shrinks the tyre's lateral room - the cornering share of its friction circle - by `grip`, so the kart keeps its speed and slides through the turn instead of stopping straight. Both shares run 0.05 to 1. Braking straight, throttle turns and driving below the speed keep v20's circle whole. Absent: v20 at every speed | none (new) |
+| `brake_skid` | pedal skid: above `min_speed`, a wheel the brake pedal brakes pulls with at most `friction` (0 to 10) of its load instead of the tyre's whole friction circle, so the pedal's braking skids on carrying the kart's momentum instead of stopping it in a yard. Only the pedal brakes with it - engine braking and a reversed throttle's crisp stop keep v20's - and below the floor the pedal holds the whole circle, so the kart settles crisply. The wheel winds down to its lock as ever - the squeal and the streaks ride it - and the tyre's lateral grip is untouched, so a skidding kart still steers. Absent: v20's pedal at every speed | none (new) |
 | `reverse_limited` | a wheeled vehicle's engine stops pushing it backward at `reverse_speed`. Off: v20's wheeled vehicles back up as fast as they go forward | none (new) |
 | `weapon.automatic` | the gun fires for as long as the trigger is held: `rate` [first, last] rounds a second rising over `spin_up_ticks`, and `spread` [first, last] radians each round may stray from the aim, rising over `spread_ticks` (120 ticks a second); letting go starts both again from the first. Absent: one shot a pull, at most every `cooldown_ticks` | none (new; Halo's `weap` rate of fire and error angle) |
 | `weapon.recoil` | each shot's kick, as a speed change in units a second back from the shot and up (the impulse is that times `mass`). Absent: v20's 5, and 0 for a cannon | the fixed kick in v20's vehicle gun |
@@ -747,9 +756,9 @@ particles draw the base game's textures. The Stunt Plane's contrails:
 machines: a WebAssembly module and WGSL shaders, declared in a `client`
 section of its `package.json` and run in a sandbox, for presentation only.
 Start from [`spinning-cube`](../../packages/samples/spinning-cube), which
-draws a cube with its own shader, then [`steel-ball-fx`](../../packages/showcase/steel-ball-fx)
+draws a cube with its own shader, then [`steel-ball`](../../packages/showcase/steel-ball)
 (sounds where every vehicle of a kind hits something) and
-[`gravity-gun-fx`](../../packages/showcase/gravity-gun-fx) (beams, a force
+[`gravity-gun`](../../packages/showcase/gravity-gun) (beams, a force
 field and GPU particle systems driven by a rule's public state). With
 `world.read`, code sees what the player's own screen shows: where players,
 vehicles and creatures are drawn and the server's public Add-On state; `draw_with`
@@ -781,8 +790,8 @@ for one player's own screen only (a HUD, a crosshair, a colour filter) sets
 themselves, it runs on every server they join, and it is never sent to
 anyone. `bri-addon-check` says which one an Add-On is ("Runs on"). Code
 cannot ride in an Add-On with server rules (`behaviour`, `script`, ...),
-which players never download: put it in its own Add-On that depends on
-the rules, as `gravity-gun-fx` does.
+which players never download: put it in the Add-On's `content/` component,
+the `server/` rules beside it, as the Gravity Gun does.
 
 The format is in
 [packages.md](../architecture/packages.md) ("Client code"), and the

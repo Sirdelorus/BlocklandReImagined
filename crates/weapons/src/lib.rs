@@ -815,6 +815,11 @@ pub struct SoundDef {
     /// rather than 30 seconds.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub music: bool,
+    /// `file` is not downloaded with the package at join; a player who
+    /// plays it fetches the file from the server holding it, just before
+    /// playing. Only meaningful for `music` tracks so far.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stream_only: bool,
     /// Content-root-relative directory of the package holding `file`, set
     /// when packs are merged; None is this pack's own directory.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4031,6 +4036,13 @@ pub struct PackEffects {
     /// the client supplies bounded cosmetic contact reporting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brick_debris_audio: Option<brick_audio::Policy>,
+    /// Exclusive slot for the Add-Ons' jointed bodies' foley (a ragdoll's
+    /// bones and what comes apart off one): the same policy as the
+    /// brick-debris audio, for packages that bring their own voices. The
+    /// client prefers it over `brick_debris_audio` for Add-On bodies when
+    /// a package brings one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ragdoll_audio: Option<brick_audio::Policy>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub particles: Vec<bri_content::effects::Particle>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -4157,6 +4169,7 @@ impl PackEffects {
             && self.explosions.is_empty()
             && self.shells.is_empty()
             && self.brick_debris_audio.is_none()
+            && self.ragdoll_audio.is_none()
     }
     /// Checks the definitions as the effects library would, textures aside:
     /// the client finds those among the base game's, or else among the
@@ -4164,7 +4177,10 @@ impl PackEffects {
     /// explosion may use the base game's emitters (`v20/emitter/...`).
     pub fn validate(&self) -> Result<()> {
         if let Some(policy) = &self.brick_debris_audio {
-            policy.validate()?;
+            policy.validate("brick_debris_audio")?;
+        }
+        if let Some(policy) = &self.ragdoll_audio {
+            policy.validate("ragdoll_audio")?;
         }
         for (id, texture) in self.textures() {
             ensure!(
@@ -4284,6 +4300,28 @@ pub struct Pack {
 /// not rare. Packages should not copy a sound another provides: they name
 /// it (`other:sound/name`) and it resolves once the packs are merged.
 pub const MAX_SOUNDS: usize = 4096;
+/// A music profile id's display name: the words after any `package:`
+/// prefix, split on `-` and `_`, each capitalized ("vehicle-stereo:
+/// retro-racer" -> "Retro Racer"). An id without words reads as itself.
+pub fn music_display_name(profile: &str) -> String {
+    let tail = profile.rsplit(':').next().unwrap_or(profile);
+    let mut out = String::new();
+    for word in tail.split(['-', '_']).filter(|w| !w.is_empty()) {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        let mut chars = word.chars();
+        if let Some(first) = chars.next() {
+            out.extend(first.to_uppercase());
+            out.push_str(chars.as_str());
+        }
+    }
+    if out.is_empty() {
+        profile.to_string()
+    } else {
+        out
+    }
+}
 impl Pack {
     pub fn from_json(bytes: &[u8]) -> Result<Self> {
         ensure!(
@@ -4317,6 +4355,18 @@ impl Pack {
     /// The sound a state or rule names, from this pack's own sounds.
     pub fn sound(&self, profile: &str) -> Option<&SoundDef> {
         self.sounds.get(&profile.to_ascii_lowercase())
+    }
+    /// The music loops an Add-On marks `music`, as (profile id, display
+    /// name): what the wrench's Sound list and a stereo picker offer beside
+    /// the game's own music-brick loops, as V21's wrench listed every music
+    /// datablock a loaded Add-On brought. The display name reads the
+    /// profile id's words capitalized ([`music_display_name`]).
+    pub fn music_loops(&self) -> Vec<(String, String)> {
+        self.sounds
+            .iter()
+            .filter(|(_, def)| def.music)
+            .map(|(id, _)| (id.clone(), music_display_name(id)))
+            .collect()
     }
     /// The type named by a `$DamageType::<name>` reference; unknown names
     /// fall back to `Default` as an unset Torque global indexes type 0.
@@ -5017,14 +5067,22 @@ impl Pack {
             }
         }
         self.effects.validate()?;
-        if let Some(policy) = &self.effects.brick_debris_audio {
-            for response in policy.responses() {
-                if let Some(sound) = self.sounds.get(&response.profile) {
-                    ensure!(
-                        !sound.local && !sound.looping && !sound.music && sound.sustain.is_none(),
-                        "Brick debris audio {} must use positional one-shots",
-                        response.profile
-                    );
+        for (slot, policy) in [
+            ("Brick debris audio", &self.effects.brick_debris_audio),
+            ("Ragdoll audio", &self.effects.ragdoll_audio),
+        ] {
+            if let Some(policy) = policy {
+                for response in policy.responses() {
+                    if let Some(sound) = self.sounds.get(&response.profile) {
+                        ensure!(
+                            !sound.local
+                                && !sound.looping
+                                && !sound.music
+                                && sound.sustain.is_none(),
+                            "{slot} {} must use positional one-shots",
+                            response.profile
+                        );
+                    }
                 }
             }
         }
@@ -5115,6 +5173,92 @@ impl Pack {
             );
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod music_loop_tests {
+    #[test]
+    fn a_music_profile_ids_words_read_as_a_display_name() {
+        assert_eq!(
+            super::music_display_name("vehicle-stereo:retro-racer"),
+            "Retro Racer"
+        );
+        assert_eq!(super::music_display_name("pack:garage_beat"), "Garage Beat");
+        // No prefix, no separators: capitalized as it reads.
+        assert_eq!(super::music_display_name("creepy"), "Creepy");
+        // An id without words reads as itself.
+        assert_eq!(super::music_display_name(":"), ":");
+    }
+
+    #[test]
+    fn a_pack_offers_its_music_marked_loops_only() {
+        let mut pack = super::Pack::default();
+        pack.sounds.insert(
+            "pack:retro-racer".into(),
+            super::SoundDef {
+                file: "retro-racer.ogg".to_string(),
+                spatial: None,
+                environment: None,
+                variants: Vec::new(),
+                volume: 1.,
+                looping: false,
+                sustain: None,
+                local: false,
+                music: true,
+                stream_only: false,
+                package: None,
+                stock: false,
+                seconds: None,
+            },
+        );
+        pack.sounds.insert(
+            "pack:bang".into(),
+            super::SoundDef {
+                file: "bang.wav".to_string(),
+                spatial: None,
+                environment: None,
+                variants: Vec::new(),
+                volume: 1.,
+                looping: true,
+                sustain: None,
+                local: false,
+                music: false,
+                stream_only: false,
+                package: None,
+                stock: false,
+                seconds: None,
+            },
+        );
+        assert_eq!(
+            pack.music_loops(),
+            vec![("pack:retro-racer".to_string(), "Retro Racer".to_string())]
+        );
+    }
+
+    #[test]
+    fn stream_only_reads_on_a_sound_def_and_stays_out_when_unset() {
+        // Absent: a sound ships with its package like any other.
+        let plain: super::SoundDef = serde_json::from_str(r#"{"file": "bang.wav"}"#).unwrap();
+        assert!(!plain.stream_only);
+        // Set: the file streams from the server holding it when played.
+        let streamed: super::SoundDef =
+            serde_json::from_str(r#"{"file": "track.ogg", "music": true, "stream_only": true}"#)
+                .unwrap();
+        assert!(streamed.stream_only && streamed.music);
+        // What an Add-On writes back leaves an unset mark out.
+        assert!(
+            !serde_json::to_string(&plain)
+                .unwrap()
+                .contains("stream_only")
+        );
+        // A misspelling is still refused.
+        assert!(
+            serde_json::from_str::<super::SoundDef>(
+                r#"{"file": "track.ogg", "stream_onlyy": true}"#
+            )
+            .is_err()
+        );
     }
 }
 

@@ -1,0 +1,20 @@
+{
+  "base": "v20.player.playerstandardarmor",
+  "can_ride": true,
+  "max_health": 100.0,
+  "movement": {
+    "acceleration": 100.0,
+    "backward": 4.0,
+    "can_jet": false,
+    "forward": 8.0,
+    "jet_drain": 0.0,
+    "min_jet_energy": 0.0,
+    "sideways": 8.0
+  },
+  "name": "",
+  "rideable": false,
+  "schema_version": 1,
+  "sounds": {
+    "jump": ""
+  }
+}

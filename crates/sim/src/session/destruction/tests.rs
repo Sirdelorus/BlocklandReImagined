@@ -1169,7 +1169,7 @@ fn destroyed_sources_suspend_new_actors_without_replacing_existing_ones() {
         let (mut s, owner) = session_with_vehicles(true);
         s.set_bot_kinds(
             crate::bot_kind::BotPack::from_json(include_bytes!(
-                "../../../../../packages/blockhead_bot/assets/bots.json"
+                "../../../../../packages/bot_blockhead/assets/bots.json"
             ))
             .unwrap()
             .bots,

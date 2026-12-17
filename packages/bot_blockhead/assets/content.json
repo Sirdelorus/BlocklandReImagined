@@ -1,0 +1,30 @@
+{
+  "content": [
+    {
+      "file": "assets/textures/icon_blockhead.png",
+      "id": "bot_blockhead:asset/icon_blockhead.png",
+      "kind": "asset"
+    },
+    {
+      "file": "assets/bricks/4xspawn.brick.json",
+      "id": "bot_blockhead:brick_geometry/add-ons/bot_hole/4xspawn.blb",
+      "kind": "brick_geometry"
+    },
+    {
+      "file": "assets/bricks.json",
+      "id": "bot_blockhead:brick/brickblockheadbot_holespawndata",
+      "kind": "brick"
+    },
+    {
+      "file": "assets/archetypes/blockheadholebot.json",
+      "id": "bot_blockhead:archetype/blockheadholebot",
+      "kind": "archetype"
+    },
+    {
+      "file": "assets/bots-blockheadhole.json",
+      "id": "bot_blockhead:bot/blockheadholebot",
+      "kind": "bot"
+    }
+  ],
+  "schema_version": 1
+}

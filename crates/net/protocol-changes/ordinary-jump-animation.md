@@ -1,0 +1,1 @@
+`RemoteController::jump_flight` carries accepted ordinary-jump provenance inside the existing optional trailing `RemotePose::controller` record, allowing remote avatars to layer additive jump clips without guessing from velocity.

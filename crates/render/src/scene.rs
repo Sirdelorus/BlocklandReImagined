@@ -399,6 +399,12 @@ pub struct Material {
     pub untinted: bool,
     /// Texture alpha selects self-lit artwork over the ordinarily lit vertex paint.
     pub emissive_overlay: bool,
+    /// A vehicle's headlamp lens: additive glow in step with its instance's
+    /// lamp level ([`InstanceRecord::lens_glow`] x), dark when the lamps are off.
+    pub headlamp_lens: bool,
+    /// A vehicle's taillamp lens (the y of [`InstanceRecord::lens_glow`]): it
+    /// glows while the brake and reverse lamps are lit.
+    pub taillamp_lens: bool,
     /// A baked lightmap ([`Material::images`] slot 8, read with the vertices'
     /// `lightmap_uv`) on a [`MaterialKind::Physical`] material, and how much
     /// it is multiplied by. It stands for the sun and ambient light, shadows
@@ -547,6 +553,8 @@ impl Material {
             ignore_texture_alpha: false,
             untinted: false,
             emissive_overlay: false,
+            headlamp_lens: false,
+            taillamp_lens: false,
             baked_lightmap: None,
             baked_exact: false,
             tint_mask: false,
@@ -1349,6 +1357,22 @@ impl Camera {
     /// Call after the environment is applied: it reads the sky's upper
     /// bands, tint and the fog colour behind them.
     pub fn set_sky_ambient(&mut self, on: bool) {
+        self.set_sky_ambient_shading(on);
+        if shadow_debug() {
+            static PREV: std::sync::Mutex<Option<([f32; 4], [f32; 4])>> =
+                std::sync::Mutex::new(None);
+            let now = (self.shading, self.enclosed);
+            let mut prev = PREV.lock().unwrap_or_else(|e| e.into_inner());
+            if prev.as_ref() != Some(&now) {
+                eprintln!(
+                    "shadow-debug: sky ambient shading {:?} enclosed {:?} (w 1 when the map sets one)",
+                    self.shading, self.enclosed
+                );
+                *prev = Some(now);
+            }
+        }
+    }
+    fn set_sky_ambient_shading(&mut self, on: bool) {
         self.shading = [0.0; 4];
         if !on {
             return;
@@ -1432,6 +1456,9 @@ pub struct GpuScene {
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     materials: Vec<wgpu::BindGroup>,
+    /// The material parameter buffers, by material index: diagnostics read
+    /// back what the GPU actually has (the bind groups alone hide them).
+    param_buffers: Vec<wgpu::Buffer>,
     /// Material buffers whose texture map is rewritten every frame (UV chains).
     #[allow(dead_code)] // held so the renderer registry keeps seeing it
     dynamic_uv: Option<Arc<DynamicUv>>,
@@ -1449,6 +1476,13 @@ pub struct GpuScene {
     /// The bounds of the scene's own vertices (model space for instanced
     /// scenes), whether or not it is culled by them; None when empty.
     extent: Option<(Vec3, Vec3)>,
+    /// The bounds of the vertices the sun-shadow passes can draw (see
+    /// [`shadow_vertex_extent`]): what the far pages' fits and the
+    /// offscreen casters' reach cover. None when no batch can cast.
+    shadow_extent: Option<(Vec3, Vec3)>,
+    /// Per batch, the bounds [`shadow_vertex_extent`] gives it alone, so
+    /// [`GpuScene::batch_view`] can narrow a scene to one of them.
+    batch_shadow_extents: Vec<Option<(Vec3, Vec3)>>,
     /// Shader-displaced geometry retains the full instance path.
     instance_cullable: bool,
     /// Extents belong to this revision of the shared vertex geometry.
@@ -1630,7 +1664,12 @@ impl SceneTransform {
         );
         Ok(())
     }
-    fn record(&self, clip: ClipPlane, light: Option<ActorLight>) -> InstanceRecord {
+    fn record(
+        &self,
+        clip: ClipPlane,
+        light: Option<ActorLight>,
+        lens_glow: [f32; 2],
+    ) -> InstanceRecord {
         InstanceRecord {
             transform: self.transform.to_cols_array_2d(),
             tint: self.tint,
@@ -1653,6 +1692,7 @@ impl SceneTransform {
             reach: light.map_or([0.0; 4], |l| {
                 [l.radius, l.centre[0], l.centre[1], l.centre[2]]
             }),
+            lens_glow,
         }
     }
 }
@@ -1672,6 +1712,9 @@ struct InstanceRecord {
     light: [f32; 4],
     /// The lit body's bounding sphere: radius (added to a lamp's radius), then its centre.
     reach: [f32; 4],
+    /// A vehicle's lamp lens glow, 0 to 1 per headlamp and taillamp:
+    /// the lens materials' emission ramps with these levels.
+    lens_glow: [f32; 2],
 }
 
 /// One bounded persistent instance buffer per shared model group. Update at most
@@ -1683,10 +1726,13 @@ pub struct GpuInstances {
     clips: Vec<ClipPlane>,
     /// Per instance, or empty when every instance takes the scene's light.
     lights: Vec<ActorLight>,
+    /// Per instance, or empty when no lens glows: `[headlamp, taillamp]` 0 to 1.
+    lens_glows: Vec<[f32; 2]>,
     capacity: usize,
-    /// Unique to these contents: a new value at creation and at every
-    /// change, so a shadow layer can tell them apart without rereading them.
-    revision: u64,
+    /// Depth passes share the same opaque runs, including across fades.
+    opaque: Vec<Range<u32>>,
+    /// Color, ambient light and lamp glow never change depth.
+    depth_revision: u64,
 }
 impl GpuInstances {
     pub fn new(device: &wgpu::Device, capacity: usize) -> Result<Self> {
@@ -1703,14 +1749,19 @@ impl GpuInstances {
             buffer: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("shared model instances"),
                 size,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                // COPY_SRC serves the offscreen lens diagnostics' readback.
+                usage: wgpu::BufferUsages::VERTEX
+                    | wgpu::BufferUsages::COPY_DST
+                    | wgpu::BufferUsages::COPY_SRC,
                 mapped_at_creation: false,
             }),
             transforms: Vec::new(),
             clips: Vec::new(),
             lights: Vec::new(),
+            lens_glows: Vec::new(),
             capacity,
-            revision: next_unique(),
+            depth_revision: next_unique(),
+            opaque: Vec::new(),
         })
     }
     pub fn len(&self) -> usize {
@@ -1718,6 +1769,10 @@ impl GpuInstances {
     }
     pub fn is_empty(&self) -> bool {
         self.transforms.is_empty()
+    }
+    /// Diagnostics: the instance buffer itself, for a readback copy.
+    pub fn buffer(&self) -> &wgpu::Buffer {
+        &self.buffer
     }
     pub fn capacity(&self) -> usize {
         self.capacity
@@ -1746,9 +1801,25 @@ impl GpuInstances {
         clips: &[ClipPlane],
         lights: &[ActorLight],
     ) -> Result<bool> {
+        self.update_lensed(queue, transforms, clips, lights, &[])
+    }
+    /// [`Self::update_lit`], with each instance's lamp lens glow levels from
+    /// `lens_glows` (one `[headlamp, taillamp]` per transform, or none for all off).
+    pub fn update_lensed(
+        &mut self,
+        queue: &wgpu::Queue,
+        transforms: &[SceneTransform],
+        clips: &[ClipPlane],
+        lights: &[ActorLight],
+        lens_glows: &[[f32; 2]],
+    ) -> Result<bool> {
         ensure!(
             lights.is_empty() || lights.len() == transforms.len(),
             "One light per scene instance"
+        );
+        ensure!(
+            lens_glows.is_empty() || lens_glows.len() == transforms.len(),
+            "One lamp glow per scene instance"
         );
         ensure!(
             lights.iter().all(ActorLight::valid),
@@ -1769,12 +1840,28 @@ impl GpuInstances {
             clips.iter().flatten().all(|v| v.is_finite()),
             "Invalid scene instance clip plane"
         );
+        ensure!(
+            lens_glows
+                .iter()
+                .flatten()
+                .all(|v| v.is_finite() && (0. ..=4.).contains(v)),
+            "Invalid scene instance lamp glow"
+        );
         let clips = if clips.iter().all(|c| *c == KEEP_ALL) {
             &[]
         } else {
             clips
         };
-        if self.transforms == transforms && self.clips == clips && self.lights == lights {
+        let lens_glows = if lens_glows.iter().all(|g| *g == [0.; 2]) {
+            &[]
+        } else {
+            lens_glows
+        };
+        if self.transforms == transforms
+            && self.clips == clips
+            && self.lights == lights
+            && self.lens_glows == lens_glows
+        {
             return Ok(false);
         }
         if !transforms.is_empty() {
@@ -1785,15 +1872,45 @@ impl GpuInstances {
                     t.record(
                         clips.get(i).copied().unwrap_or(KEEP_ALL),
                         lights.get(i).copied(),
+                        lens_glows.get(i).copied().unwrap_or([0.; 2]),
                     )
                 })
                 .collect();
             queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&records));
         }
-        self.transforms = transforms.to_vec();
-        self.clips = clips.to_vec();
-        self.lights = lights.to_vec();
-        self.revision = next_unique();
+        let membership_changed = self.transforms.len() != transforms.len()
+            || self
+                .transforms
+                .iter()
+                .zip(transforms)
+                .any(|(a, b)| (a.tint[3] == 1.) != (b.tint[3] == 1.));
+        if membership_changed {
+            self.opaque.clear();
+            for (i, t) in transforms.iter().enumerate() {
+                if t.tint[3] == 1. {
+                    let i = i as u32;
+                    if let Some(run) = self.opaque.last_mut().filter(|r| r.end == i) {
+                        run.end += 1;
+                    } else {
+                        self.opaque.push(i..i + 1);
+                    }
+                }
+            }
+        }
+        if membership_changed
+            || self.clips != clips
+            || self
+                .transforms
+                .iter()
+                .zip(transforms)
+                .any(|(a, b)| a.transform != b.transform)
+        {
+            self.depth_revision = next_unique();
+        }
+        transforms.clone_into(&mut self.transforms);
+        clips.clone_into(&mut self.clips);
+        lights.clone_into(&mut self.lights);
+        lens_glows.clone_into(&mut self.lens_glows);
         Ok(true)
     }
     /// The transforms the last update wrote: where the instances draw.
@@ -1872,7 +1989,14 @@ impl GpuScene {
         if !vertices.is_empty() {
             queue.write_buffer(&self.vertices, 0, bytemuck::cast_slice(vertices));
         }
-        self.extent = vertex_extent(vertices);
+        // Posed scenes are casters and never form the far layer, so
+        // the full vertex extent stands in for the shadow extent: a batch's
+        // blend or sky material would only shrink the box, and the pose
+        // path re-sends vertices every frame.
+        let extent = vertex_extent(vertices);
+        self.extent = extent;
+        self.shadow_extent = extent;
+        self.batch_shadow_extents = vec![extent; self.batches.len()];
         self.instance_cullable = vertices.iter().all(|v| v.fx == [0.; 4]);
         self.emissive = emissive_geometry(&self.material_descriptors, vertices);
         self.instance_bounds_revision = self
@@ -1950,6 +2074,9 @@ impl GpuScene {
             .get(batch)
             .context("Scene batch view out of range")?
             .clone();
+        // The view draws one batch, so the shadow extent narrows to that
+        // batch's own vertices (a terrain tile, not the whole field).
+        let shadow_extent = self.batch_shadow_extents.get(batch).copied().flatten();
         Ok(GpuScene {
             dynamic_uv: None,
             sky_revision: self.sky_revision.clone(),
@@ -1960,11 +2087,14 @@ impl GpuScene {
             vertices: self.vertices.clone(),
             indices: self.indices.clone(),
             materials: self.materials.clone(),
+            param_buffers: self.param_buffers.clone(),
             batches: vec![selected],
             material_modes: self.material_modes.clone(),
             emissive: self.emissive,
             bounds: self.bounds,
             extent: self.extent,
+            shadow_extent,
+            batch_shadow_extents: vec![shadow_extent],
             instance_cullable: self.instance_cullable,
             instance_bounds_revision: self.instance_bounds_revision,
             slot: self.slot.clone(),
@@ -1976,6 +2106,15 @@ impl GpuScene {
             index_count: self.index_count,
             image_count: self.image_count,
         })
+    }
+    /// Diagnostics: the GPU parameter buffer of material index `i`, so a
+    /// probe can read back what the shader actually sees.
+    pub fn param_buffer(&self, i: usize) -> Option<&wgpu::Buffer> {
+        self.param_buffers.get(i)
+    }
+    /// Diagnostics: the CPU-side material descriptors (names and kinds), by index.
+    pub fn materials(&self) -> &[Material] {
+        &self.material_descriptors
     }
 }
 
@@ -2005,6 +2144,63 @@ fn vertex_extent(vertices: &[SceneVertex]) -> Option<(Vec3, Vec3)> {
     );
     let margin = Vec3::splat(0.2);
     (!vertices.is_empty()).then_some((min - margin, max + margin))
+}
+/// Whether a batch's material draws in the sun-shadow passes: the caster
+/// pass skips blended and sky/cloud batches (see `render_view_shadows`), so
+/// only the rest can cast a shadow.
+fn shadow_batch(modes: &[MaterialMode], batch: &MeshBatch) -> bool {
+    modes
+        .get(batch.material)
+        .is_some_and(|mode| mode.0 == 0 && !mode.2)
+}
+/// The bounds of the vertices `batches` reference, widened like
+/// [`vertex_extent`]: what the sun-shadow passes of those batches can draw.
+/// A batch drawn with a material the shadow passes skip - a sky box's, a sea
+/// of blended water - holds none, so a scene holding only those has none too
+/// and must not drag the far pages' fits towards geometry that never
+/// shades: a sky box centred on the world origin or a sea plate a thousand
+/// units wider than the map would otherwise stretch the pages' boxes until
+/// their coarse texels smear distant shadows away.
+fn shadow_vertex_extent(
+    vertices: &[SceneVertex],
+    indices: &[u32],
+    batches: &[MeshBatch],
+    modes: &[MaterialMode],
+) -> Option<(Vec3, Vec3)> {
+    let mut min = Vec3::splat(f32::INFINITY);
+    let mut max = Vec3::splat(f32::NEG_INFINITY);
+    for batch in batches.iter().filter(|batch| shadow_batch(modes, batch)) {
+        for &index in &indices[batch.indices.start as usize..batch.indices.end as usize] {
+            if let Some(vertex) = vertices.get(index as usize) {
+                let position = Vec3::from(vertex.position);
+                min = min.min(position);
+                max = max.max(position);
+            }
+        }
+    }
+    let margin = Vec3::splat(0.2);
+    min.x.is_finite().then_some((min - margin, max + margin))
+}
+/// Per batch, the bounds [`shadow_vertex_extent`] gives it alone.
+fn batch_shadow_extents(
+    vertices: &[SceneVertex],
+    indices: &[u32],
+    batches: &[MeshBatch],
+    modes: &[MaterialMode],
+) -> Vec<Option<(Vec3, Vec3)>> {
+    batches
+        .iter()
+        .map(|batch| shadow_vertex_extent(vertices, indices, std::slice::from_ref(batch), modes))
+        .collect()
+}
+/// The smallest box holding every extent of a scene's batches.
+fn union_shadow_extents(extents: &[Option<(Vec3, Vec3)>]) -> Option<(Vec3, Vec3)> {
+    extents.iter().flatten().fold(None, |union, &(min, max)| {
+        Some(match union {
+            Some((lo, hi)) => (lo.min(min), hi.max(max)),
+            None => (min, max),
+        })
+    })
 }
 /// Vertex/index buffers never have zero size; empty scenes carry no batches.
 fn geometry_buffers(
@@ -2119,12 +2315,14 @@ fn split_batches(data: &SceneData, second: impl Fn(&MeshBatch) -> bool) -> [Spli
 }
 
 /// Clip-space planes (a, b, c, d) with inside meaning ax+by+cz+d >= 0.
-/// The world bounds of `casters`' geometry: every scene's own extent, and
-/// each instanced scene's extent under its transforms. None without any.
+/// The world bounds of `casters`' geometry: every scene's shadow extent (the
+/// vertices its shadow passes draw - never a sky box or a blended sea, which
+/// shade nothing), and each instanced scene's shadow extent under its
+/// transforms. None without any.
 fn world_bounds(casters: ShadowCasters<'_>) -> Option<(Vec3, Vec3)> {
     let mut bounds: Option<(Vec3, Vec3)> = None;
     let mut extend = |scene: &GpuScene, model: Mat4| {
-        if let Some((min, max)) = scene.extent {
+        if let Some((min, max)) = scene.shadow_extent {
             for i in 0..8 {
                 let p = model.transform_point3(Vec3::new(
                     if i & 1 == 0 { min.x } else { max.x },
@@ -2144,6 +2342,33 @@ fn world_bounds(casters: ShadowCasters<'_>) -> Option<(Vec3, Vec3)> {
         }
     }
     bounds.filter(|(a, b)| a.is_finite() && b.is_finite())
+}
+/// The smallest box holding both; the side that is present when only one
+/// is. A map scene of nothing but sky, or a map without static casters,
+/// must not erase the other's extent: the far fit would lose its whole box
+/// and with it every distant shadow (the fade-out bug).
+fn union_bounds(a: Option<(Vec3, Vec3)>, b: Option<(Vec3, Vec3)>) -> Option<(Vec3, Vec3)> {
+    match (a, b) {
+        (Some((alo, ahi)), Some((blo, bhi))) => Some((alo.min(blo), ahi.max(bhi))),
+        (some, None) | (None, some) => some,
+    }
+}
+/// `BRI_SHADOW_DEBUG` in the environment turns on the shadow-fit
+/// diagnostics ([`shadow_debug_beat`]): which extents the far map's box is
+/// built from and which one anchors it, how many static chunks the far
+/// pass would cull against the fitted box, and what the kept cascade
+/// layers do. Purely informational - the fits and draws are unchanged.
+fn shadow_debug() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BRI_SHADOW_DEBUG").is_some())
+}
+/// Counts the frames the diagnostics run on and beats every 180 of them
+/// (about three seconds at 60 fps), so a log stays readable.
+fn shadow_debug_beat() -> bool {
+    static FRAMES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    FRAMES
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        .is_multiple_of(180)
 }
 pub fn frustum_planes(view_projection: Mat4) -> [glam::Vec4; 6] {
     let (r0, r1, r2, r3) = (
@@ -2197,12 +2422,17 @@ pub fn translucent_order(eye: Vec3, draws: &[(Vec3, Option<f32>)]) -> Vec<usize>
 /// from.
 #[derive(Default)]
 struct TargetExtra {
-    footprint: Option<Footprints>,
+    limit_to_casters: bool,
     scissor: Option<[u32; 4]>,
     blit: Option<usize>,
     /// A whole sun layer (its index) and what it is drawn from: skipped
     /// while the layer still holds exactly that (`ShadowMaps::kept_layers`).
     keep: Option<(usize, u64)>,
+    /// The target draws one tile of a shared layer (a far page): its clear,
+    /// if any, erases just the tile, never the whole layer, and the other
+    /// tiles' content stays. Such a target never counts as a whole-layer
+    /// clear for the layer it shares.
+    own_tile: bool,
 }
 /// Where a cascade's casters fall in its clip space: each caster's xy
 /// rectangle (min x, min y, max x, max y), widened by a few texels for the
@@ -2334,32 +2564,43 @@ fn fresh_revision() -> Arc<std::sync::atomic::AtomicU64> {
 /// body's included), its batches, and each instance set's revision (its
 /// transforms, tints and clip planes). Equal signatures draw equal depth
 /// under equal matrices.
+/// Geometry, masked textures and visibility all advance the scene revision.
+fn scene_identity(scene: &GpuScene, hash: &mut impl std::hash::Hasher) {
+    use std::hash::Hash;
+    scene.unique.hash(hash);
+    scene
+        .sky_revision
+        .load(std::sync::atomic::Ordering::Relaxed)
+        .hash(hash);
+    (
+        scene.first_index,
+        scene.base_vertex,
+        scene.index_count,
+        scene.vertex_count,
+    )
+        .hash(hash);
+}
+fn depth_key(scene: &GpuScene, instances: Option<&GpuInstances>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    scene_identity(scene, &mut hash);
+    if let Some(instances) = instances {
+        instances.depth_revision.hash(&mut hash);
+    }
+    hash.finish()
+}
+
 pub(crate) fn casters_signature(casters: ShadowCasters<'_>) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hash = std::collections::hash_map::DefaultHasher::new();
-    let scene = |scene: &GpuScene, hash: &mut std::collections::hash_map::DefaultHasher| {
-        scene.unique.hash(hash);
-        // Batches change only with `hide_indices`, which counts here too.
-        scene
-            .sky_revision
-            .load(std::sync::atomic::Ordering::Relaxed)
-            .hash(hash);
-        (
-            scene.first_index,
-            scene.base_vertex,
-            scene.index_count,
-            scene.vertex_count,
-        )
-            .hash(hash);
-    };
     casters.scenes.len().hash(&mut hash);
     for s in casters.scenes {
-        scene(s, &mut hash);
+        scene_identity(s, &mut hash);
     }
     casters.instances.len().hash(&mut hash);
     for (s, instances) in casters.instances {
-        scene(s, &mut hash);
-        instances.revision.hash(&mut hash);
+        scene_identity(s, &mut hash);
+        instances.depth_revision.hash(&mut hash);
     }
     hash.finish()
 }
@@ -2459,8 +2700,8 @@ impl TextureFiltering {
     }
 }
 const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x2,3=>Float32x2,4=>Float32x4,10=>Float32x4];
-const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 8] = wgpu::vertex_attr_array![
-    5=>Float32x4,6=>Float32x4,7=>Float32x4,8=>Float32x4,9=>Float32x4,11=>Float32x4,12=>Float32x4,13=>Float32x4
+const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 9] = wgpu::vertex_attr_array![
+    5=>Float32x4,6=>Float32x4,7=>Float32x4,8=>Float32x4,9=>Float32x4,11=>Float32x4,12=>Float32x4,13=>Float32x4,14=>Float32x2
 ];
 /// Scene vertices plus per-instance model matrix, tint and clip plane.
 fn vertex_layouts() -> [Option<wgpu::VertexBufferLayout<'static>>; 2] {
@@ -2576,6 +2817,14 @@ fn camera_group(
             resource: light_grid.as_entire_binding(),
         },
         wgpu::BindGroupEntry {
+            binding: 16,
+            resource: shadows.far_pages.as_entire_binding(),
+        },
+        wgpu::BindGroupEntry {
+            binding: 21,
+            resource: shadows.far_index.as_entire_binding(),
+        },
+        wgpu::BindGroupEntry {
             binding: 17,
             resource: wgpu::BindingResource::Sampler(&probe.sampler),
         },
@@ -2606,6 +2855,26 @@ pub struct ShadowCasters<'a> {
     pub instances: &'a [(&'a GpuScene, &'a GpuInstances)],
 }
 
+impl<'a> ShadowCasters<'a> {
+    /// Sky, sun and lamps see exactly the same opaque instances. A faded
+    /// copy splits the run so it cannot write to any depth layer.
+    fn depth_draws(
+        self,
+        identity: &'a wgpu::Buffer,
+    ) -> impl Iterator<Item = (&'a GpuScene, &'a wgpu::Buffer, Range<u32>, bool)> {
+        self.scenes
+            .iter()
+            .map(move |&scene| (scene, identity, 0..1, false))
+            .chain(self.instances.iter().flat_map(|&(scene, instances)| {
+                instances
+                    .opaque
+                    .iter()
+                    .cloned()
+                    .map(move |range| (scene, &instances.buffer, range, instances.clipped()))
+            }))
+    }
+}
+
 /// Where a moving caster changes a shadow this frame
 /// ([`SceneRenderer::shadow_reach`]): orthographic boxes as the
 /// view-projection matrices that draw into them, and spheres.
@@ -2618,6 +2887,7 @@ pub struct ShadowReach {
 /// Assemble a scene variant with the shared sun-shadow, color and fog code.
 pub fn scene_shader_source(variant: &str) -> String {
     let shadows = include_str!("sun_shadows.wgsl");
+    let variant = variant.replace("// @sky_ambient", include_str!("sky_ambient.wgsl"));
     crate::color::shader_source(&format!("{shadows}\n{variant}"))
 }
 
@@ -3003,7 +3273,7 @@ impl MapLightBinding {
 pub const ACTOR_LAMP: f32 = 3.0;
 /// Native unshadowed point illumination. Radius and RGB come from the effect clock.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct PointLight {
     pub position_radius: [f32; 4],
     /// RGB, then the falloff curve: 0 the smooth native one (squared linear), 1 a map light's linear one, 2 the cubic
@@ -3146,7 +3416,8 @@ struct View {
     camera: wgpu::Buffer,
     group: wgpu::BindGroup,
     eye: Vec3,
-    modern: bool,
+    /// Selected once per view. None draws with the base shader.
+    lighting_slot: Option<usize>,
     frustum: Option<[glam::Vec4; 6]>,
     /// The map zones this view can see into; a batch in any other zone is
     /// skipped. None draws every zone.
@@ -3210,10 +3481,19 @@ impl WorldPipelines {
         layout: wgpu::PipelineLayout,
         shader: wgpu::ShaderModule,
         modern: bool,
+        lighting_mode: Option<i32>,
     ) -> Self {
         let mut constants = crate::color::output_constants(color_format).to_vec();
         if modern {
             constants.push(("MODERN_SKY_SHADING", 1.0));
+        }
+        // Lighting-mode specialization: each pipeline family is compiled for
+        // one mode (0 classic, 2 unified, 3 dynamic), so branches on
+        // lighting_mode() become compile-time constants and the other modes'
+        // code is dropped by DCE, freeing registers. `None` (the pristine
+        // shader, which declares no override) keeps the runtime uniform.
+        if let Some(mode) = lighting_mode {
+            constants.push(("LIGHTING_MODE", mode as f64));
         }
         Self {
             device: device.clone(),
@@ -3421,6 +3701,7 @@ pub struct SceneRenderer {
     /// The lights' grid: cell table and per-cell lists (`light_grid`).
     light_grid: wgpu::Buffer,
     light_counts: std::cell::Cell<(u32, u32)>,
+    uploaded_lights: std::cell::RefCell<crate::light_grid::UploadedLights>,
     /// The largest lit body's radius, which the light grid's reach is widened by ([`Self::set_body_reach`]).
     body_reach: std::cell::Cell<f32>,
     uploads: std::cell::Cell<UploadCounts>,
@@ -3430,8 +3711,18 @@ pub struct SceneRenderer {
     camera_layout: wgpu::BindGroupLayout,
     views: Vec<View>,
     material_layout: wgpu::BindGroupLayout,
+    /// On specialized GPUs this is Classic only. On other GPUs it reads
+    /// the camera's mode and can also draw views without sky exposure.
     pipelines: Arc<WorldPipelines>,
-    modern_pipelines: Option<Arc<WorldPipelines>>,
+    /// Unified and Dynamic lighting. Without specialization both share slot 0.
+    /// Each is `Some` once `build_modern_pipelines` has run for its mode.
+    modern_pipelines: [Option<Arc<WorldPipelines>>; 2],
+    /// Whether lighting-mode specialization is enabled for this GPU.
+    /// Only true for vendors where we've measured a benefit (NVIDIA):
+    /// their pipelines compile from the specialized WGSL variants, one
+    /// family per lighting mode. Other vendors draw the pristine shaders,
+    /// which read lighting_mode from the runtime uniform.
+    use_specialization: bool,
     /// Every (background, blend, sidedness) a scene uploaded here draws with, so a set made later is warmed for them.
     used_modes: std::cell::RefCell<std::collections::BTreeSet<MaterialMode>>,
     /// Compile what a scene needs on workers and skip its draws until it is built (a game), rather than wait for it (tests, tools).
@@ -3467,6 +3758,13 @@ pub struct SceneRenderer {
 }
 
 impl SceneRenderer {
+    /// Match the game's shader selection in offscreen captures. Per-mode
+    /// constants help NVIDIA, but regressed Intel heavily. Other adapters
+    /// keep the uniform path (see the 2026-12-08 specialization measurements).
+    pub fn prefer_lighting_specialization(device: &wgpu::Device) -> bool {
+        device.adapter_info().vendor == 0x10DE
+    }
+
     pub fn new(device: &wgpu::Device, color_format: wgpu::TextureFormat) -> Self {
         Self::with_samples(device, color_format, 1)
     }
@@ -3477,15 +3775,20 @@ impl SceneRenderer {
         color_format: wgpu::TextureFormat,
         samples: u32,
     ) -> Self {
-        Self::with_settings(device, color_format, samples, None)
+        Self::with_settings(device, color_format, samples, None, false)
     }
     /// As `with_samples`, with cascaded sun shadows (None disables them).
-    /// Call `render_shadows` before the world pass each frame.
+    /// `use_specialization` compiles one pipeline family per lighting mode
+    /// from the specialized WGSL variants (NVIDIA only, where it is measured
+    /// faster); `false` draws the pristine shaders, which read the mode from
+    /// the runtime uniform. Call `render_shadows` before the world pass each
+    /// frame.
     pub fn with_settings(
         device: &wgpu::Device,
         color_format: wgpu::TextureFormat,
         samples: u32,
         shadows: Option<crate::shadow::ShadowSettings>,
+        use_specialization: bool,
     ) -> Self {
         let camera_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("scene camera"),
@@ -3597,6 +3900,16 @@ impl SceneRenderer {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 16,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
                 sampler_entry(17),
                 wgpu::BindGroupLayoutEntry {
                     binding: 19,
@@ -3623,6 +3936,16 @@ impl SceneRenderer {
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 21,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
                         has_dynamic_offset: false,
                         min_binding_size: None,
                     },
@@ -3665,7 +3988,12 @@ impl SceneRenderer {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("world-space scene"),
             source: wgpu::ShaderSource::Wgsl(
-                scene_shader_source(include_str!("scene_original.wgsl")).into(),
+                scene_shader_source(if use_specialization {
+                    include_str!("scene_original_specialized.wgsl")
+                } else {
+                    include_str!("scene_original.wgsl")
+                })
+                .into(),
             ),
         });
         let pipelines = Arc::new(WorldPipelines::new(
@@ -3675,6 +4003,7 @@ impl SceneRenderer {
             layout,
             shader,
             false,
+            use_specialization.then_some(0),
         ));
         pipelines.warm_basics();
         let light_buffer = device.buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -3700,12 +4029,15 @@ impl SceneRenderer {
             dynamic_uv: Default::default(),
             identity_instance: device.buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("identity scene instance"),
-                contents: bytemuck::bytes_of(&SceneTransform::default().record(KEEP_ALL, None)),
+                contents: bytemuck::bytes_of(
+                    &SceneTransform::default().record(KEEP_ALL, None, [0.; 2]),
+                ),
                 usage: wgpu::BufferUsages::VERTEX,
             }),
             light_buffer,
             light_grid,
             light_counts: Default::default(),
+            uploaded_lights: Default::default(),
             body_reach: Default::default(),
             uploads: Default::default(),
             volume,
@@ -3715,7 +4047,8 @@ impl SceneRenderer {
             views: Vec::new(),
             material_layout,
             pipelines,
-            modern_pipelines: None,
+            modern_pipelines: [None, None],
+            use_specialization,
             used_modes: Default::default(),
             background_pipelines: std::cell::Cell::new(false),
             color_format,
@@ -3795,7 +4128,7 @@ impl SceneRenderer {
                 camera,
                 group,
                 eye: Vec3::ZERO,
-                modern: false,
+                lighting_slot: None,
                 frustum: None,
                 zones: None,
             });
@@ -4007,6 +4340,7 @@ impl SceneRenderer {
             c.textures += made;
         });
         let mut materials = vec![];
+        let mut param_buffers = Vec::new();
         let mut chains = Vec::new();
         for material in &data.materials {
             let mut parameters: [f32; 80] = [0.0; 80];
@@ -4037,7 +4371,8 @@ impl SceneRenderer {
                 // Flags: 1 temp-brick flash, 2 ignore texture alpha, 4 untinted,
                 // 8 unlit frame blend (multiply and `Frame`), 16 baked lightmap,
                 // 32 masked tint, 64 neutral output 0.5 (Modulate), 128 colour times
-                // alpha output (Darken, Screen, Premultiplied; Invisible draws none), 256 lit by the baked lightmap alone, 512 and an alpha picture (FB_Brighten for dynamic lights).
+                // alpha output (Darken, Screen, Premultiplied; Invisible draws none), 256 lit by the baked lightmap alone, 512 and an alpha picture (FB_Brighten for dynamic lights),
+                // 1024 emissive overlay, 2048 headlamp lens, 4096 taillamp lens.
                 f32::from(
                     u16::from(material.temp_brick_flash)
                         | u16::from(material.ignore_texture_alpha) << 1
@@ -4062,7 +4397,9 @@ impl SceneRenderer {
                         | u16::from(material.baked_exact) << 8
                         | u16::from(material.baked_exact && material.alpha == AlphaMode::Blend)
                             << 9
-                        | u16::from(material.emissive_overlay) << 10,
+                        | u16::from(material.emissive_overlay) << 10
+                        | u16::from(material.headlamp_lens) << 11
+                        | u16::from(material.taillamp_lens) << 12,
                 ),
             ]);
             if let Some(groups) = material.parameters {
@@ -4151,7 +4488,10 @@ impl SceneRenderer {
             let buffer = device.buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some(&material.name),
                 contents: bytemuck::cast_slice(&parameters),
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                // COPY_SRC serves the offscreen lens diagnostics' readback.
+                usage: wgpu::BufferUsages::UNIFORM
+                    | wgpu::BufferUsages::COPY_DST
+                    | wgpu::BufferUsages::COPY_SRC,
             });
             let mut entries: Vec<_> = material
                 .images
@@ -4185,6 +4525,7 @@ impl SceneRenderer {
                 layout: &self.material_layout,
                 entries: &entries,
             }));
+            param_buffers.push(buffer.clone());
         }
         let dynamic_uv = (!chains.is_empty()).then(|| {
             let set = Arc::new(DynamicUv { entries: chains });
@@ -4193,6 +4534,9 @@ impl SceneRenderer {
         });
         let sky_revision = fresh_revision();
         let instance_bounds_revision = sky_revision.load(std::sync::atomic::Ordering::Relaxed);
+        let modes = self.noted_modes(&data.materials);
+        let batch_shadows =
+            batch_shadow_extents(&data.vertices, &data.indices, &data.batches, &modes);
         Ok(GpuScene {
             dynamic_uv,
             sky_revision,
@@ -4203,11 +4547,14 @@ impl SceneRenderer {
             vertices,
             indices,
             materials,
+            param_buffers,
             batches: data.batches.clone(),
-            material_modes: self.noted_modes(&data.materials),
+            material_modes: modes,
             emissive: emissive_geometry(&data.materials, &data.vertices),
             bounds: None,
             extent: vertex_extent(&data.vertices),
+            shadow_extent: union_shadow_extents(&batch_shadows),
+            batch_shadow_extents: batch_shadows,
             instance_cullable: data.vertices.iter().all(|v| v.fx == [0.; 4]),
             instance_bounds_revision,
             slot: None,
@@ -4267,7 +4614,15 @@ impl SceneRenderer {
             return Ok(self.palette_scene(
                 palette,
                 (vertices, indices, None),
-                data.batches.clone(),
+                (
+                    data.batches.clone(),
+                    batch_shadow_extents(
+                        &data.vertices,
+                        &data.indices,
+                        &data.batches,
+                        &palette.material_modes,
+                    ),
+                ),
                 bounds,
                 (data.vertices.len(), data.indices.len()),
                 emissive_geometry(&palette.material_descriptors, &data.vertices),
@@ -4284,6 +4639,8 @@ impl SceneRenderer {
                 continue;
             }
             let slot = pool.store(device, queue, &part.0, &part.1)?;
+            let batch_shadows =
+                batch_shadow_extents(&part.0, &part.1, &part.2, &palette.material_modes);
             let mut scene = self.palette_scene(
                 palette,
                 (
@@ -4291,7 +4648,7 @@ impl SceneRenderer {
                     slot.block.indices.clone(),
                     Some(Arc::new(slot)),
                 ),
-                part.2,
+                (part.2, batch_shadows),
                 bounds,
                 (part.0.len(), part.1.len()),
                 emissive_geometry(&palette.material_descriptors, &part.0),
@@ -4308,7 +4665,7 @@ impl SceneRenderer {
         &self,
         palette: &GpuScene,
         (vertices, indices, slot): (wgpu::Buffer, wgpu::Buffer, Option<Arc<crate::pool::Slot>>),
-        batches: Vec<MeshBatch>,
+        (batches, batch_shadows): (Vec<MeshBatch>, Vec<Option<(Vec3, Vec3)>>),
         bounds: Option<(Vec3, Vec3)>,
         (vertex_count, index_count): (usize, usize),
         emissive: bool,
@@ -4328,6 +4685,7 @@ impl SceneRenderer {
             translucent: None,
             vertex_runs: Vec::new(),
             materials: palette.materials.clone(),
+            param_buffers: palette.param_buffers.clone(),
             material_modes: palette.material_modes.clone(),
             material_descriptors: palette.material_descriptors.clone(),
             image_signatures: palette.image_signatures.clone(),
@@ -4335,6 +4693,8 @@ impl SceneRenderer {
             batches,
             bounds,
             extent: bounds,
+            shadow_extent: union_shadow_extents(&batch_shadows),
+            batch_shadow_extents: batch_shadows,
             instance_cullable: false,
             instance_bounds_revision,
             vertex_count,
@@ -4389,6 +4749,7 @@ impl SceneRenderer {
             vertices,
             indices,
             materials: base.materials.clone(),
+            param_buffers: base.param_buffers.clone(),
             material_modes: base.material_modes.clone(),
             material_descriptors: base.material_descriptors.clone(),
             image_signatures: base.image_signatures.clone(),
@@ -4397,6 +4758,18 @@ impl SceneRenderer {
             emissive: emissive_geometry(&data.materials, &data.vertices),
             bounds: None,
             extent: vertex_extent(&data.vertices),
+            shadow_extent: shadow_vertex_extent(
+                &data.vertices,
+                &data.indices,
+                &data.batches,
+                &base.material_modes,
+            ),
+            batch_shadow_extents: batch_shadow_extents(
+                &data.vertices,
+                &data.indices,
+                &data.batches,
+                &base.material_modes,
+            ),
             instance_cullable: data.vertices.iter().all(|v| v.fx == [0.; 4]),
             instance_bounds_revision,
             slot: None,
@@ -4438,12 +4811,12 @@ impl SceneRenderer {
             .collect();
         if self.background_pipelines.get() {
             self.pipelines.request_modes(&modes);
-            if let Some(modern) = &self.modern_pipelines {
+            for modern in self.modern_pipelines.iter().flatten() {
                 modern.request_modes(&modes);
             }
         } else {
             self.pipelines.warm(&modes);
-            if let Some(modern) = &self.modern_pipelines {
+            for modern in self.modern_pipelines.iter().flatten() {
                 modern.warm(&modes);
             }
         }
@@ -4492,32 +4865,32 @@ impl SceneRenderer {
         self.pipelines.outstanding.load(Ordering::Acquire)
             + self
                 .modern_pipelines
-                .as_ref()
-                .map_or(0, |m| m.outstanding.load(Ordering::Acquire))
+                .iter()
+                .flatten()
+                .map(|m| m.outstanding.load(Ordering::Acquire))
+                .sum::<usize>()
     }
 
-    /// The pipeline slot `index` for a modern or classic view, if built; asks for it otherwise. A modern view falls back to the
-    /// classic one while its own is compiling.
-    fn ready_pipeline(&self, modern: bool, index: usize) -> Option<&wgpu::RenderPipeline> {
-        // The sky is the first thing in view and nothing else covers it: a frame without it is a blank one, so it is built where
-        // it is needed (a short stall, once) rather than skipped until a worker is done.
+    fn ready_pipeline(&self, slot: Option<usize>, index: usize) -> Option<&wgpu::RenderPipeline> {
+        let set = slot.map_or(&self.pipelines, |slot| {
+            self.modern_pipelines[slot]
+                .as_ref()
+                .expect("prepared lighting slot")
+        });
+        // The sky has to draw even if its pipeline hasn't finished warming.
         if !self.background_pipelines.get() || WorldPipelines::is_background(index) {
-            return Some(match (&self.modern_pipelines, modern) {
-                (Some(set), true) => set.get(index),
-                _ => self.pipelines.get(index),
-            });
+            return Some(set.get(index));
         }
-        if modern && let Some(set) = &self.modern_pipelines {
-            if let Some(p) = set.ready(index) {
-                return Some(p);
-            }
-            set.request(index);
+        if let Some(pipeline) = set.ready(index) {
+            return Some(pipeline);
         }
-        let classic = self.pipelines.ready(index);
-        if classic.is_none() {
-            self.pipelines.request(index);
+        set.request(index);
+        // Only the uniform-driven base can interpret another mode's data
+        // while the requested material compiles on a worker.
+        if slot.is_some() && !self.use_specialization {
+            return self.pipelines.ready(index);
         }
-        classic
+        None
     }
     pub fn samples(&self) -> u32 {
         self.samples
@@ -4532,8 +4905,15 @@ impl SceneRenderer {
     pub fn shadow_reach(&self, map: ShadowCasters<'_>) -> ShadowReach {
         let mut reach = ShadowReach::default();
         if self.shadows.settings.is_some() {
-            if let Some((matrix, _)) = self.shadows.fit_far_map(world_bounds(map)) {
-                reach.boxes.push(matrix);
+            // The far coverage's reach: the square fit of the paged
+            // content's extent under the latched sun the pages are drawn
+            // with, still wherever the eye is. Bodies inside it stay built:
+            // the pages rasterize only static geometry, but the far coverage
+            // answers the receivers past the last cascade.
+            if let Some(bounds) = world_bounds(map) {
+                reach
+                    .boxes
+                    .push(crate::shadow::far_reach_fit(bounds, self.shadows.far_sun));
             }
             reach.boxes.extend(
                 self.shadows
@@ -4659,26 +5039,33 @@ impl SceneRenderer {
         self.map_lights
             .set_tints(queue, |i| tints.get(i).copied().unwrap_or(Vec3::ONE));
     }
-    /// Builds the Unified and Dynamic lighting pipelines (`soft_shading`'s
-    /// sky-tinted world, `occlusion`'s exclusion mask) now, rather than on
-    /// the first frame that draws with them. On DX12 their first compile
-    /// takes over a second, which froze the first frame of the first game
-    /// of a run; built on the startup worker, the menu and loading screen
-    /// absorb it. Building them again is a no-op.
+    /// Warm both live modes on the startup worker. A lighting source can
+    /// change without rebuilding the renderer. Use the same selection as
+    /// a live camera so disabling sky tint cannot skip a required shader.
     pub fn prepare_lighting_pipelines(&mut self, soft_shading: bool, occlusion: bool) {
-        if soft_shading {
-            self.build_modern_pipelines(true);
+        for mode in [2, 3] {
+            self.prepare_lighting_slot(mode, soft_shading);
         }
         if occlusion {
             self.build_occlusion_mask_pipelines();
         }
     }
-    /// The modern set. `block`: build its basics now (the worker that prepares lighting); otherwise ask for them, and a view that
-    /// is modern draws with the classic pipelines until they are built.
-    fn build_modern_pipelines(&mut self, block: bool) {
-        if self.modern_pipelines.is_some() {
-            return;
+    /// Soft Shading controls sky exposure, never the mode used to interpret
+    /// map data. Keep specializing live lighting even with a dark or disabled
+    /// sky. Other adapters can use the base shader whenever the sky is off.
+    fn prepare_lighting_slot(&mut self, mode: i32, sky_on: bool) -> Option<usize> {
+        if mode == 0 || (!self.use_specialization && !sky_on) {
+            return None;
         }
+        // Legacy mode 1 is Unified too.
+        let mode = if mode == 3 { 3 } else { 2 };
+        let slot = usize::from(self.use_specialization && mode == 3);
+        if self.modern_pipelines[slot].is_none() {
+            self.build_modern_pipelines(mode, slot);
+        }
+        Some(slot)
+    }
+    fn build_modern_pipelines(&mut self, lighting_mode: i32, slot: usize) {
         let layout = self
             .device
             .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -4691,7 +5078,12 @@ impl SceneRenderer {
             .create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("modern scene"),
                 source: wgpu::ShaderSource::Wgsl(
-                    scene_shader_source(include_str!("scene.wgsl")).into(),
+                    scene_shader_source(if self.use_specialization {
+                        include_str!("scene_specialized.wgsl")
+                    } else {
+                        include_str!("scene.wgsl")
+                    })
+                    .into(),
                 ),
             });
         let modern = Arc::new(WorldPipelines::new(
@@ -4701,9 +5093,10 @@ impl SceneRenderer {
             layout,
             shader,
             true,
+            self.use_specialization.then_some(lighting_mode),
         ));
         let used: Vec<_> = self.used_modes.borrow().iter().copied().collect();
-        if block {
+        if !self.background_pipelines.get() {
             modern.warm_basics();
             modern.warm(&used);
         } else {
@@ -4714,7 +5107,7 @@ impl SceneRenderer {
             }
             modern.request_modes(&used);
         }
-        self.modern_pipelines = Some(modern);
+        self.modern_pipelines[slot] = Some(modern);
     }
     /// Call once before encoding/submitting a frame. Multiple writes before a
     /// single submission would intentionally use the latest camera everywhere.
@@ -4767,12 +5160,9 @@ impl SceneRenderer {
         if view >= self.views.len() {
             return;
         }
-        let modern = camera.shading[0] > 0.0 && camera.ambient[3] >= 0.5;
-        // Keep main's original shader and uniform prefix when the effects are off.
-        if modern {
-            self.build_modern_pipelines(!self.background_pipelines.get());
-        }
-        let sky_on = camera.shading[0] > 0.0 && camera.ambient[3] >= 0.5;
+        let mode = (camera.ambient[3] + 0.5) as i32;
+        let sky_on = mode != 0 && camera.shading[0] > 0.0;
+        let lighting_slot = self.prepare_lighting_slot(mode, sky_on);
         if sky_on && !self.views[view].sky.enabled {
             self.views[view].sky = crate::sky_exposure::SkyExposure::new(
                 &self.device,
@@ -4784,7 +5174,7 @@ impl SceneRenderer {
         let v = &mut self.views[view];
         v.sky_on = sky_on;
         v.sky.prepared.set(false);
-        v.modern = modern;
+        v.lighting_slot = lighting_slot;
         v.eye = Vec3::new(camera.eye[0], camera.eye[1], camera.eye[2]);
         v.frustum = Some(frustum_planes(Mat4::from_cols_array(
             &camera.view_projection,
@@ -4813,35 +5203,24 @@ impl SceneRenderer {
     }
     /// Validate before writing, including an empty update to clear the previous frame.
     pub fn update_lights(&self, queue: &wgpu::Queue, lights: &[PointLight]) -> Result<()> {
-        ensure!(
-            lights.len() <= MAX_POINT_LIGHTS,
-            "Point light budget exceeded"
-        );
-        for light in lights {
-            ensure!(
-                light
-                    .position_radius
-                    .iter()
-                    .chain(light.color.iter())
-                    .all(|v| v.is_finite())
-                    && light.position_radius[3] >= 0.
-                    && light.color.iter().all(|v| *v >= 0.),
-                "Invalid point light"
-            );
-        }
-        let grid = crate::light_grid::LightGrid::build_for_bodies(lights, self.body_reach.get());
-        queue.write_buffer(
-            &self.light_buffer,
-            0,
-            bytemuck::cast_slice(&grid.header(lights.len())),
-        );
-        if !lights.is_empty() {
+        let reach = self.body_reach.get();
+        let upload = self.uploaded_lights.borrow_mut().update(lights, reach)?;
+        if upload.lights {
             queue.write_buffer(
                 &self.light_buffer,
                 LIGHT_HEADER as u64,
                 bytemuck::cast_slice(lights),
             );
         }
+        if !upload.grid {
+            return Ok(());
+        }
+        let grid = crate::light_grid::LightGrid::build_for_bodies(lights, reach);
+        queue.write_buffer(
+            &self.light_buffer,
+            0,
+            bytemuck::cast_slice(&grid.header(lights.len())),
+        );
         if !grid.words.is_empty() {
             queue.write_buffer(&self.light_grid, 0, bytemuck::cast_slice(&grid.words));
         }
@@ -4939,45 +5318,26 @@ impl SceneRenderer {
         geometry: ShadowCasters<'_>,
         moving: ShadowCasters<'_>,
     ) {
-        use std::hash::{Hash, Hasher};
         let Some(v) = self.views.get(view).filter(|v| v.sky_on) else {
             return;
         };
         let Some(queue) = self.queue.borrow().clone() else {
             return;
         };
-        let mut key = Vec::new();
         let bounds = world_bounds(geometry);
-        let signature = |scene: &GpuScene| {
-            let mut hash = std::collections::hash_map::DefaultHasher::new();
-            (std::ptr::from_ref(scene) as usize).hash(&mut hash);
-            scene
-                .sky_revision
-                .load(std::sync::atomic::Ordering::Relaxed)
-                .hash(&mut hash);
-            for b in &scene.batches {
-                b.indices.hash(&mut hash);
-            }
-            hash.finish()
-        };
-        for scene in geometry.scenes {
-            key.push(signature(scene));
-        }
-        for (scene, instances) in geometry.instances {
-            let mut hash = std::collections::hash_map::DefaultHasher::new();
-            signature(scene).hash(&mut hash);
-            for t in &instances.transforms {
-                for f in t.transform.to_cols_array().into_iter().chain(t.tint) {
-                    f.to_bits().hash(&mut hash);
-                }
-            }
-            for clip in &instances.clips {
-                for f in clip {
-                    f.to_bits().hash(&mut hash);
-                }
-            }
-            key.push(hash.finish());
-        }
+        // SkyExposure sorts these keys. Submission order alone must never
+        // restart a pending nine-direction rebuild.
+        let key = geometry
+            .scenes
+            .iter()
+            .map(|s| depth_key(s, None))
+            .chain(
+                geometry
+                    .instances
+                    .iter()
+                    .map(|(s, i)| depth_key(s, Some(i))),
+            )
+            .collect();
         // One direction of a new field a frame, into the pending maps; the
         // field changes only once all nine are drawn.
         let mut changed = false;
@@ -5065,28 +5425,10 @@ impl SceneRenderer {
                 multiview_mask: None,
             });
             pass.set_bind_group(0, &sky.group, &[offset]);
-            let mut items: Vec<(&GpuScene, &wgpu::Buffer, Range<u32>, bool)> = geometry
-                .scenes
-                .iter()
-                .map(|scene| (*scene, &self.identity_instance, 0..1, false))
-                .collect();
-            for (scene, instances) in geometry.instances {
-                for (j, _) in instances
-                    .transforms
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, t)| t.tint[3] == 1.0)
-                {
-                    items.push((
-                        scene,
-                        &instances.buffer,
-                        j as u32..j as u32 + 1,
-                        instances.clipped(),
-                    ));
-                }
-            }
             let mut bound = Bound::default();
-            for (scene, instance_buffer, range, cut) in items {
+            for (scene, instance_buffer, range, cut) in
+                geometry.depth_draws(&self.identity_instance)
+            {
                 if scene.vertex_count == 0
                     || scene.index_count == 0
                     || scene.bounds.is_some_and(|b| !aabb_visible(&planes, b))
@@ -5168,7 +5510,7 @@ impl SceneRenderer {
         occluders: ShadowCasters<'_>,
         map: ShadowCasters<'_>,
     ) {
-        self.render_view_shadows(encoder, 0, casters, occluders, map);
+        self.render_view_shadows(encoder, 0, casters, occluders, map, None);
     }
     /// The shadows `view` reads, drawn before its pass. View 0 draws the
     /// player's (sun cascades, lamps and map light cubes), which every view
@@ -5177,6 +5519,14 @@ impl SceneRenderer {
     /// layers as the player's, so it draws (and its pass records) before
     /// the player's do; the lamps stay the player's. Any other view draws
     /// nothing.
+    ///
+    /// `field_extents` is the instanced map geometry's whole-world extent
+    /// (the terrain fields'), in world space and independent of the eye:
+    /// the far map fit's box anchors to these instead of the eye-following
+    /// selection's extent, so the box - and the square its coverage fades
+    /// at - holds still wherever the eye is. None where the fields repeat
+    /// (infinite) or no instanced map draws; the fit then falls back to
+    /// snapping the selection's extent to a grid.
     pub fn render_view_shadows(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -5184,11 +5534,15 @@ impl SceneRenderer {
         casters: ShadowCasters<'_>,
         occluders: ShadowCasters<'_>,
         map: ShadowCasters<'_>,
+        field_extents: Option<(Vec3, Vec3)>,
     ) {
         let Some(cascades) = self.shadows.view_cascades(view) else {
             return;
         };
         let player = view == 0;
+        // The far layer and the kept cascades are the player's; the beat
+        // counts only those frames (see `shadow_debug`).
+        let debug_beat = player && shadow_debug() && shadow_debug_beat();
         let map_drawn =
             (!map.scenes.is_empty() || !map.instances.is_empty()) && !cascades.is_empty();
         if player && let Some(queue) = self.queue.borrow().as_ref() {
@@ -5225,6 +5579,15 @@ impl SceneRenderer {
             .iter()
             .copied()
             .filter(|s| s.bounds.is_none())
+            .collect();
+        // The scenes the far pages rasterize: the static casters (world
+        // bounds or a shadow extent: the chunks and any posed scene that
+        // casts), never the moving ones.
+        let page_scenes: Vec<&GpuScene> = casters
+            .scenes
+            .iter()
+            .copied()
+            .filter(|s| s.bounds.is_some() || s.shadow_extent.is_some())
             .collect();
         // Layer, tile, matrix, casters, bind group, pipelines, caster offset,
         // whether the tile (not its layer) is cleared first, and whether
@@ -5277,6 +5640,23 @@ impl SceneRenderer {
                 ),
                 _ => Vec::new(),
             };
+        if debug_beat && !uses.is_empty() {
+            let direct = uses
+                .iter()
+                .filter(|u| matches!(u, crate::kept_shadows::Use::Direct))
+                .count();
+            let redraws = uses
+                .iter()
+                .filter(|u| matches!(u, crate::kept_shadows::Use::Kept { redraw: Some(_) }))
+                .count();
+            eprintln!(
+                "shadow-debug: kept cascades: {} of {} kept, {} redrawing, {} direct",
+                uses.len() - direct,
+                uses.len(),
+                redraws,
+                direct
+            );
+        }
         let mut kept_cascades = 0;
         let mut kept_redraws = 0;
         for (index, used) in uses.iter().enumerate() {
@@ -5337,18 +5717,12 @@ impl SceneRenderer {
                     (layer, hash.finish())
                 });
                 extras.push(TargetExtra {
-                    footprint: if group == 1 {
-                        Footprints::of(
-                            cascade.view_projection,
-                            sun_casters,
-                            self.shadows.resolution(),
-                        )
-                    } else {
-                        None
-                    },
+                    limit_to_casters: group == 1
+                        && (!casters.scenes.is_empty() || !casters.instances.is_empty()),
                     scissor: None,
                     blit: from_kept.then_some(index),
                     keep,
+                    own_tile: false,
                 });
                 // Copied from the kept layer: only moving casters draw.
                 let casters = if from_kept {
@@ -5409,74 +5783,305 @@ impl SceneRenderer {
         // The map's identity this frame: its scenes' geometry and the
         // terrain instances' placement (the lamps' map faces, the Dynamic
         // light cubes and the far map layer are drawn from it once).
-        let map_key: Vec<usize> = if map_drawn && player {
-            map.scenes
-                .iter()
-                .flat_map(|s| {
-                    use std::hash::{Hash, Hasher};
-                    let mut hash = std::collections::hash_map::DefaultHasher::new();
-                    for batch in &s.batches {
-                        batch.indices.hash(&mut hash);
-                    }
-                    [
-                        std::ptr::from_ref::<GpuScene>(*s) as usize,
-                        hash.finish() as usize,
-                    ]
-                })
-                .chain(map.instances.iter().map(|(scene, instances)| {
-                    use std::hash::{Hash, Hasher};
-                    let mut hash = std::collections::hash_map::DefaultHasher::new();
-                    (std::ptr::from_ref(*scene) as usize).hash(&mut hash);
-                    for transform in &instances.transforms {
-                        for v in transform.transform.to_cols_array() {
-                            v.to_bits().hash(&mut hash);
+        let map_key = (map_drawn && player).then_some(map_signature as usize);
+        // The virtualized far layer: a world-anchored grid of cells, each
+        // resident cell one page - a 256^2 tile of the far layer packed by
+        // the tile machinery (`crate::far_tiles`). A receiver's page is a
+        // pure function of its world position, so coverage can never ride
+        // the eye or the sun, and every page fits its own cell, so texels
+        // stay uniform however far the eye looks. Two grids share the pool:
+        // static content pages on the fine grid, and the ground - whose
+        // terrain selection runs out to the fog's end and would want
+        // hundreds of fine cells - on a coarse grid with a reserved share
+        // of the pages, so distant ground keeps casting instead of piling
+        // up wants no budget can page. Pages redraw under a budget (nearest
+        // first) as content moves; a latched-sun step redraws every page at once.
+        // The pages rasterize the map and the static casters (the replicated
+        // bricks' chunks, when bricks cast); moving casters stay out, as
+        // UE's virtual shadow maps keep them out.
+        if player
+            && let Some(queue) = self.queue.borrow().as_ref()
+            && let Some(settings) = self.shadows.settings
+        {
+            // What the pages want, and what stands over each wanted cell.
+            // Static content wants fine cells at priority 0 (the chunks and
+            // the map's own scenes; unbounded extent-less scenes cast
+            // nothing); the terrain wants coarse cells at priority 1 - the
+            // ground's own tier, so a city-sized selection pages a handful
+            // of ground cells instead of starving the buildings. Both fold
+            // into both grids' versions and Y ranges: a ground page redraws
+            // when a build over or upwind of it changes.
+            let mut wanted: Vec<crate::far_tiles::FarWant> = Vec::new();
+            // Each contributor's identity, folded into every cell it stands
+            // over and every cell its shadow reaches downwind: a cell whose
+            // version matches its page's last draw keeps it, the rest redraw
+            // within the frame's budget.
+            let mut versions: std::collections::HashMap<crate::far_tiles::FarCell, u64> =
+                std::collections::HashMap::new();
+            // What stands over each cell, so the page fits its own depth
+            // range: a page never changes size with the sun alone.
+            let mut y_ranges: std::collections::HashMap<crate::far_tiles::FarCell, (f32, f32)> =
+                std::collections::HashMap::new();
+            // The latched sun the pages are fitted to, not the live one:
+            // the sweep below marks the cells a page's casters land on, so
+            // it must match the fit or a step's drift could leave a cell
+            // unfired. The sun's horizontal reach per unit of height: a
+            // caster's top shadows ground this far downwind of it, so its
+            // version folds into the cells its shadow lands on as well
+            // (capped, so a sun near the horizon cannot flood the grid).
+            let sun = self.shadows.far_sun;
+            let slant = (sun.x * sun.x + sun.z * sun.z).sqrt() / sun.y.abs().max(1e-4);
+            let downwind = Vec3::new(sun.x, 0.0, sun.z).normalize_or_zero();
+            // Static content nearer than `fine_distance` takes fine pages
+            // (sharp, near the eye - where cascades already cover, fine is
+            // redundant but harmless); beyond it, statics join the coarse
+            // tier with the ground: lower quality, but never vanish.
+            let eye = self.views[0].eye;
+            let fine_distance_sq =
+                crate::far_tiles::FAR_FINE_DISTANCE * crate::far_tiles::FAR_FINE_DISTANCE;
+            // Folds one contributor's world extent into the cells it touches
+            // on both grids: its footprint wanted on the grids `wants` names
+            // (bit 0 fine at priority 0, bit 1 coarse at priority 1), its Y
+            // range over every cell it touches, and its version folded once
+            // per grid over the footprint swept downwind by its height. The
+            // sweep always contains the footprint, so folding it there alone
+            // marks every cell the contributor's shadow lands on - itself
+            // included - exactly once; folding it over the footprint as well
+            // would XOR the same identity twice and cancel out, leaving a
+            // changed caster's own cells stale. When `is_static` is set, fine
+            // cells are only wanted within `fine_distance` of the eye; coarse
+            // cells are always wanted so distant statics keep casting on the
+            // coarse tier instead of disappearing.
+            let mut contribute =
+                |extent: (Vec3, Vec3), version: u64, wants: u8, is_static: bool| {
+                    let (lo, hi) = extent;
+                    let reach = (hi.y.max(0.0) * slant).min(1024.0);
+                    let swept = downwind * reach;
+                    let shadowed = (
+                        Vec3::new(lo.x.min(lo.x + swept.x), lo.y, lo.z.min(lo.z + swept.z)),
+                        Vec3::new(hi.x.max(hi.x + swept.x), hi.y, hi.z.max(hi.z + swept.z)),
+                    );
+                    let fine_filter =
+                        |cell: crate::far_tiles::FarCell| cell.distance_sq(eye) < fine_distance_sq;
+                    let filter: Option<&dyn Fn(crate::far_tiles::FarCell) -> bool> = is_static
+                        .then_some(&fine_filter as &dyn Fn(crate::far_tiles::FarCell) -> bool);
+                    let mut cells =
+                    |bounds: (Vec3, Vec3), level: u8, is_wanted: bool, priority: u8, folds: bool,
+                     filter: Option<&dyn Fn(crate::far_tiles::FarCell) -> bool>| {
+                        let Some((first, last)) =
+                            crate::far_tiles::far_cell_range(bounds, level)
+                        else {
+                            return;
+                        };
+                        let width = last.x - first.x + 1;
+                        let depth = last.z - first.z + 1;
+                        if width.saturating_mul(depth) > crate::far_tiles::FAR_WANTED_CAP as i32 {
+                            return;
                         }
+                        for x in first.x..=last.x {
+                            for z in first.z..=last.z {
+                                let cell = crate::far_tiles::FarCell::new(x, z, level);
+                                if filter.is_some_and(|f| !f(cell)) {
+                                    continue;
+                                }
+                                if folds {
+                                    *versions.entry(cell).or_insert(0) ^= version;
+                                }
+                                if is_wanted {
+                                    wanted.push(crate::far_tiles::FarWant { cell, priority });
+                                }
+                                let entry = y_ranges.entry(cell).or_insert((lo.y, hi.y));
+                                entry.0 = entry.0.min(lo.y);
+                                entry.1 = entry.1.max(hi.y);
+                            }
+                        }
+                    };
+                    if wants & 1 != 0 {
+                        cells((lo, hi), crate::far_tiles::FAR_FINE, true, 0, false, filter);
                     }
-                    hash.finish() as usize
-                }))
-                .collect()
-        } else {
-            Vec::new()
-        };
-        // The far map layer, drawn again only for a new map or sun.
-        if player && let Some(queue) = self.queue.borrow().as_ref() {
-            let bounds = map_drawn.then(|| world_bounds(map)).flatten();
-            if let (Some(matrix), Some(settings)) = (
-                self.shadows
-                    .far_map(queue, bounds, map_signature, caster_signature),
-                self.shadows.settings,
-            ) {
-                // The far layer redraws whenever its content moves (casters,
-                // map or sun) - a still frame keeps what it holds. The first
-                // pass clears it and draws the casters; the second loads that
-                // depth and adds the map surfaces on top: one combined
-                // whole-map shadow for everything past the last cascade
-                // (occluders stay out: they never cast).
-                let far_view = &self.shadows.layer_views[settings.far_layer() as usize];
+                    if wants & 2 != 0 {
+                        cells((lo, hi), crate::far_tiles::FAR_COARSE, true, 1, false, None);
+                    }
+                    cells(shadowed, crate::far_tiles::FAR_FINE, false, 0, true, None);
+                    cells(shadowed, crate::far_tiles::FAR_COARSE, false, 1, true, None);
+                };
+            // One scene's identity: its geometry and images, plus its
+            // instances' placement when instanced. A scene in both the
+            // casters and the map folds once, by its unique id.
+            let mut seen: std::collections::HashSet<u64> = std::collections::HashSet::new();
+            for scene in casters.scenes.iter().chain(map.scenes.iter()).copied() {
+                if !seen.insert(scene.unique) {
+                    continue;
+                }
+                if let Some(extent) = union_bounds(scene.bounds, scene.shadow_extent) {
+                    // Statics want fine near the eye, coarse everywhere:
+                    // distant statics keep casting on the coarse tier.
+                    contribute(extent, depth_key(scene, None), 3, true);
+                }
+            }
+            // The terrain ground: each instance's transformed extent (the
+            // transforms are translations), wanted on the ground's own
+            // coarse cells - the selection runs out to the fog's end, and
+            // coarse cells are the handful that can page it. The union of
+            // those transformed extents is the ground's coverage reach; the
+            // debug beat prints it, because on a repeating field that reach
+            // is the eye-following selection's edge - where the ground's
+            // baked fallback begins.
+            let mut selection: Option<(Vec3, Vec3)> = None;
+            let mut selection_skipped = 0usize;
+            for (scene, instances) in map.instances {
+                let Some(extent) = scene.shadow_extent else {
+                    selection_skipped += instances.transforms().len();
+                    continue;
+                };
+                // The scene's identity alone: the selection only translates
+                // the field's own mesh, so a cell's ground content is that
+                // same mesh wherever the copies stand. Folding the instances'
+                // revision - bumped whenever the eye moves the selection -
+                // would dirty every ground cell and redraw identical pages
+                // as the player walks.
+                let version = depth_key(scene, None);
+                for transform in &instances.transforms {
+                    let (min, max) = extent;
+                    let mut lo = Vec3::splat(f32::INFINITY);
+                    let mut hi = Vec3::splat(f32::NEG_INFINITY);
+                    for i in 0..8 {
+                        let p = transform.transform.transform_point3(Vec3::new(
+                            if i & 1 == 0 { min.x } else { max.x },
+                            if i & 2 == 0 { min.y } else { max.y },
+                            if i & 4 == 0 { min.z } else { max.z },
+                        ));
+                        lo = lo.min(p);
+                        hi = hi.max(p);
+                    }
+                    if debug_beat {
+                        selection = Some(match selection {
+                            None => (lo, hi),
+                            Some((alo, ahi)) => (alo.min(lo), ahi.max(hi)),
+                        });
+                    }
+                    // Ground always goes coarse; its tier is shared with
+                    // distant statics, ranked by distance from the eye.
+                    contribute((lo, hi), version, 2, false);
+                }
+            }
+            // A finite field's whole-world extent: wanted ground even where
+            // the eye-following selection has not reached yet.
+            if let Some(field) = field_extents {
+                contribute(field, 0, 2, false);
+            } else if map.instances.iter().any(|(scene, instances)| {
+                scene.shadow_extent.is_some() && !instances.transforms.is_empty()
+            }) {
+                // No field also has no finite extent. Only a repeating
+                // field needs the additional coarse cells around the eye.
+                // Extend to FAR_GROUND_DISTANCE so
+                // the coverage boundary sits past visible distance instead of
+                // riding the eye-following tile selection.
+                let ground_radius = crate::far_tiles::FAR_GROUND_DISTANCE;
+                let ground_extent = (
+                    Vec3::new(eye.x - ground_radius, -256.0, eye.z - ground_radius),
+                    Vec3::new(eye.x + ground_radius, 256.0, eye.z + ground_radius),
+                );
+                contribute(ground_extent, 0, 2, false);
+            }
+            let far_view = &self.shadows.layer_views[settings.far_layer() as usize];
+            let page_casters = ShadowCasters {
+                scenes: &page_scenes,
+                instances: &[],
+            };
+            let draws = self.shadows.plan_far_pages(
+                queue,
+                self.views[0].eye,
+                &wanted,
+                |cell| versions.get(&cell).copied().unwrap_or(0),
+                |cell| y_ranges.get(&cell).copied(),
+            );
+            if debug_beat {
+                // How many static scenes the redrawn pages would drop
+                // against their own fits' frusta - the distant-statics
+                // fault, counted rather than guessed. The pages carry no
+                // footprint, so the planes alone decide.
+                let mut culled = 0;
+                let mut total = 0;
+                for draw in &draws {
+                    let planes = frustum_planes(draw.matrix);
+                    total += page_scenes.iter().filter(|s| s.bounds.is_some()).count();
+                    culled += page_scenes
+                        .iter()
+                        .filter(|s| s.bounds.is_some_and(|b| !aabb_visible(&planes, b)))
+                        .count();
+                }
+                let (fine_wanted, coarse_wanted) = wanted.iter().fold((0, 0), |(f, c), w| {
+                    if w.cell.level == crate::far_tiles::FAR_FINE {
+                        (f + 1, c)
+                    } else {
+                        (f, c + 1)
+                    }
+                });
+                let tiles = self.shadows.far_tiles.borrow();
+                let (fine_resident, coarse_resident) =
+                    tiles.resident().fold((0, 0), |(f, c), (_, cell)| {
+                        if cell.level == crate::far_tiles::FAR_FINE {
+                            (f + 1, c)
+                        } else {
+                            (f, c + 1)
+                        }
+                    });
+                let resident = fine_resident + coarse_resident;
+                drop(tiles);
+                eprintln!(
+                    "shadow-debug: eye {:?} terrain sel {:?} (+{} copies with no extent), far pages: {} wanted ({} fine, {} coarse), {} resident ({} fine, {} coarse), {} redrawing, versions {}, culled {}/{} static scenes",
+                    self.views[0].eye,
+                    selection.map(|(lo, hi)| (lo.x, lo.z, hi.x, hi.z)),
+                    selection_skipped,
+                    wanted.len(),
+                    fine_wanted,
+                    coarse_wanted,
+                    resident,
+                    fine_resident,
+                    coarse_resident,
+                    draws.len(),
+                    versions.len(),
+                    culled,
+                    total,
+                );
+            }
+            for draw in &draws {
+                // The caster pass draws the static casters into the page's
+                // own tile, clearing just the tile first; the map pass loads
+                // that depth and draws the whole map on top: one combined
+                // shadow for everything past the last cascade (occluders
+                // stay out: they never cast).
                 targets.push((
                     far_view,
-                    None,
-                    matrix,
-                    casters,
+                    Some(draw.tile),
+                    draw.matrix,
+                    page_casters,
                     &self.shadows.caster_group,
                     &self.shadows.pipelines,
-                    crate::shadow::ShadowMaps::far_offset(),
-                    false,
+                    crate::shadow::ShadowMaps::far_offset(draw.slot),
+                    true,
                     false,
                 ));
-                extras.push(TargetExtra::default());
+                extras.push(TargetExtra {
+                    own_tile: true,
+                    ..Default::default()
+                });
                 targets.push((
                     far_view,
-                    None,
-                    matrix,
+                    Some(draw.tile),
+                    draw.matrix,
                     map,
                     &self.shadows.caster_group,
                     &self.shadows.pipelines,
-                    crate::shadow::ShadowMaps::far_offset(),
+                    crate::shadow::ShadowMaps::far_offset(draw.slot),
                     false,
                     true,
                 ));
-                extras.push(TargetExtra::default());
+                extras.push(TargetExtra {
+                    own_tile: true,
+                    ..Default::default()
+                });
             }
         }
         // Everything before is the sun's (casters, occluders, map layer).
@@ -5508,7 +6113,7 @@ impl SceneRenderer {
             // The lamps' map faces: drawn once per lamp slot while the map
             // stays, with only its surfaces (as the map layer), so they tell
             // whether a lamp's light reaches a point past the map's own walls.
-            let stale_map = self.shadows.stale_map_faces(&map_key);
+            let stale_map = self.shadows.stale_map_faces(map_key.as_slice());
             // The Dynamic mode's light cubes: the view of the map's surfaces from
             // every recovered map light. Same-projector geometry refreshes keep
             // their previous runtime results available until replacement faces draw.
@@ -5518,9 +6123,11 @@ impl SceneRenderer {
                 .iter()
                 .map(|l| Some((l.position, l.outer)))
                 .collect();
-            let (stale_cubes, cubes_ready) =
-                self.shadows
-                    .stale_cube_faces(&map_key, &cube_lights, CUBE_FACES_PER_FRAME);
+            let (stale_cubes, cubes_ready) = self.shadows.stale_cube_faces(
+                map_key.as_slice(),
+                &cube_lights,
+                CUBE_FACES_PER_FRAME,
+            );
             if let Some(queue) = self.queue.borrow().as_ref() {
                 for &(light, face, matrix) in &stale_cubes {
                     self.shadows.set_cube_matrix(queue, light, face, matrix);
@@ -5669,7 +6276,6 @@ impl SceneRenderer {
                 // occluder layer draws only the static scenes over some
                 // caster, inside the casters' rectangle.
                 let extra = extras.get(target);
-                let footprint = extra.and_then(|e| e.footprint.as_ref());
                 if let Some((layer, key)) = extra.and_then(|e| e.keep) {
                     let mut kept_layers = self.shadows.kept_layers.borrow_mut();
                     if kept_layers.get(&layer) == Some(&key) {
@@ -5680,12 +6286,26 @@ impl SceneRenderer {
                     }
                     kept_layers.insert(layer, key);
                 }
+                // Computing footprints projects every caster. Kept layers
+                // and empty occluder sets need none of that work.
+                let footprints = if extra.is_some_and(|e| e.limit_to_casters) {
+                    Footprints::of(matrix, sun_casters, self.shadows.resolution())
+                } else {
+                    None
+                };
+                let footprint = footprints.as_ref();
                 // Kept faces share layers with other kept faces: never clear
                 // a whole layer under them. A view already cleared this frame
                 // keeps its content - a later target on the same layer (the
                 // far map's second pass, or another tile of it) loads over
-                // what drew before.
-                let load = if clear_tile || cleared.contains(&(view as *const _)) {
+                // what drew before. A target drawing one tile of a shared
+                // layer (a far page) never whole-clears it: the clear
+                // pipeline below erases just the tile, and the layer's other
+                // tiles keep their pages.
+                let load = if extra.is_some_and(|e| e.own_tile)
+                    || clear_tile
+                    || cleared.contains(&(view as *const _))
+                {
                     wgpu::LoadOp::Load
                 } else {
                     cleared.push(view as *const _);
@@ -5733,25 +6353,6 @@ impl SceneRenderer {
                 // binds skipped.
                 // Instances cut by a clip plane draw opaque batches through
                 // the cut pipeline; the rest stay depth only.
-                let mut items: Vec<(&GpuScene, &wgpu::Buffer, Range<u32>, bool)> = Vec::new();
-                for &scene in casters.scenes {
-                    items.push((scene, &self.identity_instance, 0..1, false));
-                }
-                for &(scene, instances) in casters.instances {
-                    // Fading copies stop casting once they turn translucent.
-                    let solid = instances.transforms.iter().all(|t| t.tint[3] == 1.);
-                    let cut = instances.clipped();
-                    if !instances.is_empty() && solid {
-                        items.push((scene, &instances.buffer, 0..instances.len() as u32, cut));
-                    } else {
-                        for (i, transform) in instances.transforms.iter().enumerate() {
-                            if transform.tint[3] == 1. {
-                                let range = i as u32..i as u32 + 1;
-                                items.push((scene, &instances.buffer, range, cut));
-                            }
-                        }
-                    }
-                }
                 let mut bound = Bound::default();
                 let mut draws = 0;
                 // Opaque runs of pooled chunks, drawn per block with one
@@ -5761,7 +6362,7 @@ impl SceneRenderer {
                     &wgpu::Buffer,
                     wgpu::util::DrawIndexedIndirectArgs,
                 )> = Vec::new();
-                for (scene, buffer, range, cut) in items {
+                for (scene, buffer, range, cut) in casters.depth_draws(&self.identity_instance) {
                     // A pose can hide every object (the spear's `fire`
                     // sequence while it is thrown); wgpu panics on slicing
                     // the empty buffers.
@@ -5774,7 +6375,10 @@ impl SceneRenderer {
                     {
                         continue;
                     }
-                    let indirect = scene.slot.is_some() && range == (0..1) && !cut;
+                    let indirect = scene.slot.is_some()
+                        && buffer == &self.identity_instance
+                        && range == (0..1)
+                        && !cut;
                     // Adjacent opaque batches (a chunk's coalesced materials)
                     // share one draw; masked batches bind their material.
                     let mut run: Option<Range<u32>> = None;
@@ -6204,7 +6808,7 @@ impl SceneRenderer {
             if instances.is_empty() {
                 continue;
             }
-            let all_opaque = instances.transforms.iter().all(|t| t.tint[3] == 1.);
+            let all_opaque = matches!(instances.opaque.as_slice(), [run] if run.start == 0 && run.end == instances.len() as u32);
             // Opaque instance ranges already use one cheap draw: do not split
             // them or rebuild/upload geometry. Blended placements are sorted
             // separately, so reject offscreen ones before building those draws.
@@ -6280,6 +6884,11 @@ impl SceneRenderer {
                 }
             }
         }
+        order.retain(|d| {
+            d.scene.vertex_count != 0
+                && d.scene.index_count != 0
+                && (!mask_only || (d.blend == 0 && !d.scene.material_modes[d.batch.material].2))
+        });
         order.sort_by(|a, b| {
             let sky_a = a.scene.material_modes[a.batch.material].2;
             let sky_b = b.scene.material_modes[b.batch.material].2;
@@ -6324,11 +6933,6 @@ impl SceneRenderer {
                 .into_iter()
                 .filter_map(|i| translucent[i].take()),
         );
-        order.retain(|d| {
-            d.scene.vertex_count != 0
-                && d.scene.index_count != 0
-                && (!mask_only || (d.blend == 0 && !d.scene.material_modes[d.batch.material].2))
-        });
         // Preserve the completed global transparency order, then combine only
         // adjacent ascending instance ranges of the exact same draw. Faded
         // scatter can otherwise submit thousands of identical one-instance
@@ -6476,7 +7080,9 @@ impl SceneRenderer {
             let (scene, batch) = (draw.scene, draw.batch);
             let pipeline = if mask_only {
                 &mask_pipelines.as_ref().expect("mask pass")[pipeline_of(draw) % 2]
-            } else if let Some(pipeline) = self.ready_pipeline(view.modern, pipeline_of(draw)) {
+            } else if let Some(pipeline) =
+                self.ready_pipeline(view.lighting_slot, pipeline_of(draw))
+            {
                 pipeline
             } else {
                 // Still compiling on a worker: nothing is drawn with it until it is.
@@ -6601,6 +7207,127 @@ pub fn create_depth_samples(
 mod tests {
     use super::*;
 
+    // Catches shader edits (sun_shadows.wgsl included) that would otherwise
+    // only fail at pipeline creation when the game starts.
+    #[test]
+    fn the_scene_shaders_validate() {
+        use wgpu::naga;
+        for variant in [
+            include_str!("scene.wgsl"),
+            include_str!("scene_original.wgsl"),
+            include_str!("scene_specialized.wgsl"),
+            include_str!("scene_original_specialized.wgsl"),
+        ] {
+            let module =
+                naga::front::wgsl::parse_str(&super::scene_shader_source(variant)).expect("parses");
+            naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::empty(),
+            )
+            .validate(&module)
+            .expect("validates");
+        }
+    }
+
+    fn shadow_test_vertex(position: [f32; 3]) -> SceneVertex {
+        SceneVertex {
+            position,
+            ..bytemuck::Zeroable::zeroed()
+        }
+    }
+    fn shadow_test_batch(range: Range<u32>, material: usize) -> MeshBatch {
+        MeshBatch {
+            indices: range,
+            material,
+            center: [0.0; 3],
+            zone: None,
+        }
+    }
+    // The modes `noted_modes` records: an opaque surface, a blended sea, a
+    // sky-box background and a masked surface.
+    fn shadow_test_modes() -> Vec<MaterialMode> {
+        vec![
+            (0, false, false, false, 0),
+            (1, false, false, false, 1),
+            (0, false, true, false, 0),
+            (0, false, false, true, 0),
+        ]
+    }
+
+    // The far pages fit their boxes to what the passes draw, so the extent
+    // must skip exactly the batches they skip: blended and sky/cloud. A sky
+    // box or a sea stretching the fits coarsens the pages' texels until
+    // distant shadows smear away.
+    #[test]
+    fn the_shadow_extent_skips_what_no_shadow_pass_draws() {
+        let vertices = vec![
+            shadow_test_vertex([-1.0, 0.0, -1.0]),
+            shadow_test_vertex([2.0, 3.0, 1.0]),
+            shadow_test_vertex([-900.0, -50.0, -900.0]),
+            shadow_test_vertex([900.0, 500.0, 900.0]),
+            shadow_test_vertex([-1200.0, -10.0, -1200.0]),
+            shadow_test_vertex([1200.0, 0.0, 1200.0]),
+        ];
+        let indices: Vec<u32> = (0..vertices.len() as u32).collect();
+        let batches = vec![
+            shadow_test_batch(0..2, 0),
+            shadow_test_batch(2..4, 2),
+            shadow_test_batch(4..6, 1),
+        ];
+        let modes = shadow_test_modes();
+        let bricks = Some((Vec3::new(-1.2, -0.2, -1.2), Vec3::new(2.2, 3.2, 1.2)));
+        assert_eq!(
+            shadow_vertex_extent(&vertices, &indices, &batches, &modes),
+            bricks
+        );
+        // Per batch the sky box and the sea hold nothing; their union is the
+        // bricks alone.
+        let per = batch_shadow_extents(&vertices, &indices, &batches, &modes);
+        assert_eq!(per, vec![bricks, None, None]);
+        assert_eq!(union_shadow_extents(&per), bricks);
+        // A scene of nothing but sky and sea casts no shadow anywhere, so it
+        // has no shadow extent and must not stretch anyone's fit.
+        let only_sky_and_sea = vec![shadow_test_batch(2..4, 2), shadow_test_batch(4..6, 1)];
+        assert_eq!(
+            shadow_vertex_extent(&vertices, &indices, &only_sky_and_sea, &modes),
+            None
+        );
+    }
+
+    // Masked batches write depth through their alpha test - the shadow passes
+    // draw them, so they cast and belong in the extent.
+    #[test]
+    fn masked_batches_stay_in_the_shadow_extent() {
+        let vertices = vec![
+            shadow_test_vertex([-4.0, 0.0, -4.0]),
+            shadow_test_vertex([4.0, 8.0, 4.0]),
+        ];
+        let indices = vec![0, 1];
+        let batch = shadow_test_batch(0..2, 3);
+        let modes = shadow_test_modes();
+        assert!(shadow_batch(&modes, &batch));
+        assert_eq!(
+            shadow_vertex_extent(&vertices, &indices, &[batch], &modes),
+            Some((Vec3::new(-4.2, -0.2, -4.2), Vec3::new(4.2, 8.2, 4.2)))
+        );
+    }
+
+    // A side with no extent (a sky-only map scene, a map without static
+    // casters) must not erase the other's: the far fit would lose its whole
+    // box and with it every distant shadow.
+    #[test]
+    fn union_bounds_keeps_the_side_that_is_there() {
+        let a = Some((Vec3::splat(-1.0), Vec3::splat(1.0)));
+        let b = Some((Vec3::new(0.5, 0.5, 0.5), Vec3::new(3.0, 2.0, 4.0)));
+        assert_eq!(
+            union_bounds(a, b),
+            Some((Vec3::new(-1.0, -1.0, -1.0), Vec3::new(3.0, 2.0, 4.0)))
+        );
+        assert_eq!(union_bounds(a, None), a);
+        assert_eq!(union_bounds(None, b), b);
+        assert_eq!(union_bounds(None, None), None);
+    }
+
     #[test]
     fn a_body_keeps_the_scene_sun_under_its_room_light_or_takes_a_zones_suns() {
         let at = SceneTransform::default();
@@ -6613,8 +7340,14 @@ mod tests {
             sun_mask: 0,
             scene_sun: true,
         };
-        assert_eq!(at.record(KEEP_ALL, Some(room)).light, [0.3, 0.2, 0.1, -1.0]);
-        assert_eq!(at.record(KEEP_ALL, Some(room)).reach, [40.0, 1.0, 2.0, 3.0]);
+        assert_eq!(
+            at.record(KEEP_ALL, Some(room), [0.; 2]).light,
+            [0.3, 0.2, 0.1, -1.0]
+        );
+        assert_eq!(
+            at.record(KEEP_ALL, Some(room), [0.; 2]).reach,
+            [40.0, 1.0, 2.0, 3.0]
+        );
         let zone = ActorLight {
             scene_sun: false,
             sun_first: 2,
@@ -6623,10 +7356,13 @@ mod tests {
             ..room
         };
         assert_eq!(
-            at.record(KEEP_ALL, Some(zone)).light,
+            at.record(KEEP_ALL, Some(zone), [0.; 2]).light,
             [0.3, 0.2, 0.1, 2.0 + 256.0 * 3.0 + 65536.0 * 5.0]
         );
-        assert_eq!(at.record(KEEP_ALL, None).light, [0.0, 0.0, 0.0, -1.0]);
+        assert_eq!(
+            at.record(KEEP_ALL, None, [0.; 2]).light,
+            [0.0, 0.0, 0.0, -1.0]
+        );
     }
 
     #[test]

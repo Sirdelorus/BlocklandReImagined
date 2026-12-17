@@ -11,21 +11,38 @@ use bri_sim::session::{Session, ToolCatalog};
 use glam::Vec3;
 use std::path::Path;
 
-/// Music-brick loop ids declared by the audio pack.
-fn audio_music(audio: &std::path::Path) -> Result<Vec<String>> {
+/// Music-brick loop ids and display names declared by the audio pack, as
+/// the client's wrench lists them (the key after `music-brick:`), then the
+/// drop-in tracks of the content root's `addons/music` folder, which join as the
+/// client's own host lists them.
+fn audio_music(content_root: &Path, audio: &std::path::Path) -> Result<Vec<(String, String)>> {
     let manifest: serde_json::Value =
         serde_json::from_slice(&std::fs::read(audio.join("manifest.json"))?)?;
-    Ok(manifest["triggers"]
+    let mut out: Vec<(String, String)> = manifest["triggers"]
         .as_array()
         .context("Missing audio triggers")?
         .iter()
-        .filter(|t| {
-            t["key"]
-                .as_str()
-                .is_some_and(|k| k.starts_with("music-brick:"))
+        .filter_map(|t| {
+            let name = t["key"].as_str()?.strip_prefix("music-brick:")?;
+            Some((
+                t["sound"].as_str()?.to_string(),
+                name.replace('_', " ").trim().to_string(),
+            ))
         })
-        .filter_map(|t| t["sound"].as_str().map(str::to_string))
-        .collect())
+        .collect();
+    let scan = bri_package::music_folder::scan(
+        content_root,
+        &bri_package::music_folder::pack_managed(&manifest),
+    );
+    for problem in &scan.problems {
+        eprintln!("Music folder {}: {}", problem.relative, problem.reason);
+    }
+    for track in &scan.tracks {
+        if !out.iter().any(|(have, _)| have == &track.id) {
+            out.push((track.id.clone(), track.name.clone()));
+        }
+    }
+    Ok(out)
 }
 fn audio_event_sounds(audio: &std::path::Path) -> Result<Vec<String>> {
     let manifest: serde_json::Value =
@@ -116,8 +133,9 @@ fn load_packages_in(
     let avatar_dir = role("avatar")?;
     let audio_dir = role("audio")?;
     let weapons_dir = role("weapons")?;
-    let item_presentation_dir = role("item_presentation")?;
-    let vehicles_dir = role("vehicles")?;
+    // Merged pack: item presentation shares the weapons directory when its role is absent.
+    let item_presentation_dir = role("item_presentation").unwrap_or_else(|_| weapons_dir.clone());
+    let vehicles_dir = role("vehicles").ok();
     let events_dir = role("events")?;
     // Hash before loading simulation so missing/corrupt packages fail before a
     // socket is opened or server state is written.
@@ -136,8 +154,13 @@ fn load_packages_in(
         part.verify_assets(&abs)?;
         vehicle_parts.push((dir, part));
     }
-    let (vehicle_pack, vehicle_notes) =
-        bri_vehicles::Pack::load(vehicles_dir.join("vehicles.json"))?.merge(vehicle_parts);
+    // The hollowed base vehicles stub was removed 2026-12-15: with no
+    // package filling the role, the host's pack is the Add-Ons' merged.
+    let vehicle_base = match vehicles_dir {
+        Some(dir) => bri_vehicles::Pack::load(dir.join("vehicles.json"))?,
+        None => bri_vehicles::Pack::empty(),
+    };
+    let (vehicle_pack, vehicle_notes) = vehicle_base.merge(vehicle_parts);
     vehicle_pack.validate()?;
     let brick_extras = content_identity::brick_catalog_providers(content_root, packages)?;
     // Add-On bricks are named, printed and wrenched like base ones.
@@ -175,8 +198,16 @@ fn load_packages_in(
         .collect();
     let bot_kinds = content_identity::bot_kinds(content_root, packages)?;
     // What a Vehicle Spawn brick may hold, as the game's own host offers it.
+    // Add-On loops marked `music` join the game's own, as V21's wrench
+    // listed every music datablock a loaded Add-On brought.
+    let mut music = audio_music(content_root, &audio_dir)?;
+    for (id, name) in weapons.pack.music_loops() {
+        if !music.iter().any(|(have, _)| have == &id) {
+            music.push((id, name));
+        }
+    }
     tools.install_special(
-        audio_music(&audio_dir)?,
+        music.iter().map(|(id, _)| id.clone()),
         vehicle_pack
             .definitions
             .iter()
@@ -184,6 +215,7 @@ fn load_packages_in(
             .map(|d| d.id.clone())
             .chain(bot_kinds.iter().map(|k| k.id.clone())),
     )?;
+    tools.sound_names = music.into_iter().collect();
     // Add-On scripts run as they do in a game the client hosts; one broken
     // Add-On is left out and reported.
     let (server, problems) =
@@ -260,6 +292,8 @@ fn load_packages_in(
             overrides: None,
         }),
         bot_overrides: None,
+        // A dedicated server's rules can load world saves from its content.
+        world_saves: Some(content_root.to_path_buf()),
     };
     let hosted = setup.hosted(&map.simulation.state().map_id)?;
     let unresolved_items = map.unresolved_items;
@@ -549,9 +583,14 @@ mod tests {
     /// in a game the client hosts: it lists the maps and loads one.
     #[test]
     fn a_dedicated_server_changes_maps() -> Result<()> {
-        use bri_sim::map::LOADABLE_MAPS;
         let scratch = bri_content::testing::ScratchDir::new("dedicated-change-map")?;
-        let (slate, bedroom) = (LOADABLE_MAPS[3], LOADABLE_MAPS[0]);
+        // The synthetic root names its rooms by the v20 mission ids saves
+        // and rules still use. bri_net cannot see the client's test list,
+        // so the two ids this test needs are literals here.
+        let (slate, bedroom) = (
+            "v20/add-ons/map_slate/slate.mis",
+            "v20/add-ons/map_bedroom/bedroom.mis",
+        );
         crate::testing::write_root(scratch.path(), &[slate, bedroom])?;
         let set = PackageSet::load_root(scratch.path())?;
         let world = crate::map_content::blank_world(

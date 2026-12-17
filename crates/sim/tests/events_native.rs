@@ -9,6 +9,8 @@ use glam::Vec3;
 use rapier3d::prelude::*;
 use std::{collections::BTreeMap, path::Path};
 
+mod common;
+
 fn json(path: &Path) -> anyhow::Result<serde_json::Value> {
     Ok(serde_json::from_slice(&std::fs::read(path)?)?)
 }
@@ -50,15 +52,38 @@ fn vanilla_save_events_install_and_run() -> anyhow::Result<()> {
     let effects = serde_json::from_value(json(
         &bri_package::testing::pack_dir(&content, "effects").join("effects.json"),
     )?)?;
-    let materials = serde_json::from_value(json(
-        &bri_package::testing::pack_dir(&content, "brick_materials").join("brick-materials.json"),
-    )?)?;
+    // The merged materials: the base bundle with every Add-On's print
+    // packs after it (the C4 move, 2026-12-15, took the stock prints out
+    // of the base `brick-materials.json`).
+    let materials = common::merged_materials();
     let weapons = bri_weapons::Pack::from_json(&std::fs::read(
         bri_package::testing::pack_dir(&content, "weapons").join("weapons.json"),
     )?)?;
-    let vehicles = bri_vehicles::Pack::load(
-        bri_package::testing::pack_dir(&content, "vehicles").join("vehicles.json"),
-    )?;
+    // The hollowed base vehicles stub was removed 2026-12-15: merge the
+    // Add-On providers, base first when one still fills the role.
+    let set = bri_package::packages::PackageSet::load_root(&content)?;
+    let vehicles = match set.role("vehicles") {
+        Ok(entry) => {
+            let dir = bri_package::packages::package_dir(&content, entry)?;
+            bri_vehicles::Pack::load(dir.join("vehicles.json"))?
+        }
+        Err(_) => bri_vehicles::Pack::empty(),
+    };
+    let mut vehicle_parts = Vec::new();
+    for p in set.packages.iter().filter(|p| p.role.is_none()) {
+        let Ok(dir) = bri_package::packages::package_dir(&content, p) else {
+            continue;
+        };
+        let file = dir.join("assets/vehicles.json");
+        if !file.is_file() {
+            continue;
+        }
+        vehicle_parts.push((
+            format!("{}/assets", p.dir),
+            bri_vehicles::Pack::load(&file)?,
+        ));
+    }
+    let vehicles = vehicles.merge(vehicle_parts).0;
     let mut totals = BTreeMap::<String, usize>::new();
     let mut worlds = 0;
     for entry in std::fs::read_dir(bri_package::testing::pack_dir(&content, "worlds"))? {

@@ -90,6 +90,7 @@ fn definitions() -> Definitions {
                 collision,
                 shape,
                 indestructible: false,
+                terrain: false,
                 special: Default::default(),
                 reflection: None,
                 link: None,
@@ -412,15 +413,16 @@ fn bot_game() -> Game {
 fn bot_game_with(add_ons: Arc<Catalog>) -> Game {
     let mut g = Game::with_add_ons(bot_world(), add_ons);
     // Bricks spawn bots alongside vehicles, so the session needs a vehicle
-    // pack; the Steel Ball Kit's is at hand.
+    // pack; the Steel Ball's is at hand.
     g.s.set_vehicle_pack(
-        bri_vehicles::Pack::load(showcase().join("steel-ball-kit/assets/vehicles.json")).unwrap(),
+        bri_vehicles::Pack::load(showcase().join("steel-ball/content/assets/vehicles.json"))
+            .unwrap(),
         Vec::new(),
     )
     .unwrap();
     g.s.set_bot_kinds(
         bri_sim::bot_kind::BotPack::from_json(include_bytes!(
-            "../../../packages/blockhead_bot/assets/bots.json"
+            "../../../packages/bot_blockhead/assets/bots.json"
         ))
         .unwrap()
         .bots,

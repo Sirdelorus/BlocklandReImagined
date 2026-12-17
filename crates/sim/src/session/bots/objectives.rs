@@ -355,6 +355,10 @@ pub(super) struct View {
     pub board: Option<(u64, u8)>,
     pub held: Option<ObjectRef>,
     pub drive: Option<(u64, u8)>,
+    pub launch: Option<Vec3>,
+    pub exit: Option<Vec3>,
+    pub next_launch: Option<Vec3>,
+    pub lookahead: [Option<Vec3>; bri_package_runtime::bot_objectives::MAX_ROAD_PREVIEW],
     pub move_while_waiting: bool,
     pub enemy: Option<OwnerId>,
     pub enemy_evidence: Option<Knowledge>,
@@ -393,6 +397,10 @@ impl View {
             board: None,
             held: None,
             drive: None,
+            launch: None,
+            exit: None,
+            next_launch: None,
+            lookahead: Default::default(),
             move_while_waiting: false,
             enemy: None,
             enemy_evidence: None,
@@ -455,7 +463,7 @@ impl Step {
         } else {
             self.executor.view(session, bot)?
         };
-        view.waiting = self.waiting.is_some();
+        view.waiting |= self.waiting.is_some();
         view.shared = self.team.is_some();
         if view.waiting
             && matches!(&self.executor,Executor::Physical(action)
@@ -472,7 +480,7 @@ impl Step {
         let view = self.view(session, bot)?;
         let committed = match &self.executor {
             Executor::Package(action) => action.carrying(session, bot),
-            Executor::Place(action) => action.committed(session),
+            Executor::Place(action) => view.drive.is_some() || action.committed(session),
             _ => view
                 .held
                 .is_some_and(|held| session.held_by(bot) == Some(held)),
@@ -592,11 +600,24 @@ impl GroundingBudget {
     }
 }
 
+/// Remember where the car stopped, not a timeout that would make an
+/// unchanged run-up seem worth repeating.
+#[derive(Clone, Debug)]
+pub(super) struct SpentRunUp {
+    pub vehicle: u64,
+    pub at: Vec3,
+    pub length: f32,
+    pub revision: u64,
+}
+
 /// A step that failed, with the game, round and team it was tried in: one
 /// entry a step (`PartialEq` is by its action), forgotten when it lapses
 /// or its context goes.
 #[derive(Clone, Debug)]
 struct FailedAction {
+    // A spent run-up can be attempted again after the road changes or
+    // the vehicle has moved. The assignment already keys the round and leg.
+    run_up: Option<SpentRunUp>,
     action_id: String,
     cause: Cause,
     executor: Executor,
@@ -604,9 +625,20 @@ struct FailedAction {
     round: u64,
     team: Option<bri_minigames::TeamId>,
 }
+impl FailedAction {
+    fn matches(&self, id: &str, cause: &Cause) -> bool {
+        // A mode can reuse an offer id for another vehicle or road leg.
+        // Only the same assignment inherits a failed drive.
+        let assignment = |origin: &Cause| match origin {
+            Cause::Place(place) => place.drive_assignment(),
+            _ => None,
+        };
+        self.action_id == id && assignment(&self.cause) == assignment(cause)
+    }
+}
 impl PartialEq for FailedAction {
     fn eq(&self, other: &Self) -> bool {
-        self.action_id == other.action_id
+        self.matches(&other.action_id, &other.cause)
     }
 }
 /// Steps it remembers failing, at most.
@@ -748,13 +780,15 @@ impl State {
             step.deadline = step.deadline.saturating_add(elapsed);
         }
     }
-    /// A step it was after failed (timed out, made no progress) and is
-    /// cooling down before it is tried again: the objective is still
-    /// offered, so it does not walk all the way home meanwhile.
+    /// Travel to the destination starts with a new distance measurement.
+    pub(super) fn boarded(&mut self) {
+        self.approach.clear();
+    }
     /// Between steps (see `paused`).
     pub(super) fn between_steps(&self) -> bool {
         self.step.is_none() && self.paused
     }
+    /// A failed step is cooling down while the objective is still offered.
     pub(super) fn pursuing(&self) -> bool {
         self.step.is_none() && !self.failed.is_empty()
     }
@@ -767,27 +801,45 @@ impl State {
         tick >= self.next
             && (self.step.is_none()
                 || self.step.as_ref().is_some_and(|step| {
-                    matches!(&step.executor, Executor::Place(action) if action.stamp.is_guard())
+                    matches!(&step.executor, Executor::Place(action) if action.stamp.refreshable())
                 }))
     }
     pub(super) fn fail(&mut self, tick: u64, reason: &'static str) {
-        self.fail_for(tick, reason, APPROACH_TIMEOUT * 2);
+        self.fail_for(tick, reason, APPROACH_TIMEOUT * 2, None);
     }
     /// A route attempt failed, not the action's rules or capabilities.
     /// Reaching a destination can work after a local replan; blacklisting
     /// delivery for a minute makes a carrier abandon it to chase enemies.
     pub(super) fn navigation_failed(&mut self, tick: u64, reason: &'static str) {
-        self.fail_for(tick, reason, UNREACHED_TICKS);
+        self.fail_for(tick, reason, UNREACHED_TICKS, None);
         // Revisit alternatives on the ordinary planning cadence, while the
         // failed approach is still excluded. Waiting until its exclusion
         // expires makes the same cheaper unreachable action win every turn.
         self.next = tick.saturating_add(REPLAN_TICKS);
     }
-    fn fail_for(&mut self, tick: u64, reason: &'static str, retry: u64) {
+    pub(super) fn spent_run_up(&self, vehicle: u64) -> bool {
+        self.failed
+            .iter()
+            .any(|f| f.run_up.as_ref().is_some_and(|r| r.vehicle == vehicle))
+    }
+
+    pub(super) fn run_up_failed(&mut self, tick: u64, run: SpentRunUp) {
+        self.fail_for(tick, "objective run-up exhausted", u64::MAX, Some(run));
+        self.next = tick.saturating_add(REPLAN_TICKS);
+    }
+
+    fn fail_for(
+        &mut self,
+        tick: u64,
+        reason: &'static str,
+        retry: u64,
+        run_up: Option<SpentRunUp>,
+    ) {
         self.paused = false;
         if let Some(step) = self.step.take() {
             self.failed.give_up(
                 FailedAction {
+                    run_up,
                     action_id: step.action_id,
                     cause: step.cause,
                     executor: step.executor,

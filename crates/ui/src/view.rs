@@ -76,6 +76,10 @@ pub struct NodeState {
     /// List items (ids) drawn in the warning colour: a row that needs the
     /// player's attention.
     pub flagged: Vec<i64>,
+    /// List items (ids) that cannot be picked or fired: drawn greyed out, a
+    /// click neither selects them nor fires events (Start Game's map list
+    /// when a mode plays on its own row).
+    pub disabled_items: Vec<i64>,
     /// A host texture drawn at the left of each list row, by row; the
     /// list's `columns` start after it.
     pub row_icons: Vec<Option<u64>>,
@@ -476,6 +480,7 @@ impl View {
                 popup_groups: HashMap::new(),
                 popup_aliases: HashMap::new(),
                 flagged: Vec::new(),
+                disabled_items: Vec::new(),
                 row_icons: Vec::new(),
                 text_color: None,
                 back: None,
@@ -654,6 +659,16 @@ impl View {
     }
     pub fn set_active(&mut self, id: NodeId, v: bool) {
         self.nodes[id].state.active = v;
+    }
+    /// The list's disabled rows (by item id); a click on one neither selects
+    /// it nor fires events, and its text draws greyed out.
+    pub fn set_disabled_items<I>(&mut self, id: NodeId, items: I)
+    where
+        I: IntoIterator<Item = i64>,
+    {
+        if let Some(n) = self.nodes.get_mut(id) {
+            n.state.disabled_items = items.into_iter().collect();
+        }
     }
     pub fn bool_value(&self, id: NodeId) -> bool {
         matches!(self.nodes[id].state.value, Value::Bool(true))
@@ -2011,6 +2026,18 @@ impl View {
                 // Join Server's ServerListProfile sets doFontOutline (black
                 // on black), but v20's text lists drew rows without it.
                 if dl.push_clip(cell) {
+                    let color = n
+                        .state
+                        .disabled_items
+                        .contains(item)
+                        .then_some(style.font_color_na.unwrap_or([128, 128, 128, 255]))
+                        .or_else(|| {
+                            n.state
+                                .flagged
+                                .contains(item)
+                                .then_some(WARNING)
+                                .or(n.state.text_color)
+                        });
                     self.draw_text_outlined(
                         pack,
                         dl,
@@ -2018,11 +2045,7 @@ impl View {
                         cell,
                         field,
                         Some(Justify::Left),
-                        n.state
-                            .flagged
-                            .contains(item)
-                            .then_some(WARNING)
-                            .or(n.state.text_color),
+                        color,
                         false,
                     );
                     dl.pop_clip();
@@ -2782,6 +2805,12 @@ impl View {
                 let rh = self.list_row_height(pack, t);
                 let i = ((y - r.y) / rh.max(1)) as usize;
                 if let Some((text, item)) = self.nodes[t].state.items.get(i).cloned() {
+                    // A disabled row (Start Game's map list greys out every
+                    // map but a mode's own): the click neither selects it nor
+                    // fires events.
+                    if self.nodes[t].state.disabled_items.contains(&item) {
+                        return;
+                    }
                     // A click on the row's check box toggles it at once and
                     // is never half of a double-click.
                     let check = self.list_check_column(t).filter(|&c| {

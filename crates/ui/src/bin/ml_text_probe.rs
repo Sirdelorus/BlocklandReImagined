@@ -19,7 +19,10 @@ fn server(text: &str) -> String {
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let pack_path = PathBuf::from(args.first().map_or("content/ui-pack-004", String::as_str));
+    let pack_path = PathBuf::from(
+        args.first()
+            .map_or("content/base/client/ui", String::as_str),
+    );
     let out = PathBuf::from(args.get(1).map_or("artifacts/ml-text", String::as_str));
     std::fs::create_dir_all(&out)?;
     let pack = Rc::new(Pack::load(&pack_path)?);

@@ -298,6 +298,8 @@ impl VehiclesWorld {
                     reversing: saved.reversing,
                     braking: saved.braking,
                     fire_held: saved.fire_held,
+                    last_horn: None,
+                    horn_held: false,
                     mounted_once: saved.mounted_once,
                     water_coverage: saved.water_coverage,
                     energy: saved.energy,

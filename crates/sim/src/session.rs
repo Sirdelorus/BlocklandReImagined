@@ -58,7 +58,9 @@ mod round_results;
 pub use round_results::RoundResult;
 mod connections;
 mod control;
-pub use control::{CameraView, ControlObject, OrbitBody, OrbitPoint, RulesCamera, SeatSince};
+pub use control::{
+    CameraView, ControlObject, LockedView, OrbitBody, OrbitPoint, RulesCamera, SeatSince,
+};
 pub mod camera_path;
 pub use camera_path::CameraPath;
 mod debris;
@@ -98,6 +100,7 @@ pub use grips::{body_grips, shape_grips};
 mod riding;
 pub use riding::{Ride, shape_mount_points};
 mod vehicles;
+pub(crate) use vehicles::VEHICLE_TAG;
 use vehicles::combat_input_burst;
 pub use vehicles::{
     DEFAULT_STEERING, SeatedPace, VehicleInfo, VehiclePose, actor_controls, carry_through_openings,
@@ -389,6 +392,8 @@ pub enum Command {
     Respawn,
     /// `serverCmdLight`.
     ToggleLight,
+    /// The client's own load has finished (shaders compiled, world rendered) and it can play: release the deferred world entry a served game held back for its player ([`Self::enter_loaded_world`]).
+    LoadComplete,
     /// A key pressed by a spectator: dead with their respawn held by a rule,
     /// or under a rules camera (`Observer::onTrigger`, and `serverCmdLight`
     /// for a spectator). The rules hear it (`on_observer`).
@@ -517,6 +522,7 @@ impl Command {
             | Command::Chat(_)
             | Command::Suicide
             | Command::Respawn
+            | Command::LoadComplete
             | Command::ObserverButton(_)
             | Command::MiniGame(_)
             | Command::SwitchSeat(_)
@@ -597,7 +603,11 @@ impl CopyPose {
     }
 }
 /// `ServerCmdShiftBrick`, `ServerCmdSuperShiftBrick` and
-/// `ServerCmdRotateBrick` play these on the builder's thread 3.
+/// `ServerCmdRotateBrick` play these on the builder's thread 3 - each one
+/// before it looks for a temp brick, so v20/v21 animate the hands even with
+/// no ghost out (and with a minigame's building off). `Plant` is what
+/// `ServerCmdPlantBrick` plays when there is no ghost to place: the animation
+/// and nothing else.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BuildGesture {
     ShiftUp,
@@ -608,6 +618,7 @@ pub enum BuildGesture {
     ShiftTowards,
     RotateCw,
     RotateCcw,
+    Plant,
 }
 impl BuildGesture {
     /// The v20 shift test order: z, then y, then x. `x` is away (+) or
@@ -642,6 +653,7 @@ impl BuildGesture {
             Self::ShiftTowards => "shiftTO",
             Self::RotateCw => "rotCW",
             Self::RotateCcw => "rotCCW",
+            Self::Plant => "plant",
         }
     }
 }
@@ -854,6 +866,8 @@ struct Peer {
     /// A transport client joined and has not sent a move yet: it is still loading the world, and nothing
     /// can hurt a player who is not there to see it ([`Session::join_client`]).
     awaiting_client: bool,
+    /// World entry settle deferred for this player until their client reports its own load finished (`Command::LoadComplete`): the carried value is the `rules_placed` that entry runs under and when they were held (tick). Bots enter at once and never set it.
+    pending_entry: Option<(bool, u64)>,
     last_input_tick: u64,
     /// The datablock a basketball shot swapped for `BallShootPlayer`.
     sport_datablock: Option<crate::archetype::ArchetypeId>,
@@ -918,6 +932,9 @@ struct Peer {
     /// The point a rule has this player's camera circle
     /// (`ControlObject::Point`).
     orbit: Option<control::OrbitPoint>,
+    /// The view a rule has locked this player's camera to (`lock_camera`)
+    /// (`ControlObject::Locked`).
+    locked: Option<control::LockedView>,
     /// `%client.lastF8Time`: when an admin teleport last moved this player.
     last_drop_tick: Option<u64>,
     tutorial: tutorial::Progress,
@@ -948,6 +965,9 @@ struct Peer {
     thread_timers: Vec<ThreadTimer>,
     /// v20's splash arming and `inLiquid` exit-sound state.
     water: crate::water::SplashState,
+    /// How much of the body sits in water or other liquid (0 to 1): set on
+    /// each tick's walk step; riders and held bodies report dry.
+    liquid: f32,
     /// A rule's `setLookLimits` for this body: `[down, up]` look
     /// positions its arms and head follow.
     look_limits: Option<[f32; 2]>,
@@ -1020,6 +1040,7 @@ impl Peer {
             last_sequence: 0,
             last_move_sequence: 0,
             awaiting_client: false,
+            pending_entry: None,
             last_input_tick: tick,
             sport_datablock: None,
             chosen_body: None,
@@ -1040,14 +1061,18 @@ impl Peer {
             use_held: None,
             thread_timers: Vec::new(),
             water: Default::default(),
+            liquid: 0.0,
             look_limits: None,
             respawn_ms: None,
             path: None,
             orbit: None,
+            locked: None,
             avatar,
         }
     }
 }
+/// A client that never reports its load finished still enters: v20 spawned them whatever their machine was doing. Sixty seconds at 120 ticks per second.
+const LOAD_ENTRY_FALLBACK_TICKS: u64 = 120 * 60;
 /// `serverCmdActivateStuff`'s 320 ms repeat window at 120 ticks per second.
 const ACTIVATE_REPEAT_TICKS: u64 = 38;
 /// Chat talks for 50 ms per character: 6 ticks at 120 ticks per second.
@@ -1105,9 +1130,17 @@ pub struct Session {
     package_snapshots: std::sync::atomic::AtomicU64,
     spawn_points: Vec<Vec3>,
     spawn_seed: u64,
+    /// One-time spawn-brick assignments for a minigame's start/reset wave:
+    /// each member is assigned a distinct brick from a shuffled list, which
+    /// is re-shuffled and cycled when there aren't enough bricks for
+    /// everyone. `pick_spawn` consumes an owner's assignment once; normal
+    /// respawns never consult it.
+    spawn_wave_assignments: BTreeMap<OwnerId, BrickId>,
     /// Whether `SaveBuild` answers `Accepted` and leaves the build for
     /// `take_deferred_save` (the host loop finishes it off the tick).
     deferred_saves: bool,
+    /// A served game holds each player's world entry until their client reports its own load finished (`Command::LoadComplete`); direct joins (tests, replays) enter at once.
+    hold_entries: bool,
     deferred_save: Option<DeferredSave>,
     private_notices: VecDeque<(OwnerId, Notice)>,
     /// When each builder no longer here left (for the Public Domain Timeout).
@@ -1206,6 +1239,9 @@ pub struct Session {
     lan_host: bool,
     /// The save being loaded brick batch by brick batch.
     loading: Option<Box<build_load::Loading>>,
+    /// Where a rule's `load_world_save` reads its saves from (the host's
+    /// content root); without one rules cannot load world saves at all.
+    world_save_root: Option<std::path::PathBuf>,
     /// Admin `/timeScale` (`setTimeScale`), 0.2 to 2.
     time_scale: f32,
     trust: trust::TrustBook,
@@ -1313,8 +1349,10 @@ impl Session {
             package_snapshots: std::sync::atomic::AtomicU64::new(0),
             spawn_points: Vec::new(),
             spawn_seed: 0x9E37_79B9_7F4A_7C15,
+            spawn_wave_assignments: BTreeMap::new(),
             private_notices: VecDeque::new(),
             deferred_saves: false,
+            hold_entries: false,
             deferred_save: None,
             abandoned_at: BTreeMap::new(),
             cleared_bricks_at: BTreeMap::new(),
@@ -1369,6 +1407,7 @@ impl Session {
             voice_muted_principals: BTreeSet::new(),
             lan_host: false,
             loading: None,
+            world_save_root: None,
             time_scale: 1.0,
             trust: Default::default(),
             map_list: Vec::new(),
@@ -1396,6 +1435,11 @@ impl Session {
     pub fn set_lan_host(&mut self, lan: bool) {
         self.lan_host = lan;
         self.refresh_trust();
+    }
+    /// Where a rule's `load_world_save` reads its saves from (the host's
+    /// content root). Without one rules cannot load world saves at all.
+    pub fn set_world_save_root(&mut self, root: std::path::PathBuf) {
+        self.world_save_root = Some(root);
     }
     pub fn simulation(&self) -> &Simulation {
         &self.simulation
@@ -1793,11 +1837,25 @@ impl Session {
             tick,
         );
         peer.clan = clan;
+        // A served game holds a player's entry until their client reports its own load finished (`Command::LoadComplete`): spawning them now would put them in a world they cannot see yet. Bots have no loading client and enter at once, as do direct joins (tests, replays).
+        let held = !is_bot && self.hold_entries;
+        if held {
+            peer.pending_entry = Some((rules_placed, tick));
+        }
         self.peers.insert(owner, peer);
+        if held {
+            // V21 created no player before the client's load was done: the
+            // embodied placeholder waits held out of the world instead of
+            // hanging or falling at its drop point until the entry lands
+            // (#472).
+            self.hold_pending_body(owner, tick);
+        }
         // A fresh join replaces the dropped connection it took the number from.
         self.departed.remove(&owner);
         self.abandoned_at.remove(&owner);
-        self.enter_world(owner, rules_placed)?;
+        if !held {
+            self.enter_world(owner, rules_placed)?;
+        }
         if !is_bot {
             self.greet(owner, &name, role, trusted_host, greeting);
         }
@@ -1816,10 +1874,15 @@ impl Session {
         if !is_bot {
             self.packages_joined(owner);
         }
-        self.join_server_game(owner)?;
+        // A held player enters the server's game (and any held minigame) when their client reports `Command::LoadComplete`; everyone else does it now. The music list is presentation only and goes out either way.
+        if !held {
+            self.join_server_game(owner)?;
+            if !is_bot {
+                self.restore_held_minigame(owner);
+            }
+        }
         if !is_bot {
             self.notify_music_tracks(owner);
-            self.restore_held_minigame(owner);
         }
         Ok(())
     }
@@ -2250,29 +2313,158 @@ impl Session {
             }
         };
         let tick = self.simulation.state().tick;
-        self.peers.insert(
+        // A served game holds a resuming player's entry until their client reports its own load finished (`Command::LoadComplete`), as on join: their machine reloads the whole world.
+        let held = self.hold_entries;
+        let mut peer = Peer::fresh(
+            player,
             owner,
-            Peer::fresh(
-                player,
-                owner,
-                role.is_admin(),
-                name.clone(),
-                principal,
-                combat,
-                avatar,
-                tick,
-            ),
+            role.is_admin(),
+            name.clone(),
+            principal,
+            combat,
+            avatar,
+            tick,
         );
+        if held {
+            peer.pending_entry = Some((false, tick));
+        }
+        self.peers.insert(owner, peer);
         self.departed.remove(&owner);
         self.abandoned_at.remove(&owner);
-        self.enter_world(owner, false)?;
+        if held {
+            // As on join: their machine reloads the whole world, and the
+            // placeholder waits held out of it until then (#472).
+            self.hold_pending_body(owner, tick);
+        }
+        if !held {
+            self.enter_world(owner, false)?;
+        }
         self.announce(owner, "connected.", "ClientJoinSound");
         self.refresh_trust();
         self.packages_joined(owner);
-        self.join_server_game(owner)?;
+        // A held player enters the server's game (and any held minigame) when their client reports `Command::LoadComplete`; everyone else does it now. The music list is presentation only and goes out either way.
+        if !held {
+            self.join_server_game(owner)?;
+            self.restore_held_minigame(owner);
+        }
         self.notify_music_tracks(owner);
-        self.restore_held_minigame(owner);
         Ok(())
+    }
+    /// The body [`Session::embody`] placed for a peer whose entry is deferred
+    /// ([`Peer::pending_entry`]) waits held out of the world until the entry
+    /// lands: v21 created no player before the client's load was done, and
+    /// this is the nearest state — not drawn (`Vitals::held`), not simulated
+    /// (the step loop's held branch), not collided with (corpse, non-solid).
+    /// [`Session::release_pending_body`] undoes it when a gameless host's
+    /// entry lands; a game takes the player in as it likes -- respawned
+    /// fresh, or held again by its own join rules.
+    fn hold_pending_body(&mut self, owner: OwnerId, tick: u64) {
+        let Some(peer) = self.peers.get_mut(&owner) else {
+            return;
+        };
+        peer.combat.alive = false;
+        peer.combat.health = 0.0;
+        peer.combat.held = true;
+        peer.combat.death = None;
+        peer.combat.died_tick = tick;
+        peer.combat.respawn_tick = tick;
+        // Cleared from the start: the corpse timeout would otherwise put a
+        // death puff where the placeholder waits (#472).
+        peer.combat.corpse_cleared = true;
+        peer.player.set_corpse(&mut self.simulation.physics, true);
+        peer.player.set_solid(&mut self.simulation.physics, false);
+        peer.discard_inputs();
+        // A fresh peer controls no locked view; the placeholder answers to
+        // no one until the entry lands.
+        peer.control = ControlObject::Corpse;
+    }
+    /// The entry has landed and no game has taken the deferred player in:
+    /// the embodied body becomes the living player v21's `spawnPlayer` would
+    /// have made, where the entry teleport already placed it (#472). The
+    /// exact inverse of [`Session::hold_pending_body`], back to the embodied
+    /// defaults `combat_connect` joined with. A game that took the player in
+    /// spawns or holds it itself and never reaches this.
+    fn release_pending_body(&mut self, owner: OwnerId) {
+        let max = self.max_health(owner);
+        let tick = self.simulation.state().tick;
+        let Some(peer) = self.peers.get_mut(&owner) else {
+            return;
+        };
+        peer.combat.alive = true;
+        peer.combat.health = max;
+        peer.combat.held = false;
+        // No death on the pose timeline, and a body whose animation starts
+        // now: `spawn_tick` names the body every client draws.
+        peer.combat.died_tick = 0;
+        peer.combat.respawn_tick = 0;
+        peer.combat.spawn_tick = tick;
+        peer.combat.corpse_cleared = false;
+        peer.player.set_corpse(&mut self.simulation.physics, false);
+        peer.player.set_solid(&mut self.simulation.physics, true);
+        // `spawnPlayer` hands control back to the new body.
+        peer.control = ControlObject::Player;
+    }
+    /// The deferred world entry a held player ([`Peer::pending_entry`]) gets when their client reports its own load finished: the spawn teleport and poof, then the server's game and any held minigame. Idempotent — a duplicate report (or the fallback racing one) enters them once.
+    pub fn enter_loaded_world(&mut self, owner: OwnerId) -> Result<()> {
+        let Some((rules_placed, _held_at)) = self
+            .peers
+            .get_mut(&owner)
+            .context("Unknown connection")?
+            .pending_entry
+            .take()
+        else {
+            return Ok(());
+        };
+        if let Err(error) = (|| {
+            // Their machine has loaded: they are as vulnerable as anyone.
+            self.peers
+                .get_mut(&owner)
+                .context("Unknown connection")?
+                .awaiting_client = false;
+            self.enter_world(owner, rules_placed)?;
+            self.join_server_game(owner)?;
+            self.restore_held_minigame(owner);
+            // V21 spawned a client with no mini-game as a living player the
+            // moment its load was done. A game takes the deferred player in
+            // as it likes -- spawned, or held again until its round starts --
+            // and keeps them; a host running no game leaves the placeholder
+            // waiting, so the entry lands it a body instead (#472).
+            let player = self.peers.get(&owner).map(|p| p.combat.player);
+            let in_game = player
+                .and_then(|player| self.minigames.player(player).ok())
+                .is_some_and(|p| p.game.is_some());
+            let waiting = self.peers.get(&owner).is_some_and(|p| p.combat.held);
+            if !in_game && waiting {
+                self.release_pending_body(owner);
+            }
+            Ok(())
+        })() {
+            // Leave them held for another minute (not the next tick), so a
+            // failing entry does not log every tick.
+            if let Some(peer) = self.peers.get_mut(&owner) {
+                peer.pending_entry = Some((rules_placed, self.simulation.state().tick));
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
+    /// A held player whose client never reported its load finished still enters, so a stuck loader cannot sit out the game forever.
+    fn release_stale_entries(&mut self, tick: u64) {
+        let stale = self
+            .peers
+            .iter()
+            .filter(|(_, peer)| {
+                peer.pending_entry.is_some_and(|(_, held_at)| {
+                    tick.saturating_sub(held_at) >= LOAD_ENTRY_FALLBACK_TICKS
+                })
+            })
+            .map(|(&owner, _)| owner)
+            .collect::<Vec<_>>();
+        for owner in stale {
+            if let Err(error) = self.enter_loaded_world(owner) {
+                eprintln!("Player {owner}: load entry fallback failed: {error:#}");
+            }
+        }
     }
     /// Queue one client input. Each input drives exactly one motor tick, so the
     /// client's prediction replays the same sequence the server simulates.
@@ -2333,6 +2525,10 @@ impl Session {
     /// The save the last `SaveBuild` left for the caller to finish.
     pub fn take_deferred_save(&mut self) -> Option<DeferredSave> {
         self.deferred_save.take()
+    }
+    /// Hold each player's world entry until their client reports its own load finished (`Command::LoadComplete`), as a served game does: v20-V21 spawned a player only once their game had loaded, not while their machine was still compiling shaders. A report that never comes still enters them on the session's fallback tick, so a stuck loader cannot sit out the game forever.
+    pub fn hold_entries(&mut self) {
+        self.hold_entries = true;
     }
     pub fn saved_world(&self) -> bri_world::World {
         let mut world = self.simulation.state().clone();
@@ -2503,6 +2699,11 @@ impl Session {
         if self.arrivals.contains_key(&owner) {
             return self.arrival_command(owner, command);
         }
+        // Their machine has loaded; release the deferred entry (a no-op when they already entered). It bypasses the admission checks below on purpose: a held player is not "in" the world in any of those senses yet.
+        if matches!(command, Command::LoadComplete) {
+            let _ = self.enter_loaded_world(owner);
+            return Ok(Reply::Accepted);
+        }
         if let Command::Admin(request) = &command {
             ensure!(
                 aim.is_none(),
@@ -2652,6 +2853,7 @@ impl Session {
         }
         match command {
             Command::Admin(_) => unreachable!("handled by the authenticated admin branch above"),
+            Command::LoadComplete => unreachable!("released at the top of the dispatch"),
             Command::DropTool { slot } => {
                 self.drop_tool(owner, slot, direction)?;
                 Ok(Reply::Accepted)
@@ -2674,10 +2876,10 @@ impl Session {
                 Ok(Reply::Accepted)
             }
             Command::WeaponTrigger { down } => {
-                // A release ends a gun-seat hold too, wherever the press was.
-                if !down {
-                    self.vehicles.set_fire(owner, false);
-                }
+                // While mounted the trigger is also the vehicle's: a gunless
+                // seat's rider honks (v21's SpeedKart) instead of only
+                // shooting. A release ends any hold, wherever the press was.
+                self.vehicles.set_fire(owner, down);
                 ensure!(!down || peer.combat.alive, "Dead players cannot fire");
                 // With nothing in hand (a tool switch an Add-On refused, or
                 // one not yet mounted) the trigger is the empty-hand one.
@@ -2864,6 +3066,7 @@ impl Session {
                             ControlObject::Path
                                 | ControlObject::Observer
                                 | ControlObject::Point
+                                | ControlObject::Locked
                                 | ControlObject::Orbit { .. }
                         )
                     ),
@@ -2905,8 +3108,22 @@ impl Session {
                 Ok(Reply::Accepted)
             }
             Command::TreasureStatus => {
-                self.treasure_status(owner)?;
-                Ok(Reply::Accepted)
+                // The client sends `/treasureStatus` here by name; an
+                // Add-On that declares its own `/treasureStatus` (the
+                // treasure chest rules) answers instead of the engine's
+                // native count.
+                let typed = PackageCommand {
+                    package: String::new(),
+                    command: "treasurestatus".into(),
+                    args: Vec::new(),
+                };
+                match self.resolve_typed_command(typed) {
+                    Ok(request) => self.run_command(owner, request, direction, false),
+                    Err(_) => {
+                        self.treasure_status(owner)?;
+                        Ok(Reply::Accepted)
+                    }
+                }
             }
             Command::BrickHand(mut hand) => {
                 // Taking bricks in hand is equipping (an Add-On's packaged
@@ -2977,7 +3194,7 @@ impl Session {
                 }
             }
             Command::LoadBuild { build, ownership } => {
-                let bricks = self.start_build_load(owner, *build, ownership)?;
+                let bricks = self.start_build_load(owner, None, *build, ownership)?;
                 Ok(Reply::Loaded { bricks })
             }
             Command::Wand => {
@@ -3172,10 +3389,18 @@ impl Session {
                 if self.package_use_object(owner, eye, direction, reach, hit.map(|(_, d)| d)) {
                     return Ok(Reply::Activated(None));
                 }
+                // V21's ActivateStuff also reaches the hole bots a Use click
+                // points at; their `onBotActivated` rows run.
+                self.activate_hole_bots(owner, eye, direction, reach);
                 let hit = hit
                     .filter(|(_, distance)| *distance <= reach)
                     .map(|(brick, _)| brick);
+                // An Add-On's rules may take the brick's activation first
+                // (the treasure chest's): one that does skips the native
+                // special handling and the brick's `onActivate` rows, as
+                // v20's `OnActivate` override took them.
                 if let Some(brick) = hit
+                    && !self.package_brick_activate(owner, brick)
                     && self.special_activate(owner, brick)?
                 {
                     self.fire_input(brick, "onActivate", Some(owner));
@@ -3303,6 +3528,7 @@ impl Session {
             self.refresh_trust();
         }
         self.fire_thread_timers(tick);
+        self.release_stale_entries(tick);
         // Each system contains its own failure: the rest of the tick still
         // runs and every failure is reported together at the end.
         let mut failures = Vec::new();
@@ -3338,6 +3564,8 @@ impl Session {
             .collect();
         let mut riding = Vec::new();
         for (&owner, peer) in self.peers.iter_mut() {
+            // A rider or held body reports dry; the walk step below overwrites.
+            peer.liquid = 0.0;
             let on_vehicle = self.vehicles.is_mounted(owner);
             let on_player = self.riding.is_riding(owner);
             if !peer.combat.alive || on_vehicle || on_player {
@@ -3489,6 +3717,7 @@ impl Session {
                 }
                 let height = crate::water::body_height(state, peer.player.tuning());
                 let deepest = crate::water::deepest(&liquids, state.feet, height);
+                peer.liquid = deepest.map_or(0.0, |(_, c)| c);
                 let speed = Vec3::from(state.velocity).length();
                 let moved = Vec3::from(state.feet) != before;
                 if let Some(crossing) =

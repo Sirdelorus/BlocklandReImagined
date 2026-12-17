@@ -9,7 +9,7 @@ inheritance and indexed fields, supports the required uiName overrides, and
 reports skipped conditional declarations and unknown fields. It never executes
 TorqueScript. Source/effective declarations remain separate provenance.
 
-Canonical conversion: `content/effects-pass-004`: 13 lights,119 particles,
+Canonical conversion: `content/base/effects-pass-004`: 13 lights,119 particles,
 120 emitters (102 with UI names),18 original texture files,76 source hashes,
 zero conversion errors. Texture filenames are hashes; the original PNG/JPEG
 bytes are unchanged. Reports retain ignored fields rather than silently claiming
@@ -17,8 +17,8 @@ that they run. Glow-paint alpha2 required widening the native HDR color bound;
 it is preserved instead of clamped to1.
 
 ```
-cargo run -p bri-convert --release --bin effect_bundle -- "<v20-root>" .research/v20-dso/server/scripts/allGameScripts-Vanilla.cs docs/vanilla-inventory.json content/effects-pass-004
-cargo run -p bri-convert --release --bin import_saves -- "<v20-root>/saves" content/stock-catalog-004/stock-catalog.json content/worlds-pass-004 content/effects-pass-004/effects.json
+cargo run -p bri-convert --release --bin effect_bundle -- "<v20-root>" .research/v20-dso/server/scripts/allGameScripts-Vanilla.cs docs/vanilla-inventory.json content/base/effects-pass-004
+cargo run -p bri-convert --release --bin import_saves -- "<v20-root>/saves" content/base/stock-catalog-004/stock-catalog.json content/base/worlds-pass-006 content/base/effects-pass-004/effects.json
 ```
 
 Use new output paths when repeating these commands. Effect binding resolves all

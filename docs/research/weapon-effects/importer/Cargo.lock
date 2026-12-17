@@ -234,6 +234,7 @@ dependencies = [
  "bri-console",
  "bri-content",
  "bri-gltf",
+ "bri-package",
  "bytemuck",
  "glam",
  "image",

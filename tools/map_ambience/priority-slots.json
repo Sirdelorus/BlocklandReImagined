@@ -6,77 +6,77 @@
       "key": "bedroom-day-indoor",
       "editable_file": "Bedroom-Day-Indoor.wav",
       "source_key": "room",
-      "map": "v20/add-ons/map_bedroom/bedroom.mis",
+      "map": "map_bedroom:map/map_bedroom",
       "environment": "interior"
     },
     {
       "key": "bedroom-day-outdoor",
       "editable_file": "Bedroom-Day-Outdoor.wav",
       "source_key": "dry-air",
-      "map": "v20/add-ons/map_bedroom/bedroom.mis",
+      "map": "map_bedroom:map/map_bedroom",
       "environment": "exterior"
     },
     {
       "key": "bedroom-night-indoor",
       "editable_file": "Bedroom-Night-Indoor.wav",
       "source_key": "room",
-      "map": "v20/add-ons/map_bedroomdark/bedroomdark.mis",
+      "map": "map_bedroomdark:map/map_bedroomdark",
       "environment": "interior"
     },
     {
       "key": "bedroom-night-outdoor",
       "editable_file": "Bedroom-Night-Outdoor.wav",
       "source_key": "dry-air",
-      "map": "v20/add-ons/map_bedroomdark/bedroomdark.mis",
+      "map": "map_bedroomdark:map/map_bedroomdark",
       "environment": "exterior"
     },
     {
       "key": "kitchen-day-indoor",
       "editable_file": "Kitchen-Day-Indoor.wav",
       "source_key": "room",
-      "map": "v20/add-ons/map_kitchen/kitchen.mis",
+      "map": "map_kitchen:map/map_kitchen",
       "environment": "interior"
     },
     {
       "key": "kitchen-day-outdoor",
       "editable_file": "Kitchen-Day-Outdoor.wav",
       "source_key": "dry-air",
-      "map": "v20/add-ons/map_kitchen/kitchen.mis",
+      "map": "map_kitchen:map/map_kitchen",
       "environment": "exterior"
     },
     {
       "key": "kitchen-night-indoor",
       "editable_file": "Kitchen-Night-Indoor.wav",
       "source_key": "room",
-      "map": "v20/add-ons/map_kitchendark/kitchendark.mis",
+      "map": "map_kitchendark:map/map_kitchendark",
       "environment": "interior"
     },
     {
       "key": "kitchen-night-outdoor",
       "editable_file": "Kitchen-Night-Outdoor.wav",
       "source_key": "dry-air",
-      "map": "v20/add-ons/map_kitchendark/kitchendark.mis",
+      "map": "map_kitchendark:map/map_kitchendark",
       "environment": "exterior"
     },
     {
       "key": "slate-outdoor",
       "editable_file": "Slate-Outdoor.wav",
       "source_key": "dry-air",
-      "map": "v20/add-ons/map_slate/slate.mis",
+      "map": "map_slate:map/map_slate",
       "environment": "exterior"
     },
     {
       "key": "slate-desert-outdoor",
       "editable_file": "Slate-Desert-Outdoor.wav",
       "source_key": "dry-air",
-      "map": "v20/add-ons/map_slate_desert/slatedesert.mis",
+      "map": "map_slate_desert:map/map_slate_desert",
       "environment": "exterior"
     },
     {
       "key": "slopes-outdoor",
       "editable_file": "Slopes-Outdoor.wav",
       "source_key": "cold-air",
-      "map": "v20/add-ons/map_slopes/slopes.mis",
+      "map": "map_slopes:map/map_slopes",
       "environment": "exterior"
     }
   ]

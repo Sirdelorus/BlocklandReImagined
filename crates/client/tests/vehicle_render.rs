@@ -88,7 +88,7 @@ fn render(
 }
 
 fn vehicles_render_with_wheels_and_paint(f: &VehicleFixture) -> Result<()> {
-    let mut assets = VehicleAssets::load(&f.dir)?;
+    let mut assets = f.assets()?;
     let gpu = gpu::turn().context("offscreen vehicle adapter")?;
     let mut renderer = SceneRenderer::new(&gpu.device, wgpu::TextureFormat::Rgba8UnormSrgb);
     let out = &f.out;
@@ -114,6 +114,8 @@ fn vehicles_render_with_wheels_and_paint(f: &VehicleFixture) -> Result<()> {
                 turret_broken: false,
                 scale: 1.0,
                 lights: false,
+                powered_off: false,
+                stereo: None,
             },
         )]
         .into();
@@ -188,7 +190,7 @@ fn vehicles_render_with_wheels_and_paint(f: &VehicleFixture) -> Result<()> {
 }
 
 fn riders_tilt_with_a_car_on_a_slope(f: &VehicleFixture) -> Result<()> {
-    let assets = VehicleAssets::load(&f.dir)?;
+    let assets = f.assets()?;
     let definition = f.car.as_str();
     let wheels = assets.definition(definition).context("car")?.wheels.len();
     let info = VehicleInfo {
@@ -200,6 +202,8 @@ fn riders_tilt_with_a_car_on_a_slope(f: &VehicleFixture) -> Result<()> {
         turret_broken: false,
         scale: 1.0,
         lights: false,
+        powered_off: false,
+        stereo: None,
     };
     // Nose up a 20 degree incline, heading 0.6 rad.
     let slope = glam::Quat::from_rotation_y(0.6) * glam::Quat::from_rotation_x(20f32.to_radians());
@@ -267,7 +271,7 @@ fn the_stock_weapons_have_six_debris_explosions() -> Result<()> {
 }
 
 fn every_explosion_debris_model_is_in_the_vehicle_pack(f: &VehicleFixture) -> Result<()> {
-    let assets = VehicleAssets::load(&f.dir)?;
+    let assets = f.assets()?;
     let debris = bri_weapons::debris::explosion_debris(&f.weapons);
     ensure!(!debris.is_empty(), "no debris explosions");
     for (explosion, spec) in debris {
@@ -292,7 +296,10 @@ fn authored_vehicle_presentation_offscreen() -> Result<()> {
     );
     let f = VehicleFixture::synthetic()?;
     let source_dir = path.to_string_lossy().into_owned();
-    let mut assets = VehicleAssets::load_with(&f.dir, &[(source_dir, path)])?;
+    // A single loaded pack carries no package stamps, and the review
+    // directory is absolute: the fixture's own directory serves as both
+    // roots (joining an absolute stamp ignores the content root).
+    let mut assets = VehicleAssets::load_with(&f.root, f.base.as_deref(), &[(source_dir, path)])?;
     let d = assets
         .pack()
         .definitions
@@ -348,6 +355,8 @@ fn authored_vehicle_presentation_offscreen() -> Result<()> {
             destroyed,
             turret_broken: false,
             lights: switched,
+            powered_off: false,
+            stereo: None,
         };
         let pose = VehiclePose {
             passage_frame: Default::default(),

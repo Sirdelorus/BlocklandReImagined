@@ -58,6 +58,7 @@ fn shop() -> PanelView {
                 selected: Some(0),
                 height: 100,
                 drag: false,
+                filter: None,
                 columns: vec![],
                 icons: vec![],
                 place: None,
@@ -231,6 +232,7 @@ fn backpack_and_chest() -> PanelView {
         selected: None,
         height: 80,
         drag: true,
+        filter: None,
         columns: vec![],
         icons: vec![],
         place: None,
@@ -252,6 +254,7 @@ fn backpack_and_chest() -> PanelView {
                 selected: None,
                 height: 40,
                 drag: false,
+                filter: None,
                 columns: vec![],
                 icons: vec![],
                 place: None,
@@ -441,6 +444,7 @@ fn menu() -> PanelView {
                 selected: None,
                 height: 80,
                 drag: false,
+                filter: None,
                 columns: vec![0, 100],
                 icons: vec![
                     Some(PanelPicture {
@@ -582,4 +586,52 @@ fn a_list_can_have_a_dark_field_and_its_own_text_colour() {
         v.node(scroll).state.back,
         Some(bri_ui::screens::rgba([0.05, 0.05, 0.05, 0.8]))
     );
+}
+
+#[test]
+fn a_field_filters_its_bound_list_and_a_pick_names_the_whole_row() {
+    let mut panel = shop();
+    // Bind the engraving field as the list's filter; a search starts empty.
+    let PanelItemView::List { filter, .. } = &mut panel.items[1] else {
+        panic!("the second item is the list")
+    };
+    *filter = Some("note".into());
+    let PanelItemView::Field { text, .. } = &mut panel.items[2] else {
+        panic!("the third item is the field")
+    };
+    text.clear();
+    let mut ui = ui();
+    ui.apply(UiUpdate::Panel(Some(panel)));
+    ui.update(0);
+    // Type into the field: only matching rows stand.
+    let i = ui
+        .dialogs
+        .iter()
+        .rposition(|s| s.id() == ScreenId::AddOnPanel)
+        .unwrap();
+    {
+        let (dialogs, core) = (&mut ui.dialogs, &mut ui.core);
+        let field = dialogs[i].view_mut().id("Panel_Field_note").unwrap();
+        dialogs[i].view_mut().focus = Some(field);
+        let mut out = Vec::new();
+        for c in "rif".chars() {
+            dialogs[i].view_mut().char(c, &mut out);
+        }
+        for ev in out {
+            dialogs[i].on_event(&ev, core);
+        }
+    }
+    // Typing is a client matter: the rules heard nothing.
+    assert!(actions(&mut ui).is_empty());
+    let v = view(&ui);
+    let list = v.id("Panel_List_stock").unwrap();
+    assert_eq!(v.node(list).state.items, vec![("Rifle $20".to_string(), 1)]);
+    // Picking the one visible row still names its place in the whole set.
+    ui.dialogs
+        .last_mut()
+        .unwrap()
+        .view_mut()
+        .select(list, Some(1));
+    event(&mut ui, "Panel_List_stock", EventKind::Changed);
+    assert_eq!(actions(&mut ui), [sent("stock", Some(1), "rif")]);
 }

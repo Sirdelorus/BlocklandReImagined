@@ -898,7 +898,7 @@ mod tests {
         // The Blockhead's bots.json sets only what SETTABLE allows, so its
         // other numbers are the code's.
         let pack = BotPack::from_json(include_bytes!(
-            "../../../packages/blockhead_bot/assets/bots.json"
+            "../../../packages/bot_blockhead/assets/bots.json"
         ))
         .unwrap();
         let shipped = &pack.bots[0];

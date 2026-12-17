@@ -45,6 +45,8 @@ struct Model {
     transforms: Vec<SceneTransform>,
     /// Each transform's cut (`crate::portal_view::Straddle`).
     clips: Vec<ClipPlane>,
+    /// Each instance's lamp lens glow `[headlamp, taillamp]`, 0 to 1.
+    lens_glows: Vec<[f32; 2]>,
 }
 
 pub struct VehicleAssets {
@@ -74,6 +76,13 @@ pub struct VehicleAssets {
     /// Each ramped lamp's current light, 0 to 1, by vehicle and lamp, and
     /// when they were last stepped.
     lamp_levels: BTreeMap<(u64, usize), f32>,
+    /// Each vehicle's lamp lens glow `[headlamp, taillamp]`, 0 to 1, from the
+    /// lamps' levels this frame (the next upload ramps its lenses with them).
+    lens_levels: BTreeMap<u64, [f32; 2]>,
+    /// The console log's last line per lamped vehicle: switch, brake,
+    /// reverse and jump held as bits, then the lens glow it produced.
+    /// A new line goes out only when one of them changes.
+    lamp_log: BTreeMap<u64, [f32; 6]>,
     lamp_clock: Option<std::time::Instant>,
 }
 struct BoundLamp {
@@ -130,6 +139,7 @@ struct SkinnedModel {
     instances: Option<GpuInstances>,
     transforms: Vec<SceneTransform>,
     clips: Vec<ClipPlane>,
+    lens_glows: Vec<[f32; 2]>,
     topology_dirty: bool,
     faulted: bool,
 }
@@ -147,6 +157,7 @@ impl SkinnedModel {
             instances: None,
             transforms: vec![],
             clips: vec![],
+            lens_glows: vec![],
             topology_dirty: true,
             faulted: false,
         }
@@ -242,12 +253,27 @@ fn posed<'a>(
 impl VehicleAssets {
     /// Load every declared model with its folder-local material textures.
     pub fn load(root: &Path) -> Result<Self> {
-        Self::load_with(root, &[])
+        // Base pack only: no merged package exists, so the content root is
+        // never consulted.
+        Self::load_with(root, Some(root), &[])
     }
     /// [`Self::load`] for the base pack merged with other packages' vehicles
-    /// (`content_identity::kind_providers`).
-    pub fn load_with(root: &Path, extras: &[(String, std::path::PathBuf)]) -> Result<Self> {
-        let root = root.canonicalize()?;
+    /// (`content_identity::kind_providers`). `content_root` is the content
+    /// directory the merged packages' stamped `dir`s are relative to;
+    /// `base` is the base pack's own directory, `None` when no package
+    /// fills the `vehicles` role (the hollowed base stub was removed
+    /// 2026-12-15) — every merged asset then carries its package's stamped
+    /// `dir`, so `content_root` alone resolves them and serves as the
+    /// never-consulted base root.
+    pub fn load_with(
+        content_root: &Path,
+        base: Option<&Path>,
+        extras: &[(String, std::path::PathBuf)],
+    ) -> Result<Self> {
+        let root = match base {
+            Some(base) => base.canonicalize()?,
+            None => content_root.to_path_buf(),
+        };
         let mut parts = Vec::new();
         for (dir, abs) in extras {
             let part = Pack::load(abs.join("vehicles.json")).with_context(|| {
@@ -258,14 +284,18 @@ impl VehicleAssets {
             })?;
             parts.push((dir.clone(), part));
         }
-        let (pack, _) = Pack::load(root.join("vehicles.json"))?.merge(parts);
+        let base = match base {
+            Some(_) => Pack::load(root.join("vehicles.json"))?,
+            None => Pack::empty(),
+        };
+        let (pack, _) = base.merge(parts);
         // An Add-On's texture or model that does not load is a cosmetic
         // fault (`crate::cosmetic`): blank paint, or the vehicle undrawn.
         let fault = |asset: &bri_vehicles::schema::Asset, error: anyhow::Error| -> Result<()> {
             match &asset.package {
                 Some(dir) => {
                     let label = bri_package::library::add_on_label(
-                        &bri_vehicles::asset_root(&root, asset),
+                        &bri_vehicles::asset_root(content_root, &root, asset),
                         dir,
                     );
                     crate::cosmetic::add_on_fault(&label, &asset.path, format!("{error:#}"));
@@ -277,7 +307,7 @@ impl VehicleAssets {
         let mut textures: BTreeMap<String, SceneImage> = BTreeMap::new();
         for asset in pack.assets.iter().filter(|a| a.kind == "texture") {
             let image = crate::items::checked_read(
-                &bri_vehicles::asset_root(&root, asset),
+                &bri_vehicles::asset_root(content_root, &root, asset),
                 &asset.path,
                 &asset.sha256,
                 16 << 20,
@@ -308,7 +338,7 @@ impl VehicleAssets {
             .context("Vehicle pack has no blank paint texture")?;
         // Gunners pitch their barrel with a `look` clip, as
         // `Player::updateLookAnimation` does from the head pitch.
-        let look_clips = bri_vehicles::muzzle::look_clips(&pack, &root)?;
+        let look_clips = bri_vehicles::muzzle::look_clips(content_root, &pack, &root)?;
         let gunner_models: Vec<String> = pack
             .definitions
             .iter()
@@ -323,7 +353,7 @@ impl VehicleAssets {
         let mut bodies = BTreeMap::new();
         for asset in pack.assets.iter().filter(|a| a.kind == "model") {
             let shape = crate::items::checked_read(
-                &bri_vehicles::asset_root(&root, asset),
+                &bri_vehicles::asset_root(content_root, &root, asset),
                 &asset.path,
                 &asset.sha256,
                 32 << 20,
@@ -408,11 +438,27 @@ impl VehicleAssets {
                 .contains(&asset.path)
                 .then(|| bri_vehicles::muzzle::look_clip(&look_clips, &shape))
                 .flatten();
+            // The lamp lens materials of every definition that draws this model:
+            // their surfaces glow in step with the vehicle's lamps.
+            let (mut head_lenses, mut tail_lenses) = (
+                std::collections::BTreeSet::new(),
+                std::collections::BTreeSet::new(),
+            );
+            for d in pack.definitions.iter().filter(|d| d.model == asset.path) {
+                if let Some(lens) = &d.lens_materials {
+                    for name in &lens.headlamp {
+                        head_lenses.insert(name.to_ascii_lowercase());
+                    }
+                    for name in &lens.taillamp {
+                        tail_lenses.insert(name.to_ascii_lowercase());
+                    }
+                }
+            }
             let mut insert = |key: String,
                               pose: &bri_content::animation::Pose,
                               textures: &[&SceneImage]|
              -> Result<()> {
-                let data = native_shape_scene(
+                let mut data = native_shape_scene(
                     &key,
                     &shape,
                     textures,
@@ -421,6 +467,22 @@ impl VehicleAssets {
                     Mat4::IDENTITY,
                     pose,
                 )?;
+                if !head_lenses.is_empty() || !tail_lenses.is_empty() {
+                    for m in &mut data.materials {
+                        // The scene names its materials `item/{model}/{material}`.
+                        let name = m
+                            .name
+                            .rsplit('/')
+                            .next()
+                            .unwrap_or(&m.name)
+                            .to_ascii_lowercase();
+                        if head_lenses.contains(&name) {
+                            m.headlamp_lens = true;
+                        } else if tail_lenses.contains(&name) {
+                            m.taillamp_lens = true;
+                        }
+                    }
+                }
                 let metal = metal_centre(&data);
                 models.insert(
                     key,
@@ -431,6 +493,7 @@ impl VehicleAssets {
                         instances: None,
                         transforms: Vec::new(),
                         clips: Vec::new(),
+                        lens_glows: Vec::new(),
                     },
                 );
                 Ok(())
@@ -601,6 +664,8 @@ impl VehicleAssets {
             sources,
             lamps,
             lamp_levels: BTreeMap::new(),
+            lens_levels: BTreeMap::new(),
+            lamp_log: BTreeMap::new(),
             lamp_clock: None,
         })
     }
@@ -618,6 +683,7 @@ impl VehicleAssets {
             .map_or(0., |before| (now - before).as_secs_f32().min(0.25));
         let mut out = Vec::new();
         let mut seen = std::collections::BTreeSet::new();
+        self.lens_levels.clear();
         for (id, info) in infos {
             if info.destroyed {
                 continue;
@@ -666,6 +732,19 @@ impl VehicleAssets {
                         *level
                     }
                 };
+                // The vehicle's lens glow follows its lamps: the driver's
+                // switch ramps the headlamp lenses; every other lamp (brake,
+                // reverse, always-on) ramps the taillamp lenses.
+                let glow = self.lens_levels.entry(*id).or_insert([0.; 2]);
+                match &lamp.activation {
+                    bri_vehicles::schema::LampActivation::Switch
+                    | bri_vehicles::schema::LampActivation::Driver => {
+                        glow[0] = glow[0].max(level);
+                    }
+                    _ => {
+                        glow[1] = glow[1].max(level);
+                    }
+                }
                 if level <= 0. {
                     continue;
                 }
@@ -693,8 +772,40 @@ impl VehicleAssets {
                     cone,
                 });
             }
+            // Console diagnostics (one line per change): the switch and the
+            // driver inputs that drive each lamp of this vehicle, then the
+            // lens glow they produced. Quiet while steady; it is how a
+            // vehicle's lamps are traced when they misbehave in play.
+            let glow = self.lens_levels.get(id).copied().unwrap_or([0.; 2]);
+            let state = [
+                f32::from(info.lights),
+                f32::from(frame.driver_braking),
+                f32::from(frame.driver_reversing),
+                f32::from(frame.driver_jump_held),
+                glow[0],
+                glow[1],
+            ];
+            let changed = self.lamp_log.get(id).is_none_or(|prev| {
+                (0..4).any(|i| prev[i] != state[i])
+                    || (prev[4] - state[4]).abs() > 0.02
+                    || (prev[5] - state[5]).abs() > 0.02
+            });
+            if changed {
+                self.lamp_log.insert(*id, state);
+                bri_console::echo(format!(
+                    "lamps {}: switch={} brake={} reverse={} jump={} lens [head {:.2} tail {:.2}]",
+                    info.definition,
+                    info.lights,
+                    frame.driver_braking,
+                    frame.driver_reversing,
+                    frame.driver_jump_held,
+                    glow[0],
+                    glow[1]
+                ));
+            }
         }
         self.lamp_levels.retain(|key, _| seen.contains(key));
+        self.lamp_log.retain(|id, _| infos.contains_key(id));
         out
     }
     pub fn driver_present(&self, info: &VehicleInfo) -> bool {
@@ -706,6 +817,35 @@ impl VehicleAssets {
     /// The loaded vehicle definitions, as the host's vehicle code takes them.
     pub fn pack(&self) -> &Pack {
         &self.pack
+    }
+    /// Diagnostics: each material of one model scene entry (by key), with its
+    /// lamp lens flags as bound at load time. Keys are the asset path and any
+    /// part keys derived from it.
+    pub fn model_lens_flags(&self, model: &str) -> Vec<(String, bool, bool)> {
+        self.models
+            .iter()
+            .filter(|(key, _)| key.as_str() == model || key.starts_with(model))
+            .flat_map(|(_, m)| {
+                m.data
+                    .materials
+                    .iter()
+                    .map(move |mat| (mat.name.clone(), mat.headlamp_lens, mat.taillamp_lens))
+            })
+            .collect()
+    }
+    /// Diagnostics only: mark every model material as a headlamp lens, so an
+    /// offscreen probe can tell whether the flag reaches the GPU parameters.
+    pub fn force_lens_flags(&mut self) {
+        for model in self.models.values_mut() {
+            for m in &mut model.data.materials {
+                m.headlamp_lens = true;
+            }
+        }
+    }
+    /// Diagnostics: the vehicle's lamp lens glow `[headlamp, taillamp]` from
+    /// its last `lamp_lights` step (zero when it has not stepped yet).
+    pub fn lens_level(&self, id: u64) -> [f32; 2] {
+        self.lens_levels.get(&id).copied().unwrap_or([0.; 2])
     }
     pub fn definition(&self, id: &str) -> Option<&Definition> {
         Some(&self.pack.definitions[*self.index.get(id)?])
@@ -751,6 +891,7 @@ impl VehicleAssets {
             Some(model) if transform.is_finite() => {
                 model.transforms.push(SceneTransform { transform, tint });
                 model.clips.push(KEEP_ALL);
+                model.lens_glows.push([0.; 2]);
                 true
             }
             _ => false,
@@ -847,6 +988,13 @@ pub struct VehicleFrame {
     pub wheel_suspension: Vec<f32>,
     pub wheel_rotation: Vec<f32>,
     pub wheel_contact: Vec<bool>,
+    /// Each wheel's spin in rad/s, rolling forward positive (from the
+    /// newest pose's [`bri_vehicles::TireState`]s): the client
+    /// reads it against the presented speed for the skid's slide along
+    /// the wheel, so a locking brake or a wheelspin squeals. Empty when
+    /// the pose carries no tyre state, and the slide reads across the
+    /// axle alone.
+    pub wheel_spin: Vec<f32>,
     pub turret_aim: [f32; 2],
     /// The driver is holding the jump input (from the newest pose).
     pub driver_jump_held: bool,
@@ -862,8 +1010,9 @@ pub struct ClientVehicles {
     driven: Option<Warp>,
     /// Server ticks at the last update: the clock animation threads run on.
     clock: f64,
-    /// The driven vehicle's predicted place (`set_predicted`).
-    predicted: Option<(u64, Vec3, Quat)>,
+    /// The driven vehicle's predicted place and steering wheel
+    /// (`set_predicted`).
+    predicted: Option<(u64, Vec3, Quat, f32)>,
     /// The openings vehicles pass through (`set_passages`).
     passages: Passages,
     /// The vehicles drawn part way through an opening this frame.
@@ -1110,13 +1259,18 @@ impl ClientVehicles {
             let predicted = self.predicted.filter(|(p, ..)| p == id);
             let frame = match server_tick {
                 // The vehicle this client drives, predicted: v20 runs the
-                // controlled object's moves on the client too.
+                // controlled object's moves on the client too. Its steering
+                // rides the prediction's own ticks like the body does: the
+                // replicated poses arrive in steps, and a steering wheel -
+                // or the driver's hands on it - sampled off them would
+                // turn in those steps, not with the render.
                 _ if predicted.is_some() => {
-                    let (_, position, rotation) = predicted.unwrap();
+                    let (_, position, rotation, steering) = predicted.unwrap();
                     self.driven = None;
                     VehicleFrame {
                         position,
                         rotation,
+                        steering,
                         ..frame_of(newest)
                     }
                 }
@@ -1163,10 +1317,12 @@ impl ClientVehicles {
             self.frames.insert(*id, frame);
         }
     }
-    /// The driven vehicle's predicted place this frame (`Motion::driven_frame`),
-    /// drawn instead of its extrapolated pose; `None` without a prediction.
-    pub fn set_predicted(&mut self, predicted: Option<(u64, Vec3, Quat)>) {
-        self.predicted = predicted.filter(|(_, p, r)| p.is_finite() && r.is_finite());
+    /// The driven vehicle's predicted place and steering wheel this frame
+    /// (`Motion::driven_frame`), drawn instead of its extrapolated pose;
+    /// `None` without a prediction.
+    pub fn set_predicted(&mut self, predicted: Option<(u64, Vec3, Quat, f32)>) {
+        self.predicted =
+            predicted.filter(|(_, p, r, s)| p.is_finite() && r.is_finite() && s.is_finite());
     }
     /// Aim the local gunner's barrel from their own look this frame, as v20
     /// clients do for the object they control, instead of waiting for the
@@ -1497,6 +1653,7 @@ impl ClientVehicles {
             looks,
             bodies,
             skinned,
+            lens_levels,
             ..
         } = assets;
         skinned.retain(|(model, id), _| {
@@ -1519,10 +1676,12 @@ impl ClientVehicles {
         for model in skinned.values_mut() {
             model.transforms.clear();
             model.clips.clear();
+            model.lens_glows.clear();
         }
         for model in models.values_mut() {
             model.transforms.clear();
             model.clips.clear();
+            model.lens_glows.clear();
         }
         self.straddles.clear();
         self.sways.retain(|id, _| infos.contains_key(id));
@@ -1532,6 +1691,9 @@ impl ClientVehicles {
             let Some(d) = index.get(&info.definition).map(|i| &pack.definitions[*i]) else {
                 continue;
             };
+            // The lamps' levels last stepped by `lamp_lights`: this frame's
+            // lens glow for the vehicle's instances (a frame behind the light).
+            let lens = lens_levels.get(id).copied().unwrap_or([0.; 2]);
             // Halo's seat acceleration, felt by the turret model and by
             // each seat that authors overlays: the vehicle's origin's
             // change of velocity along its own axes.
@@ -1658,6 +1820,7 @@ impl ClientVehicles {
                                 instances: None,
                                 transforms: vec![],
                                 clips: vec![],
+                                lens_glows: vec![],
                                 topology_dirty: true,
                                 faulted: false,
                             });
@@ -1675,8 +1838,10 @@ impl ClientVehicles {
                             tint,
                         });
                         slot.clips.extend([s.near, s.far]);
+                        slot.lens_glows.extend([lens, lens]);
                     } else {
                         slot.clips.push(KEEP_ALL);
+                        slot.lens_glows.push(lens);
                     }
                     return;
                 }
@@ -1690,8 +1855,12 @@ impl ClientVehicles {
                                 let transform = s.carried(transform);
                                 m.transforms.push(SceneTransform { transform, tint });
                                 m.clips.extend([s.near, s.far]);
+                                m.lens_glows.extend([lens, lens]);
                             }
-                            None => m.clips.push(KEEP_ALL),
+                            None => {
+                                m.clips.push(KEEP_ALL);
+                                m.lens_glows.push(lens);
+                            }
                         }
                     }
                 }
@@ -1782,10 +1951,12 @@ impl ClientVehicles {
                     slot.transforms.len().next_power_of_two().max(2),
                 )?);
             }
-            slot.instances.as_mut().unwrap().update_clipped(
+            slot.instances.as_mut().unwrap().update_lensed(
                 queue,
                 &slot.transforms,
                 &slot.clips,
+                &[],
+                &slot.lens_glows,
             )?;
         }
         for model in assets.models.values_mut() {
@@ -1808,10 +1979,12 @@ impl ClientVehicles {
                     model.transforms.len().next_power_of_two().max(4),
                 )?);
             }
-            model.instances.as_mut().unwrap().update_clipped(
+            model.instances.as_mut().unwrap().update_lensed(
                 queue,
                 &model.transforms,
                 &model.clips,
+                &[],
+                &model.lens_glows,
             )?;
         }
         Ok(())
@@ -1863,6 +2036,7 @@ fn frame_of(pose: &VehiclePose) -> VehicleFrame {
         wheel_suspension: pose.wheel_suspension.clone(),
         wheel_rotation: pose.wheel_rotation.clone(),
         wheel_contact: pose.wheel_contact.clone(),
+        wheel_spin: pose.wheel_tire.iter().map(|t| t.spin).collect(),
         turret_aim: pose.turret_aim,
         driver_jump_held: pose.driver_jump_held,
         driver_reversing: pose.driver_reversing,
@@ -1939,6 +2113,9 @@ fn sample(
                 wheel_suspension: lerp(&fa.wheel_suspension, &fb.wheel_suspension),
                 // Wheel spin wraps; take the newer value rather than blending.
                 wheel_rotation: fb.wheel_rotation,
+                // The spin reads against the presented speed as a slide;
+                // the newer pose's, like the rotation's.
+                wheel_spin: fb.wheel_spin,
                 wheel_contact: fb.wheel_contact,
                 // Turret yaw wraps at the hull's back; blend the short way
                 // or a barrel crossing it sweeps round the front for a frame.
@@ -2066,6 +2243,8 @@ pub(crate) mod tests {
                 destroyed: false,
                 turret_broken: false,
                 lights: false,
+                powered_off: false,
+                stereo: None,
             };
             let mut sample = pose(1, 0.);
             sample.position = snapshot.transform.position;
@@ -2205,6 +2384,8 @@ pub(crate) mod tests {
                     destroyed: false,
                     turret_broken: broken,
                     lights: false,
+                    powered_off: false,
+                    stereo: None,
                 };
                 let mut sample = pose(1, 0.);
                 sample.position = snapshot.transform.position;
@@ -2245,6 +2426,7 @@ pub(crate) mod tests {
             damping: 800.0,
             anti_sway: 0.0,
             rebound_damping: 0.,
+            weight_transfer: 0.,
             tire: Default::default(),
             steering: 1.0,
             powered: false,
@@ -2275,28 +2457,41 @@ pub(crate) mod tests {
     /// poses, and vehicles that have none.
     struct Gunners {
         root: std::path::PathBuf,
+        /// The base vehicles package's directory, `None` when no package
+        /// fills the role (the hollowed base stub was removed 2026-12-15).
+        base: Option<std::path::PathBuf>,
+        /// Every Add-On directory providing `assets/vehicles.json`.
+        extras: Vec<(String, std::path::PathBuf)>,
         gunners: Vec<String>,
         unarmed: Vec<String>,
         _scratch: Option<crate::testing::ScratchDir>,
     }
     impl Gunners {
+        /// The fixture's vehicles as the game loads them: the made-up pack
+        /// on its own, or the real content's merged view.
+        fn assets(&self) -> Result<VehicleAssets> {
+            VehicleAssets::load_with(&self.root, self.base.as_deref(), &self.extras)
+        }
         fn synthetic() -> Result<Self> {
             use crate::testing::vehicles;
             let scratch = crate::testing::ScratchDir::new("vehicle-gunners")?;
             vehicles::write_pack(scratch.path())?;
             Ok(Self {
                 root: scratch.path().to_path_buf(),
+                base: Some(scratch.path().to_path_buf()),
+                extras: vec![],
                 gunners: vehicles::GUNNERS.map(String::from).into(),
                 unarmed: vehicles::UNARMED.map(String::from).into(),
                 _scratch: Some(scratch),
             })
         }
         fn content() -> Result<Self> {
+            let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
+            let (base, extras) = crate::testing::vehicle_parts(&root)?;
             Ok(Self {
-                root: bri_package::testing::pack_dir(
-                    &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content"),
-                    "vehicles",
-                ),
+                root,
+                base,
+                extras,
                 gunners: ["v20.vehicle.tankvehicle", "v20.vehicle.cannonturret"]
                     .map(String::from)
                     .into(),
@@ -2313,7 +2508,7 @@ pub(crate) mod tests {
     #[test]
     fn drawn_vehicle_scale_preserves_world_space_suspension_extension() -> Result<()> {
         let fixture = Gunners::synthetic()?;
-        let mut assets = VehicleAssets::load(&fixture.root)?;
+        let mut assets = fixture.assets()?;
         let d = assets
             .pack
             .definitions
@@ -2330,6 +2525,8 @@ pub(crate) mod tests {
             turret_broken: false,
             scale: 2.,
             lights: false,
+            powered_off: false,
+            stereo: None,
         };
         let mut state = pose(1, 3.);
         state.rotation = Quat::from_rotation_z(0.2).to_array();
@@ -2362,7 +2559,7 @@ pub(crate) mod tests {
     #[test]
     fn named_grip_nodes_follow_attachment_animation_aim_sway_and_scale() -> Result<()> {
         let fixture = Gunners::synthetic()?;
-        let mut assets = VehicleAssets::load(&fixture.root)?;
+        let mut assets = fixture.assets()?;
         let d = fixture
             .gunners
             .iter()
@@ -2385,6 +2582,8 @@ pub(crate) mod tests {
             turret_broken: false,
             scale: 2.,
             lights: false,
+            powered_off: false,
+            stereo: None,
         };
         let mut vehicles = ClientVehicles::default();
         let mut sample = pose(1, 3.);
@@ -2450,7 +2649,7 @@ pub(crate) mod tests {
     fn skinned_guns_keep_independent_poses_and_retire_removed_instances() -> Result<()> {
         use bri_content::shape::{Influence, Skin};
         let fixture = Gunners::synthetic()?;
-        let mut assets = VehicleAssets::load(&fixture.root)?;
+        let mut assets = fixture.assets()?;
         let d = fixture
             .gunners
             .iter()
@@ -2522,6 +2721,8 @@ pub(crate) mod tests {
             turret_broken: false,
             scale: 1.,
             lights: false,
+            powered_off: false,
+            stereo: None,
         };
         let mut second = info.clone();
         second.id = 2;
@@ -2580,7 +2781,7 @@ pub(crate) mod tests {
     /// carried it. Once broken it is no longer drawn on the hull, and its
     /// gunner sits on the hull's fallback seat, where the host put them.
     fn a_broken_turret_leaves_the_hull_and_its_gunner_sits_on_the_hull(fx: &Gunners) -> Result<()> {
-        let mut assets = VehicleAssets::load(&fx.root)?;
+        let mut assets = fx.assets()?;
         let d = fx
             .gunners
             .iter()
@@ -2603,6 +2804,8 @@ pub(crate) mod tests {
                     turret_broken,
                     scale: 1.0,
                     lights: false,
+                    powered_off: false,
+                    stereo: None,
                 },
             )]);
             let mut vehicles = ClientVehicles::default();
@@ -2639,7 +2842,7 @@ pub(crate) mod tests {
     ) -> Result<()> {
         use bri_content::passage::Passage;
         use bri_vehicles::{OwnerId, Spawn, Transform, VehicleId, VehiclesWorld};
-        let mut assets = VehicleAssets::load(&fx.root)?;
+        let mut assets = fx.assets()?;
         let d = assets
             .pack
             .definitions
@@ -2696,6 +2899,8 @@ pub(crate) mod tests {
                     turret_broken: false,
                     scale,
                     lights: false,
+                    powered_off: false,
+                    stereo: None,
                 },
             )]);
             let mut vehicles = ClientVehicles::default();
@@ -2727,7 +2932,7 @@ pub(crate) mod tests {
         Ok(())
     }
     fn gunner_barrels_follow_the_pitch_to_the_muzzle(fx: &Gunners) -> Result<()> {
-        let assets = VehicleAssets::load(&fx.root)?;
+        let assets = fx.assets()?;
         for id in &fx.gunners {
             let d = assets.definition(id).unwrap().clone();
             let model = d.attachment_model.clone().unwrap_or(d.model.clone());
@@ -2806,6 +3011,8 @@ pub(crate) mod tests {
                     turret_broken: false,
                     scale: 1.0,
                     lights: false,
+                    powered_off: false,
+                    stereo: None,
                 },
             )]);
             let mut vehicles = ClientVehicles::default();
@@ -2863,6 +3070,8 @@ pub(crate) mod tests {
                 turret_broken: false,
                 scale: 1.0,
                 lights: false,
+                powered_off: false,
+                stereo: None,
             },
         )]);
         let mut vehicles = ClientVehicles::default();
@@ -2902,6 +3111,8 @@ pub(crate) mod tests {
             turret_broken: false,
             scale: 1.0,
             lights: false,
+            powered_off: false,
+            stereo: None,
         };
         let (live, dead) = (info(false), info(true));
         use bri_vehicles::Family::*;
@@ -3051,6 +3262,8 @@ pub(crate) mod tests {
                 turret_broken: false,
                 scale: 1.0,
                 lights: false,
+                powered_off: false,
+                stereo: None,
             },
         )]);
         // The host: pulled toward a point that jumps ahead in bursts.
@@ -3283,6 +3496,8 @@ pub(crate) mod tests {
                 turret_broken: false,
                 scale: 1.0,
                 lights: false,
+                powered_off: false,
+                stereo: None,
             },
         )]);
         let mut vehicles = ClientVehicles::default();
@@ -3473,6 +3688,8 @@ pub(crate) mod tests {
                 destroyed: false,
                 turret_broken: false,
                 lights,
+                powered_off: false,
+                stereo: None,
             };
             let mut client = ClientVehicles::default();
             client.update(

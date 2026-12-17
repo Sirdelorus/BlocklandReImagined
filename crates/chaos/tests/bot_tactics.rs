@@ -847,23 +847,23 @@ fn gaining_an_alternative_weapon_preserves_the_actual_native_hold_until_its_thro
     use bri_package::packages::{PackageEntry, PackageSet, Side};
     let mut weapons = pack();
     let hold = Pack::from_json(include_bytes!(
-        "../../../packages/showcase/gravity-gun-tool/assets/weapons.json"
+        "../../../packages/showcase/gravity-gun/content/assets/weapons.json"
     ))
     .unwrap();
     weapons.items.extend(hold.items);
     weapons.images.extend(hold.images);
-    let tool = "gravity-gun-tool:weapon/gravitygun";
+    let tool = "gravity-gun:weapon/gravitygun";
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packages/showcase");
     let packages = [
-        ("gravity-gun", Side::Server),
-        ("gravity-gun-tool", Side::Shared),
+        ("gravity-gun", Side::Shared, "gravity-gun/content"),
+        ("gravity-gun-rules", Side::Server, "gravity-gun/server"),
     ]
     .into_iter()
-    .map(|(id, side)| PackageEntry {
+    .map(|(id, side, dir)| PackageEntry {
         id: id.into(),
         version: "1.0.0".into(),
         side,
-        dir: id.into(),
+        dir: dir.into(),
         role: None,
     })
     .collect();

@@ -71,7 +71,7 @@ impl Session {
         player: Option<OwnerId>,
     ) -> Result<()> {
         let host = self.packages.as_ref().context("No packages are enabled")?;
-        let declared = host
+        let mut declared = host
             .catalog
             .behaviours()
             .find(|(id, _)| *id == package)
@@ -80,7 +80,30 @@ impl Session {
                     .iter()
                     .find(|i| i.name.eq_ignore_ascii_case(input))
             })
-            .map(|i| i.name.clone())
+            .map(|i| i.name.clone());
+        if declared.is_none() {
+            // A core input this behaviour named in `core_brick_inputs` (V21's
+            // onBotReachBrick): maps wire their rows to the engine's own
+            // input, which the package must not re-declare. It fires only
+            // while the running catalog really has it.
+            let allowed = host
+                .catalog
+                .behaviours()
+                .find(|(id, _)| *id == package)
+                .and_then(|(_, b)| {
+                    b.core_brick_inputs
+                        .iter()
+                        .find(|n| n.eq_ignore_ascii_case(input))
+                })
+                .is_some();
+            if allowed {
+                declared = self
+                    .event_catalog()
+                    .and_then(|catalog| catalog.input(input))
+                    .map(|i| i.name.clone());
+            }
+        }
+        let declared = declared
             .with_context(|| format!("`{input}` is not one of `{package}`'s brick_inputs"))?;
         ensure!(
             self.simulation.state().bricks.contains_key(&brick),

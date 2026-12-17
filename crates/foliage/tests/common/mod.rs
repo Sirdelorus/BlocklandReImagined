@@ -37,7 +37,7 @@ impl Fixture {
             synthetic: true,
         }
     }
-    /// The converted `foliage-pack-003`, traced against map-bundle-017.
+    /// The converted `effects/foliage`, traced against map-bundle-017.
     pub fn content() -> Self {
         let dir = bri_package::testing::pack_dir(&root().join("content"), "foliage");
         Self {

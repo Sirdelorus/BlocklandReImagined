@@ -8,6 +8,7 @@ publish.workspace = true
 bri-gltf.workspace = true
 bri-console = { path = "../console" }
 bri-content = { path = "../content" }
+bri-package = { path = "../package" }
 serde.workspace = true
 anyhow.workspace = true
 serde_json.workspace = true
@@ -21,7 +22,6 @@ wgpu.workspace = true
 
 [dev-dependencies]
 naga = { version = "=30.0.1", default-features = false, features = ["wgsl-in", "hlsl-out"] }
-bri-package = { path = "../package" }
 tempfile.workspace = true
 
 # CLI probes have no unit tests; keep building the actual executables,

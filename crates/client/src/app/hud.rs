@@ -16,6 +16,11 @@ pub(super) struct CombatPresentation {
         std::collections::BTreeMap<bri_world::OwnerId, Option<crate::avatar::HeldToolPose>>,
     pub(super) minigame_revision: u64,
     pub(super) minigame_state: Option<MiniGameUiState>,
+    /// The building/painting permission last sent to the HUD, derived from
+    /// the local player's minigame (v20/v21: with building off in a game,
+    /// B never raises the brick menu and E interacts instead of spraying).
+    pub(super) building_allowed: Option<bool>,
+    pub(super) painting_allowed: Option<bool>,
     /// Energy bar fraction last shown, in hundredths.
     pub(super) energy: Option<u8>,
     /// The latest deaths, for HUD kill feeds.
@@ -208,8 +213,12 @@ impl App {
                     updates.push(UiUpdate::DamageFlash(0.75));
                 }
                 // handleYourDeath / respawnCountDownTick. A rule holding the
-                // respawn (out of lives) prints its own message instead.
-                let remaining = if local.respawn_held {
+                // respawn (out of lives) prints its own message instead, and
+                // a body the engine holds out of the world -- a joiner whose
+                // entry is deferred until its client loads, v21's
+                // `$MiniGame::RespawnTime -1` hold -- prints nothing either:
+                // the player cannot respawn yet (#472).
+                let remaining = if local.respawn_held || local.held {
                     u64::MAX
                 } else {
                     local.respawn_tick.saturating_sub(view.tick).div_ceil(120)
@@ -249,6 +258,25 @@ impl App {
             }
             c.alive = Some(local.alive);
             c.health = local.health;
+        }
+        // v20/v21 parity: a minigame's rules decide whether the local
+        // player may build or paint. Outside any game both stay allowed;
+        // inside one, the game's settings gate them (the server refuses the
+        // commands anyway - this keeps the menus and keys from even opening).
+        let (building, painting) = view
+            .minigames
+            .iter()
+            .find(|g| g.members.contains(&view.owner))
+            .map_or((true, true), |g| {
+                (g.settings.enable_building, g.settings.enable_painting)
+            });
+        if c.building_allowed != Some(building) {
+            c.building_allowed = Some(building);
+            updates.push(UiUpdate::BuildingAllowed(building));
+        }
+        if c.painting_allowed != Some(painting) {
+            c.painting_allowed = Some(painting);
+            updates.push(UiUpdate::PaintingAllowed(painting));
         }
         let state = crate::minigame_ui::state(
             view.owner,

@@ -21,10 +21,10 @@ rather than repeating it. Two columns say where a seam stands:
   finished. It keeps the original branch and owner so earlier progress notes
   stay traceable, and it is often out of date: most `branch` rows below were
   merged long ago and their branches deleted.
-- *On main (checked 2026-11-04; yes = code integrated on main, not human-tested)*
-  rechecks source locations against the published v0.4.4 source
-  `cef86341b`. The source audit covers 214 rows and 572 named items; generic native
-  presentation and production GPU opening are available on main. Availability
+- *On main (checked 2026-12-16; yes = code integrated on main, not human-tested)*
+  rechecks source locations against main `b9db41b64`. The source audit covers
+  217 rows and 573 named items; generic native presentation and production GPU
+  opening are available on main. Availability
   is distinct from consumer completeness and human acceptance. Where a row names
   code items in backticks (types, functions, fields), each was searched for in
   `crates/`, `packages/` and `tools/`. Where it names none, the code each row
@@ -308,3 +308,18 @@ source checks do not establish interactive acceptance.
 
 | Rule-owned presentation controls | Expiring view-steering lease, authored screen images, per-recipient control budgets, reversible bounded avatar emission and explicit state exports; generic mechanism with no game-mode names | Root PR 442 review | v0.4.5 shipped with headless consumer checks; interactive acceptance remains open | yes: `package-runtime/src/ops`, `sim/src/session/packages/perform`, `client/src/controls.rs`, `content/src/screen_image.rs` |
 | Co-located Add-On distribution | Versioned authoring layout stages separately identified content and server rules through existing companion installation; one logical choice, unchanged execution and distribution boundaries | Root issue 428 | Source-free checker/ZIP/install/enable/host/client/distribution/disable regression passes | `package/src/addon.rs`, `package/src/classic.rs`, `package-runtime/tests/co_located.rs` |
+
+Release recheck (2026-12-16): all **217 rows** were re-checked against main
+`b9db41b64` for the v0.5.0 candidate: the 573 backticked code items named
+across 194 rows were searched for under `crates/`, `packages/` and `tools/`
+(2,109 tracked source files), and every named item is present. No stale
+recorded state was found. Six hits were checked by hand and stand: two are
+verified commit references, `height_black` is the serde snake_case spelling
+of `OverlayFit::HeightBlack` (its row says so), `animated_uv` is the render
+test file `crates/render/tests/animated_uv.rs`, and `BaseShellEmitter` names
+the AA2 lane source the Mesh casings row read, not main code. The seams new
+since v0.4.8 — the rule-declared drive objective, the drop-in music folder
+and `stream_only` tracks, the vehicle handling fields and the rules-declared
+ragdoll gibbing toggle — are noted in
+[../releases/v0.5.0.md](../releases/v0.5.0.md). These source checks do not
+establish interactive acceptance.

@@ -32,6 +32,10 @@ pub struct Definition {
     pub collision: CollisionBody,
     pub shape: SharedShape,
     pub indestructible: bool,
+    /// v21's ModTer class (large cubes, modular terrain): these pieces tile
+    /// over one another and regular bricks are planted into them, so a pair
+    /// that includes one never counts as an overlap.
+    pub terrain: bool,
     pub special: Special,
     /// Mirrored sides, drawn by each player's game (checked against `mesh`).
     pub reflection: Option<bri_content::brick::Reflection>,
@@ -147,6 +151,7 @@ pub fn brick_water(brick: &Placed, definition: &Definition) -> Option<bri_conten
     let image = || bri_content::environment::Image {
         file: "brick-water".into(),
         source: String::new(),
+        package: None,
         sha256: "0".repeat(64),
         width: 1,
         height: 1,
@@ -259,6 +264,7 @@ impl Definitions {
                     collision,
                     shape,
                     indestructible: false,
+                    terrain: false,
                     special: Special::None,
                     reflection: None,
                     link: None,
@@ -490,6 +496,7 @@ impl Definitions {
                             collision,
                             shape,
                             indestructible: entry.indestructible,
+                            terrain: entry.terrain,
                             special,
                             reflection: entry.reflection,
                             link: entry.link,

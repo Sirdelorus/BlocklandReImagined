@@ -161,13 +161,16 @@ impl TutorialTargets {
 }
 
 /// A target texture by the name its material gives, checked against the
-/// SHA-256 its file is named by.
+/// SHA-256 the pack index records for it.
 fn texture(root: &Path, index: &PackIndex, name: &str) -> Result<SceneImage> {
     let file = index
         .textures
         .get(name)
         .with_context(|| format!("Tutorial pack lacks target texture {name}"))?;
-    let (sha, _) = file.split_once('.').context("Unnamed target texture")?;
+    let sha = index
+        .texture_sha256
+        .get(name)
+        .with_context(|| format!("Tutorial pack lacks a checksum for {name}"))?;
     let bytes = crate::items::checked_read(root, file, sha, MAX_TEXTURE_BYTES)?;
     let image = image::load_from_memory(&bytes)
         .with_context(|| format!("Decoding target texture {name}"))?

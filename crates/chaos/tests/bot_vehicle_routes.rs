@@ -95,7 +95,7 @@ fn saved_match_vehicle_routes() -> Result<()> {
     let addons = env_list(
         "BRI_DRIVE_ADDONS",
         &[
-            "blockhead_bot",
+            "bot_blockhead",
             "gamemode_slayer",
             "gamemode_slayer_ctf",
             "weapon_hegrenade",

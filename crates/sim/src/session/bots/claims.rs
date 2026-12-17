@@ -160,14 +160,17 @@ impl Claims {
         target: Option<Target>,
         tick: u64,
     ) -> u64 {
-        self.intents
-            .get(&owner)
-            .filter(|i| tick < i.until && i.option == option && i.target == target)
+        self.intent(owner, tick)
+            .filter(|i| i.option == option && i.target == target)
             .map_or(tick, |i| i.since)
     }
 
     pub(super) fn forget(&mut self, owner: OwnerId) {
         self.intents.remove(&owner);
+    }
+
+    pub(super) fn intent(&self, owner: OwnerId, tick: u64) -> Option<Intent> {
+        self.intents.get(&owner).copied().filter(|i| tick < i.until)
     }
 
     /// Live intents; a caller keeps its allies'.

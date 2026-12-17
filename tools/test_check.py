@@ -67,6 +67,16 @@ class Plans(unittest.TestCase):
         self.assertEqual(
             self.labels("quick", {"bri-sim"}), ["fmt bri-sim", "unit bri-sim"])
 
+    def test_quick_tests_a_bin_only_crate_as_bins_not_as_a_missing_lib(self):
+        steps = dict(check.plan("quick", {"bri-sim", "bri-audio-import"}, REVERSE,
+                                libs={"bri-sim"}))
+        self.assertEqual(
+            steps["unit bri-sim"],
+            ["cargo", "test", "-p", "bri-sim", "--lib", "--locked"])
+        self.assertEqual(
+            steps["unit bri-audio-import"],
+            ["cargo", "test", "-p", "bri-audio-import", "--bins", "--locked"])
+
     def test_focused_adds_clippy_and_the_dependents_tests(self):
         steps = dict(check.plan("focused", {"bri-world"}, REVERSE, depth=1))
         self.assertIn("clippy bri-world", steps)

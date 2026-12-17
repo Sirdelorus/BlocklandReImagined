@@ -66,6 +66,7 @@ fn definitions() -> Definitions {
                 collision,
                 shape,
                 indestructible: false,
+                terrain: false,
                 special: Default::default(),
                 reflection: None,
                 link: None,
@@ -147,14 +148,16 @@ fn session(admin_password: &str) -> Session {
     s.set_body_mount_points("v20.shape.m", shape_mount_points(&blockhead()))
         .unwrap();
     s.set_vehicle_pack(
-        bri_vehicles::Pack::load(packages().join("showcase/steel-ball-kit/assets/vehicles.json"))
-            .unwrap(),
+        bri_vehicles::Pack::load(
+            packages().join("showcase/steel-ball/content/assets/vehicles.json"),
+        )
+        .unwrap(),
         Vec::new(),
     )
     .unwrap();
     s.set_bot_kinds(
         bri_sim::bot_kind::BotPack::from_json(include_bytes!(
-            "../../../packages/blockhead_bot/assets/bots.json"
+            "../../../packages/bot_blockhead/assets/bots.json"
         ))
         .unwrap()
         .bots,

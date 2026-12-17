@@ -934,3 +934,9 @@ impl Perform for ops::OrbitCamera {
         session.orbit_camera(player, body, orbit)
     }
 }
+impl Perform for ops::LockedCamera {
+    fn perform(self, session: &mut Session, _cx: OpCall<'_>) -> Result<()> {
+        let ops::LockedCamera { player, view } = self;
+        session.locked_camera(player, view)
+    }
+}

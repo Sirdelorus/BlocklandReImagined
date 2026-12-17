@@ -146,6 +146,7 @@ pub(super) fn write(opts: &Options, id: &str, converted: Converted) -> Result<Re
         orientation_fix: 0,
         can_cover: false,
         indestructible: false,
+        terrain: false,
         special_kind: None,
         other_properties: BTreeMap::new(),
         reflection: None,

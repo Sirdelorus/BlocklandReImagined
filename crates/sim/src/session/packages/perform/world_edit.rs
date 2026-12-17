@@ -348,6 +348,13 @@ impl Perform for ops::SetBrickColor {
         session.package_set_brick_color(brick, color, caller)
     }
 }
+impl Perform for ops::SetBrickDefinition {
+    fn perform(self, session: &mut Session, cx: OpCall<'_>) -> Result<()> {
+        let OpCall { caller, .. } = cx;
+        let ops::SetBrickDefinition { brick, definition } = self;
+        session.package_set_brick_definition(brick, &definition, caller)
+    }
+}
 impl Perform for ops::SetBrickShown {
     fn perform(self, session: &mut Session, cx: OpCall<'_>) -> Result<()> {
         let OpCall {

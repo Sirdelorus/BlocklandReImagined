@@ -77,13 +77,12 @@ fn surface() -> Surface {
     }
 }
 
-/// The floor's red at the picture's middle, seen at a low angle, with a
-/// roof over it or not.
-fn middle(covered: bool) -> Result<i32> {
+/// Measure the same floor through a roof edit and Soft Shading toggles.
+fn check_reflection(specialize: bool) -> Result<()> {
     let (device, queue) = gpu()?;
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let target = color_target(&device, format, 64, 64);
-    let mut renderer = SceneRenderer::new(&device, format);
+    let mut renderer = SceneRenderer::with_settings(&device, format, 1, None, specialize);
     renderer.sky_exposure_budget(9);
     let floor = renderer.upload(&device, &queue, &floor([128, 128, 255, 255], &surface()))?;
     let roof = renderer.upload(
@@ -96,43 +95,60 @@ fn middle(covered: bool) -> Result<i32> {
     camera.ambient = [0.2, 0.2, 0.2, 3.0];
     camera.sun_color = [0.; 4];
     camera.fog_color = [0.8, 0.6, 1.0, 0.0];
-    camera.set_sky_ambient(true);
-    renderer.update_camera(&queue, &camera);
-    let scenes = if covered {
-        vec![&floor, &roof]
-    } else {
-        vec![&floor]
+    let mut middle = |soft: bool, covered: bool| -> Result<i32> {
+        camera.set_sky_ambient(soft);
+        renderer.update_camera(&queue, &camera);
+        let scenes = if covered {
+            vec![&floor, &roof]
+        } else {
+            vec![&floor]
+        };
+        let mut encoder = device.create_command_encoder(&Default::default());
+        renderer.render_view_sky_exposure_with_moving(
+            &mut encoder,
+            0,
+            ShadowCasters {
+                scenes: &scenes,
+                instances: &[],
+            },
+            ShadowCasters {
+                scenes: &[],
+                instances: &[],
+            },
+        );
+        let view = target.create_view(&Default::default());
+        let depth = create_depth(&device, 64, 64).create_view(&Default::default());
+        renderer.render(
+            &mut encoder,
+            &view,
+            &depth,
+            &[&floor],
+            Some(wgpu::Color::BLACK),
+        );
+        let pixels = read_back(&device, &queue, encoder, &target)?;
+        Ok(i32::from(pixels[(32 * 64 + 32) * 4]))
     };
-    let mut encoder = device.create_command_encoder(&Default::default());
-    renderer.render_view_sky_exposure_with_moving(
-        &mut encoder,
-        0,
-        ShadowCasters {
-            scenes: &scenes,
-            instances: &[],
-        },
-        ShadowCasters {
-            scenes: &[],
-            instances: &[],
-        },
+    let flat = middle(false, false)?;
+    let open = middle(true, false)?;
+    let roofed = middle(true, true)?;
+    assert!(roofed < open, "open {open}, under a roof {roofed}");
+    assert_eq!(
+        middle(false, true)?,
+        flat,
+        "disabled shading read a cached roof"
     );
-    let view = target.create_view(&Default::default());
-    let depth = create_depth(&device, 64, 64).create_view(&Default::default());
-    renderer.render(
-        &mut encoder,
-        &view,
-        &depth,
-        &[&floor],
-        Some(wgpu::Color::BLACK),
+    assert_eq!(
+        middle(true, true)?,
+        roofed,
+        "re-enabled shading lost the roof"
     );
-    let pixels = read_back(&device, &queue, encoder, &target)?;
-    Ok(i32::from(pixels[(32 * 64 + 32) * 4]))
+    Ok(())
 }
 
 #[test]
 fn a_roof_keeps_the_open_skys_reflection_off_the_floor() -> Result<()> {
-    let open = middle(false)?;
-    let roofed = middle(true)?;
-    assert!(roofed < open, "open {open}, under a roof {roofed}");
+    for specialize in [false, true] {
+        check_reflection(specialize)?;
+    }
     Ok(())
 }

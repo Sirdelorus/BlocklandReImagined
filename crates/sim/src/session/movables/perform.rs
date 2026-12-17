@@ -11,6 +11,7 @@ impl Perform for ops::Push {
             target,
             velocity,
             by,
+            jump,
         } = self;
         let by = by.filter(|b| session.peers.contains_key(b));
         // Anyone living may shove themselves, as v20's setVelocity
@@ -24,6 +25,15 @@ impl Perform for ops::Push {
         }
         let velocity = Vec3::from(velocity);
         session.push_object(target, velocity)?;
+        if jump && velocity.y > 0.0 {
+            // V21's hJump: the hop is a movement-accepted jump, so its flight
+            // carries the jump animation like a real jump press does.
+            if let ObjectRef::Player(p) = target
+                && let Some(peer) = session.peers.get_mut(&p)
+            {
+                peer.player.mark_hop();
+            }
+        }
         if let Some(by) = by.or(caller) {
             session.credit(target, by);
         }
@@ -336,8 +346,8 @@ impl Session {
         self.vehicle_room(owner.unwrap_or(0), definition)
     }
     /// Whether `package` (asked by `caller`) may remove `vehicle`: one it
-    /// spawned, or one of its own kind that is the caller's or the caller
-    /// administers.
+    /// spawned, a track brick's build of its own kind (the map's own), or
+    /// one of its own kind that is the caller's or the caller administers.
     fn check_remove_vehicle(
         &self,
         package: &str,
@@ -359,6 +369,13 @@ impl Session {
             self.owns_kind(package, &found.definition),
             "Vehicle {vehicle} is not `{package}`'s to remove"
         );
+        // A track brick's build belongs to the map, not a player: its kind's
+        // Add-On may take it back without a caller (V21's SpeedKart cleared
+        // its bays on every map change). Player-built ones still need their
+        // owner or an administrator.
+        if self.vehicle_spawn_brick(VehicleId(vehicle)).is_some() {
+            return Ok(());
+        }
         let by = caller.context("Only a player's request removes a built vehicle")?;
         ensure!(
             found.owner.0 == by || self.is_administrator(by),
@@ -430,5 +447,23 @@ impl Perform for ops::RemoveVehicle {
         session.check_remove_vehicle(package, caller, vehicle)?;
         session.movables.spawned.remove(&vehicle);
         session.remove_vehicle(VehicleId(vehicle))
+    }
+}
+impl Perform for ops::SetVehiclePower {
+    fn perform(self, session: &mut Session, _cx: OpCall<'_>) -> Result<()> {
+        let ops::SetVehiclePower { vehicle, on } = self;
+        session.set_vehicle_power(VehicleId(vehicle), on)
+    }
+}
+impl Perform for ops::SetAngularVelocity {
+    fn perform(self, session: &mut Session, _cx: OpCall<'_>) -> Result<()> {
+        let ops::SetAngularVelocity { vehicle, velocity } = self;
+        session.set_vehicle_angvel(VehicleId(vehicle), velocity)
+    }
+}
+impl Perform for ops::SetVehicleStereo {
+    fn perform(self, session: &mut Session, _cx: OpCall<'_>) -> Result<()> {
+        let ops::SetVehicleStereo { vehicle, track } = self;
+        session.set_vehicle_stereo(VehicleId(vehicle), track)
     }
 }

@@ -7,9 +7,24 @@ use serde::{Deserialize, Serialize};
 pub struct Image {
     pub file: String,
     pub source: String,
+    /// The Add-On folder under the content root the picture lives in (a
+    /// `packages.json` row); None: the picture sits beside whatever names
+    /// it, as a map bundle's own skies and the pack's `snow.png` do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package: Option<String>,
     pub sha256: String,
     pub width: u32,
     pub height: u32,
+}
+
+/// True: a package id spelled the way `packages.json` and Add-On folder
+/// names spell it.
+pub fn package_ok(pkg: &str) -> bool {
+    !pkg.is_empty()
+        && pkg.len() <= 64
+        && pkg
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
 }
 /// The sun's lens flare: pictures strung along the line from the sun's place
 /// on the screen through the screen's centre, drawn over the world while the
@@ -54,6 +69,7 @@ impl LensFlare {
                             .all(|t| t.is_finite() && (0.0..=8.0).contains(t))
                         && crate::brick_materials::safe_relative(&e.image.file)
                         && !e.image.file.contains('/')
+                        && e.image.package.as_ref().is_none_or(|p| package_ok(p))
                         && e.image.sha256.len() == 64
                         && e.image.sha256.bytes().all(|b| b.is_ascii_hexdigit())
                         && (1..=512).contains(&e.image.width)
@@ -317,6 +333,7 @@ impl Environment {
             ensure!(
                 crate::brick_materials::safe_relative(&image.file)
                     && !image.file.contains('/')
+                    && image.package.as_ref().is_none_or(|p| package_ok(p))
                     && image.sha256.len() == 64
                     && image.sha256.bytes().all(|b| b.is_ascii_hexdigit())
                     && (1..=8192).contains(&image.width)
@@ -383,6 +400,7 @@ mod tests {
             image: Image {
                 file: "flare.png".into(),
                 source: "flares/0".into(),
+                package: None,
                 sha256: "0".repeat(64),
                 width: 64,
                 height: 64,
@@ -397,6 +415,9 @@ mod tests {
             elements: vec![element()],
         };
         good.validate().unwrap();
+        let mut packaged = good.clone();
+        packaged.elements[0].image.package = Some("sky_fixture".into());
+        packaged.validate().unwrap();
         let bad = |edit: &dyn Fn(&mut LensFlare)| {
             let mut flare = good.clone();
             edit(&mut flare);
@@ -409,6 +430,49 @@ mod tests {
         bad(&|f| f.elements[0].brightness = 9.0);
         bad(&|f| f.elements[0].image.file = "../flare.png".into());
         bad(&|f| f.elements[0].image.sha256 = "zz".into());
+        bad(&|f| f.elements[0].image.package = Some("Bad Id".into()));
+    }
+    #[test]
+    fn sky_images_name_addon_folders_the_packages_way_or_none() {
+        let environment = |package: Option<&str>| Environment {
+            schema_version: 2,
+            source_materials: "add-ons/sky_fixture/side.dml".into(),
+            source_sha256: "0".repeat(64),
+            faces: (0..6)
+                .map(|_| Image {
+                    file: "side.png".into(),
+                    source: "Add-Ons/Sky_Fixture/side.png".into(),
+                    package: package.map(str::to_owned),
+                    sha256: "0".repeat(64),
+                    width: 1,
+                    height: 1,
+                })
+                .collect(),
+            reflection: None,
+            clouds: vec![],
+            textures: true,
+            bottom: true,
+            horizon_band: true,
+            solid_color: [0.0, 0.0, 0.0],
+            fog: fog(FOG_HEIGHT, 0.4),
+            lens_flare: None,
+            warnings: vec![],
+        };
+        environment(None).validate().unwrap();
+        environment(Some("sky_fixture-2")).validate().unwrap();
+        let long = "s".repeat(65);
+        for bad in [
+            "",
+            "Sky_Fixture",
+            "sky fixture",
+            "sky/fixture",
+            long.as_str(),
+        ] {
+            assert!(
+                environment(Some(bad)).validate().is_err(),
+                "package `{bad}` accepted"
+            );
+        }
     }
     #[test]
     fn a_linear_fog_runs_straight_from_the_start_to_the_density_distance() {

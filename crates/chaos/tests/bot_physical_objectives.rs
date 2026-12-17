@@ -35,9 +35,9 @@ fn hold_content(
     let tool = format!("{namespace}-instrument");
     let policy = format!("{namespace}-grip");
     let mut weapon_json =
-        include_str!("../../../packages/showcase/gravity-gun-tool/assets/weapons.json")
-            .replace("gravity-gun-tool", &tool)
-            .replace("gravity-gun:", &format!("{policy}:"));
+        include_str!("../../../packages/showcase/gravity-gun/content/assets/weapons.json")
+            .replace("gravity-gun-rules", &policy)
+            .replace("gravity-gun", &tool);
     if varied {
         weapon_json = weapon_json.replace("90000", "9000").replace("60", "25");
     }
@@ -50,12 +50,12 @@ fn hold_content(
     std::fs::write(root.0.join(&policy).join("package.json"), json!({"schema_version":1,"id":policy,"version":"1.0.0","api":1,"name":"Declared physical grip","license":"CC0-1.0","capabilities":["physics","player","chat"],"provides":[{"kind":"behaviour","id":format!("{policy}:behaviour/main"),"file":"behaviour.json"},{"kind":"script","id":format!("{policy}:script/main"),"file":"gravity.rhai"}]}).to_string()).unwrap();
     std::fs::write(
         root.0.join(&policy).join("behaviour.json"),
-        include_str!("../../../packages/showcase/gravity-gun/behaviour.json")
-            .replace("gravity-gun-tool", &tool),
+        include_str!("../../../packages/showcase/gravity-gun/server/behaviour.json")
+            .replace("gravity-gun", &tool),
     )
     .unwrap();
     let mut script =
-        include_str!("../../../packages/showcase/gravity-gun/gravity.rhai").to_string();
+        include_str!("../../../packages/showcase/gravity-gun/server/gravity.rhai").to_string();
     if varied {
         script = script.replace("90000.0", "9000.0").replace("60.0", "25.0");
     }
@@ -218,7 +218,7 @@ impl Game {
         s.set_vehicle_pack(
             vehicles,
             bri_sim::bot_kind::BotPack::from_json(include_bytes!(
-                "../../../packages/blockhead_bot/assets/bots.json"
+                "../../../packages/bot_blockhead/assets/bots.json"
             ))
             .unwrap()
             .bots,

@@ -519,7 +519,7 @@ fn bot_touch_rows_run_as_the_spawn_brick_owner() {
                 animation_aliases: Default::default(),
             },
             bri_sim::bot_kind::BotPack::from_json(include_bytes!(
-                "../../../packages/blockhead_bot/assets/bots.json"
+                "../../../packages/bot_blockhead/assets/bots.json"
             ))
             .unwrap()
             .bots,

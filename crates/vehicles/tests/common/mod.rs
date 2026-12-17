@@ -73,15 +73,75 @@ impl Fixture {
     }
 }
 
-pub fn content_dir() -> std::path::PathBuf {
-    bri_package::testing::pack_dir(
-        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content"),
-        "vehicles",
-    )
+/// The repository's `content` folder, where the generated packs live.
+pub fn content_root() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content")
 }
 
+/// Every package providing vehicles, as (content-root-relative key, the
+/// directory its `vehicles.json` and asset paths resolve against): the
+/// base `vehicles` package when one fills the role, then each Add-On's
+/// `assets` folder in `packages.json` order, as the dedicated host
+/// collects them. The hollowed base stub was removed 2026-12-15 — the
+/// vehicles live in Add-On folders — so this is usually the Add-Ons
+/// alone.
+pub fn content_parts() -> Vec<(String, std::path::PathBuf)> {
+    let content = content_root();
+    let set = bri_package::packages::PackageSet::load_root(&content)
+        .expect("content packages: run the documented importer first");
+    let mut out = Vec::new();
+    if let Ok(entry) = set.role("vehicles") {
+        let dir =
+            bri_package::packages::package_dir(&content, entry).expect("vehicles package dir");
+        if dir.join("vehicles.json").is_file() {
+            out.push((entry.dir.clone(), dir));
+        }
+    }
+    for p in set.packages.iter().filter(|p| p.role.is_none()) {
+        let Ok(dir) = bri_package::packages::package_dir(&content, p) else {
+            continue;
+        };
+        let assets = dir.join("assets");
+        if assets.join("vehicles.json").is_file() {
+            out.push((format!("{}/assets", p.dir), assets));
+        }
+    }
+    out
+}
+
+/// The merged catalog: the base pack when one fills the role, then each
+/// Add-On's `assets/vehicles.json` merged into it (a duplicate id keeps
+/// the first, and every merged asset is stamped with its package's dir).
 pub fn content_pack() -> Pack {
-    Pack::load(content_dir().join("vehicles.json")).unwrap()
+    let content = content_root();
+    let set = bri_package::packages::PackageSet::load_root(&content)
+        .expect("content packages: run the documented importer first");
+    let base = match set.role("vehicles") {
+        Ok(entry) => Pack::load(
+            bri_package::packages::package_dir(&content, entry)
+                .expect("vehicles package directory")
+                .join("vehicles.json"),
+        )
+        .expect("Run the documented importer first"),
+        Err(_) => Pack::empty(),
+    };
+    let mut parts = Vec::new();
+    for p in set.packages.iter().filter(|p| p.role.is_none()) {
+        let Ok(dir) = bri_package::packages::package_dir(&content, p) else {
+            continue;
+        };
+        let file = dir.join("assets/vehicles.json");
+        if !file.is_file() {
+            continue;
+        }
+        let part = Pack::load(&file).unwrap_or_else(|e| panic!("{file:?}: {e:#}"));
+        parts.push((format!("{}/assets", p.dir), part));
+    }
+    let (pack, problems) = base.merge(parts);
+    for problem in &problems {
+        eprintln!("vehicle merge: {problem}");
+    }
+    pack
 }
 
 /// A physics world with a flat floor `half` units each way around the origin.

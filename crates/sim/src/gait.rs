@@ -54,13 +54,17 @@ pub fn ground_phase(
 
 /// Speeds within this of each other tie. v20 rotates velocity into object
 /// space with the transpose of the same z rotation that built it, so a
-/// 45 degree move yields bit-identical forward and side components. Our
-/// dot products differ by a few ulps instead, which alone must not flip it.
+/// 45 degree move yields bit-identical forward and side components and an
+/// exact diagonal never flips. Our dot products differ by a few ulps instead,
+/// which alone must not flip it. (Near-diagonal flicker under real mouse
+/// input is held back by the presentation-layer commit hysteresis in the
+/// client's avatar, not by widening this band.)
 const PICK_TIE: f32 = 1e-4;
 
 /// v20 `Player::pickActionAnimation` (blocklandv20.exe 0x5a2fe0): jetting
 /// always holds the root pose; otherwise only a real fall (below -10 vertical
-/// speed) uses `fall`.
+/// speed) uses `fall`. The jump clip is started by the accepted jump impulse
+/// in `updateMove`, not by observing upward velocity here.
 ///
 /// On the ground an object-space velocity shorter than 0.4, vertical speed
 /// included, is root. Otherwise it walks `actionList` in order (run, back,
@@ -98,17 +102,77 @@ pub fn locomotion(player: &PlayerState, coverage: f32) -> LocomotionAction {
         return forward(root);
     }
     if !player.grounded {
-        return forward(if player.velocity[1] < -10.0 {
+        // A crouched body holds its crouch stance through a fast fall too:
+        // v20 keeps the dedicated crouch thread across the descent, and
+        // switching to `fall` mid-air and back at landing replayed the
+        // begin-crouch sink under a body that never stood up.
+        return forward(if player.velocity[1] < -10.0 && !crouched {
             "fall"
-        } else if player.velocity[1] > 0.5 {
-            "jump"
         } else {
-            "root"
+            root
         });
     }
+    directional_locomotion(player, Vec3::from(player.velocity))
+}
+
+/// Select the directional base gait from horizontal motion even across a
+/// transient loss of ground contact. The avatar controller uses this through
+/// ramp contact gaps and beneath an authored additive jump, so an ordinary
+/// jump does not replace the movement animation. Jump origin comes from the
+/// accepted motor event, not from vertical speed.
+pub fn ground_movement_action(
+    player: &PlayerState,
+    water_coverage: f32,
+    pick: LocomotionPick,
+    roles: &RoleClips,
+    prone_authored: bool,
+) -> LocomotionAction {
+    let forward = |sequence| LocomotionAction {
+        sequence,
+        forward: true,
+    };
+    let crouched = player.crouched && !player.posture.prone;
+    let root = if crouched { "crouch" } else { "root" };
+    let mut action = if player.jetting {
+        forward("root")
+    } else if player.posture.climbing {
+        forward(if player.velocity[1] < 0.0 {
+            "ladderdown"
+        } else {
+            "ladderup"
+        })
+    } else if water_coverage > 0.6
+        || (water_coverage > 0.01 && (!player.grounded || player.velocity[1] < -0.1))
+    {
+        forward(root)
+    } else {
+        directional_locomotion(
+            player,
+            Vec3::new(player.velocity[0], 0.0, player.velocity[2]),
+        )
+    };
+    if pick == LocomotionPick::Ue2FourWay {
+        action = ue2_four_way(action, player);
+    }
+    if prone_authored {
+        own_prone_action(action, roles)
+    } else {
+        own_right_strafe(action, roles)
+    }
+}
+
+/// Pick a directional gait against the body's facing, using the supplied
+/// velocity vector. Keeping this separate lets the ordinary picker preserve
+/// its grounded rules while the avatar controller can ignore brief vertical
+/// contact gaps on ramps.
+fn directional_locomotion(player: &PlayerState, velocity: Vec3) -> LocomotionAction {
+    let forward = |sequence| LocomotionAction {
+        sequence,
+        forward: true,
+    };
+    let crouched = player.crouched && !player.posture.prone;
     let facing = Vec3::new(player.yaw.sin(), 0.0, -player.yaw.cos());
     let right = Vec3::new(player.yaw.cos(), 0.0, player.yaw.sin());
-    let velocity = Vec3::from(player.velocity);
     let (f, r) = (velocity.dot(facing), velocity.dot(right));
     let [root, run, back, side] = if crouched {
         ["crouch", "crouchrun", "crouchback", "crouchside"]
@@ -209,9 +273,6 @@ pub fn ground_action(
     let mut action = locomotion(player, water_coverage);
     if pick == LocomotionPick::Ue2FourWay {
         action = ue2_four_way(action, player);
-    }
-    if player.jump.jet_flight && action.sequence == "jump" {
-        action.sequence = if player.crouched { "crouch" } else { "root" };
     }
     if prone_authored {
         own_prone_action(action, roles)
@@ -330,7 +391,7 @@ impl Gaits {
     /// Advance `owner` by `seconds` and return the stretch of its clip it
     /// played. `clip` gives a clip's duration and whether it loops, by
     /// lower-case name; none when the body lacks the clip.
-    /// A continuous ground-direction change finishes this interval on the old
+    /// A continuous directional-gait change finishes this interval on the old
     /// clip before transferring its phase, retaining contacts just before a turn.
     pub fn advance(
         &mut self,
@@ -342,7 +403,17 @@ impl Gaits {
     ) -> Option<ClipSpan> {
         let roles = RoleClips::resolve(&look.animations, |name| clip(name).is_some());
         let prone_authored = player.posture.prone && roles.has_own(Role::Prone);
-        let action = ground_action(player, 0.0, look.locomotion_pick, &roles, prone_authored);
+        let action = if !player.grounded
+            // An accepted jump roots the body like v20's contact timer does;
+            // only a ramp seam without a jump impulse keeps the gait paced.
+            && !player.jump.jump_flight
+            && player.velocity[1] >= -10.0
+            && !player.jump.jet_flight
+        {
+            ground_movement_action(player, 0.0, look.locomotion_pick, &roles, prone_authored)
+        } else {
+            ground_action(player, 0.0, look.locomotion_pick, &roles, prone_authored)
+        };
         let role = Role::from_blockhead_clip(action.sequence).unwrap_or(Role::Idle);
         let (name, reversed) = roles.clip(role)?;
         let (duration, looping) = clip(name)?;
@@ -510,6 +581,34 @@ mod tests {
     }
 
     #[test]
+    fn brief_ramp_contact_loss_keeps_the_horizontal_gait_without_inventing_a_jump() {
+        let roles = RoleClips::resolve(&Default::default(), |name| {
+            matches!(name, "root" | "run" | "crouch" | "crouchrun")
+        });
+        let mut p = running(4.0);
+        p.grounded = false;
+        p.velocity[1] = 4.0;
+
+        assert_eq!(locomotion(&p, 0.0).sequence, "root");
+        assert_eq!(
+            ground_movement_action(&p, 0.0, LocomotionPick::Torque, &roles, false,).sequence,
+            "run"
+        );
+
+        p.crouched = true;
+        assert_eq!(
+            ground_movement_action(&p, 0.0, LocomotionPick::Torque, &roles, false,).sequence,
+            "crouchrun"
+        );
+
+        p.jetting = true;
+        assert_eq!(
+            ground_movement_action(&p, 0.0, LocomotionPick::Torque, &roles, false,).sequence,
+            "root"
+        );
+    }
+
+    #[test]
     fn ground_direction_changes_keep_progress_in_either_play_direction() {
         for old_forward in [false, true] {
             for new_forward in [false, true] {
@@ -577,6 +676,34 @@ mod tests {
         let span = gaits.advance(2, 0.02, &still, &look, clips).unwrap();
         assert_eq!(span.clip, "root");
         assert!(span.restart);
+    }
+
+    #[test]
+    fn an_accepted_jump_flight_stops_pacing_the_directional_gait() {
+        let look = Archetypes::default()
+            .resolve(Default::default())
+            .look
+            .clone();
+        // Only the run clip exists: while an accepted jump roots the body,
+        // there is no gait left to pace.
+        let clips = |name: &str| (name == "run").then_some((0.8, true));
+        let mut gaits = Gaits::default();
+        let mut p = running(6.0);
+        assert!(gaits.advance(1, 0.02, &p, &look, clips).is_some());
+        // v20's contact timer roots an airborne body: the pacing clock stops
+        // with the gait instead of walking on under the jump.
+        p.grounded = false;
+        p.velocity[1] = 6.0;
+        p.jump.jump_flight = true;
+        assert!(
+            gaits.advance(1, 0.02, &p, &look, clips).is_none(),
+            "an accepted jump flight stops pacing the gait"
+        );
+        // Landing resumes the stride.
+        p.grounded = true;
+        p.velocity[1] = 0.0;
+        p.jump.jump_flight = false;
+        assert!(gaits.advance(1, 0.02, &p, &look, clips).is_some());
     }
 
     #[test]
@@ -649,14 +776,23 @@ mod tests {
                 assert!((10..50).contains(&contacts), "{contacts} at {fps} fps");
                 p.grounded = false;
                 p.velocity[1] = 4.0;
-                let jump = gaits.advance(1, 0.02, &p, &look, clips).unwrap();
-                assert_eq!(jump.clip, "jump");
-                assert!(jump.restart);
+                let ramp_gap = gaits.advance(1, 0.02, &p, &look, clips).unwrap();
+                // The walk above is a diagonal ([x, 0, -4]) under a final yaw
+                // tilt of +0.002: moving left tips the pick onto `side`, while
+                // moving right keeps `run`. Either way the gap holds the same
+                // horizontal gait instead of inventing a jump.
+                assert_eq!(ramp_gap.clip, if right { "run" } else { "side" });
+                assert!(!ramp_gap.restart);
+                p.jump.jet_flight = true;
+                let jet = gaits.advance(1, 0.02, &p, &look, clips).unwrap();
+                assert_eq!(jet.clip, "root");
+                assert!(jet.restart);
+                p.jump.jet_flight = false;
                 p.grounded = true;
                 p.velocity = [0.0; 3];
                 let stopped = gaits.advance(1, 0.02, &p, &look, clips).unwrap();
                 assert_eq!(stopped.clip, "root");
-                assert!(stopped.restart);
+                assert!(!stopped.restart, "jet root remains rooted on landing");
             }
         }
     }

@@ -19,10 +19,10 @@ synthetic_and_release_content!(BrickFixture: surfaces_all_prints_and_sentinels);
 
 #[test]
 #[ignore = "requires generated v20 content"]
-fn the_stock_materials_carry_77_prints() -> Result<()> {
+fn the_stock_materials_carry_99_prints() -> Result<()> {
     let f = BrickFixture::content()?;
     ensure!(
-        f.materials.bundle.prints.len() == 77,
+        f.materials.bundle.prints.len() == 99,
         "Re-audit changed print scope"
     );
     Ok(())

@@ -5,36 +5,45 @@ use super::*;
 /// and sky each way round.
 const OPEN_RAYS: usize = 18;
 
+/// Only explicit opposing teams allow competition where damage is disabled.
+/// Unassigned players still need the ordinary gameplay permission check.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Relation {
+    Ally,
+    Opponent,
+    Unassigned,
+}
+
 impl Session {
     /// Whether `bot` treats `other` as an enemy: anyone it may hurt, except
     /// bots of the same builder, who are on its side. A rules bot plays
     /// as a member, so its game alone says who is on its side (Slayer's
     /// `checkHoleBotTeams`).
     pub(super) fn bot_enemy(&self, bot: OwnerId, kind: &BotKind, other: OwnerId) -> bool {
-        if other == bot
-            || self.bot_allies(bot, other)
-            || !self.peers.get(&other).is_some_and(|p| p.combat.alive)
-        {
+        if other == bot || !self.peers.get(&other).is_some_and(|p| p.combat.alive) {
             return false;
         }
-        if self.bots.is_brick_bot(bot)
+        let relation = self.bot_relation(bot, other);
+        if relation == Relation::Ally {
+            return false;
+        }
+        if relation == Relation::Unassigned
+            && !kind.fights_bots
+            && kind.side.is_none()
+            && self.bots.is_brick_bot(bot)
             && self.bots.is_brick_bot(other)
-            && self.bot_team_relation(bot, other).is_none()
-            && (self.bot_allies(bot, other)
-                || !kind.fights_bots
-                    && kind.side.is_none()
-                    && self
-                        .bots
-                        .brains
-                        .get(&other)
-                        .is_some_and(|b| b.kind.side.is_none()))
+            && self
+                .bots
+                .brains
+                .get(&other)
+                .is_some_and(|b| b.kind.side.is_none())
         {
             return false;
         }
         // Anyone it may hurt; and in a game, an opponent it can shove even
         // where nobody can be hurt (a broom moves them off the ball).
         self.can_damage_player(bot, other, false)
-            || self.bot_team_relation(bot, other) == Some(false) && self.bot_can_shove(bot)
+            || relation == Relation::Opponent && self.bot_can_shove(bot)
     }
     /// Hang smoke at `at` for `seconds` (`obscure`): bots see through none of it.
     pub(in crate::session) fn bot_cloud(&self, at: Vec3, radius: f32, seconds: f32) {
@@ -66,65 +75,45 @@ impl Session {
                 .any(|item| hand_combat::item_pushes(self, item, scale))
         })
     }
-    /// Explicit same-game teams are the author's policy, including opposition.
-    /// Unassigned creatures retain the original builder/species fallback.
-    pub(super) fn bot_team_relation(&self, bot: OwnerId, other: OwnerId) -> Option<bool> {
-        let a = self
-            .minigames
-            .player(self.peers.get(&bot)?.combat.player)
-            .ok()?;
-        let b = self
-            .minigames
-            .player(self.peers.get(&other)?.combat.player)
-            .ok()?;
-        (a.game.is_some() && a.game == b.game && a.team.is_some() && b.team.is_some())
-            .then(|| self.minigames.allied(a.id, b.id))
-    }
-    /// Whether two brick bots are on one side: one side (Bot_Hole's
-    /// `hType`) never fights itself and fights every other; bots of no side
-    /// side with their builder.
-    ///
-    /// Each one's minigame player is looked up once (`bot_team_relation`
-    /// and `game_of` read the same). Minigame teammates count only through
-    /// that explicit relation: `minigames.allied` holds only for two players
-    /// of one game who both have teams, which the relation has answered.
     pub(super) fn bot_allies(&self, bot: OwnerId, other: OwnerId) -> bool {
-        // Asked for the same pair by every stage of every bot's step:
-        // answered once a tick (`Bots::relations`, cleared in `step_bots`).
+        self.bot_relation(bot, other) == Relation::Ally
+    }
+
+    fn bot_relation(&self, bot: OwnerId, other: OwnerId) -> Relation {
         use std::sync::atomic::Ordering::Relaxed;
         self.bots.relation_asks.fetch_add(1, Relaxed);
-        if let Some(known) = self.bots.relations.lock().unwrap().get(&(bot, other)) {
-            return *known;
-        }
-        self.bots.relation_answers.fetch_add(1, Relaxed);
-        let allied = self.bot_allies_now(bot, other);
-        self.bots
-            .relations
-            .lock()
-            .unwrap()
-            .insert((bot, other), allied);
-        allied
+        // Both explicit alliances and the builder/species fallback are
+        // symmetric. Damage permission remains directional and uncached.
+        let pair = (bot.min(other), bot.max(other));
+        let mut cache = self.bots.relations.lock().unwrap();
+        *cache.entry(pair).or_insert_with(|| {
+            self.bots.relation_answers.fetch_add(1, Relaxed);
+            self.bot_relation_now(bot, other)
+        })
     }
-    /// [`Self::bot_allies`] answered from the live state.
-    fn bot_allies_now(&self, bot: OwnerId, other: OwnerId) -> bool {
+    /// Authored teams take precedence over a brick bot's builder or side.
+    fn bot_relation_now(&self, bot: OwnerId, other: OwnerId) -> Relation {
         let player = |o: OwnerId| {
             let peer = self.peers.get(&o)?;
             self.minigames.player(peer.combat.player).ok()
         };
         let (a, b) = (player(bot), player(other));
         if let (Some(a), Some(b)) = (a, b)
-            && a.game.is_some()
-            && a.game == b.game
-            && a.team.is_some()
-            && b.team.is_some()
+            && let (Some(game), Some(ta), Some(tb)) = (a.game, a.team, b.team)
+            && b.game == Some(game)
+            && let Ok(game) = self.minigames.game(game)
         {
-            return self.minigames.allied(a.id, b.id);
+            return if game.teams.allied(ta, tb) {
+                Relation::Ally
+            } else {
+                Relation::Opponent
+            };
         }
-        if !self.bots.is_brick_bot(bot) || !self.bots.is_brick_bot(other) {
-            return false;
-        }
-        if a.and_then(|a| a.game) != b.and_then(|b| b.game) {
-            return false;
+        if !self.bots.is_brick_bot(bot)
+            || !self.bots.is_brick_bot(other)
+            || a.and_then(|a| a.game) != b.and_then(|b| b.game)
+        {
+            return Relation::Unassigned;
         }
         let side = |o: OwnerId| {
             self.bots
@@ -132,9 +121,14 @@ impl Session {
                 .get(&o)
                 .and_then(|b| b.kind.side.as_deref())
         };
-        match (side(bot), side(other)) {
+        let together = match (side(bot), side(other)) {
             (None, None) => self.bot_brick_owner(other) == self.bot_brick_owner(bot),
             (mine, theirs) => mine == theirs,
+        };
+        if together {
+            Relation::Ally
+        } else {
+            Relation::Unassigned
         }
     }
     /// How far `kind`'s eye reaches now: its own sight, cut to where the
@@ -150,21 +144,23 @@ impl Session {
     pub(super) fn bot_sight(&self, bot: OwnerId, brain: &Brain, eye: Vec3) -> Sight {
         let kind = &brain.kind;
         let reach = self.bot_sight_reach(kind);
-        let visible = |owner: OwnerId, urgency: SightUrgency| -> Option<Seen> {
-            let p = self.peers.get(&owner)?;
+        let visible = |owner: OwnerId, urgency: SightUrgency| -> Result<Option<Seen>, ()> {
             if !self.bot_enemy(bot, kind, owner) {
-                return None;
+                return Ok(None);
             }
+            let Some(way) = self.scan_player(bot, owner, eye, reach, urgency)? else {
+                return Ok(None);
+            };
+            let p = &self.peers[&owner];
             let real = Vec3::from(p.player.state().feet);
-            let way = self.bot_sees_player(bot, owner, eye, reach, urgency)?;
-            Some(Seen {
+            Ok(Some(Seen {
                 owner,
                 eye: way.aim,
                 feet: way.seen(real),
                 aim: sightlines::aim_point(way.aim, p.player.state().scale),
                 real,
                 way,
-            })
+            }))
         };
         // Real injury takes priority over a previously visible bystander.
         // Resolve only through the same authoritative visibility test; when
@@ -181,21 +177,35 @@ impl Session {
             .filter(valid_threat)
             .or(brain.objective_threat.filter(valid_threat));
         if let Some(threat) = threat {
-            let target = visible(threat.subject, SightUrgency::Target);
+            let target = visible(threat.subject, SightUrgency::Target).ok().flatten();
             if target.is_some() || brain.objective.detail().is_some() {
-                return Sight { target };
+                return Sight {
+                    target,
+                    resume: None,
+                };
             }
         }
         // Keep tracking between ordinary reassessment turns. Visibility alone
         // must not lock a distant target forever while closer enemies pass.
-        let retained = brain.target.and_then(|t| visible(t, SightUrgency::Target));
+        let retained = brain
+            .target
+            .and_then(|t| visible(t, SightUrgency::Target).ok().flatten());
         if retained.is_some() && !cadence::beat(bot, cadence::salt::TARGET_REVIEW, tick, 12) {
-            return Sight { target: retained };
+            return Sight {
+                target: retained,
+                resume: brain.resume_scan,
+            };
         }
         // Through an opening, anyone may be in sight wherever they stand.
         let portals = !self.simulation.passages().list.is_empty();
         // Each enemy in view is its own option: the nearest, but each ally
         // already after one makes it farther (`team` overlap).
+        let overlap = kind.team.overlap();
+        let crowds = if overlap == 0.0 {
+            Default::default()
+        } else {
+            self.team_crowds(bot, tick)
+        };
         let mut candidates: Vec<(f32, OwnerId)> = self
             .peers
             .iter()
@@ -204,7 +214,7 @@ impl Session {
             .filter(|(d, _)| portals || *d < reach)
             .map(|(d, owner)| {
                 (
-                    d * (1.0 + kind.team.overlap() * self.team_crowd(bot, owner))
+                    d * (1.0 + overlap * crowds.get(&owner).copied().unwrap_or(0) as f32)
                         / if retained.is_some_and(|s| s.owner == owner) {
                             1.0 + crate::bot_kind::HOLD_MARGIN
                         } else {
@@ -215,15 +225,40 @@ impl Session {
             })
             .collect();
         candidates.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        // A row of hidden opponents can consume the whole share. Continue
+        // at the first untested candidate on our next turn, rechecking rank,
+        // reach, allegiance and sight against the current world.
+        // Only challengers ranked ahead of the retained target can win.
+        if let Some(seen) = retained
+            && let Some(rank) = candidates.iter().position(|(_, o)| *o == seen.owner)
+        {
+            candidates.truncate(rank);
+        }
+        if let Some(resume) = brain.resume_scan
+            && let Some(start) = candidates.iter().position(|(_, o)| *o == resume)
+        {
+            candidates.rotate_left(start);
+        }
+        for (_, owner) in candidates {
+            match visible(owner, SightUrgency::Ordinary) {
+                Ok(Some(seen)) => {
+                    return Sight {
+                        target: Some(seen),
+                        resume: None,
+                    };
+                }
+                Ok(None) => {}
+                Err(()) => {
+                    return Sight {
+                        target: retained,
+                        resume: Some(owner),
+                    };
+                }
+            }
+        }
         Sight {
-            target: candidates
-                .into_iter()
-                .find_map(|(_, owner)| {
-                    retained
-                        .filter(|s| s.owner == owner)
-                        .or_else(|| visible(owner, SightUrgency::Ordinary))
-                })
-                .or(retained),
+            target: retained,
+            resume: None,
         }
     }
     /// Whether a body standing at `feet` has open sky above and room all
@@ -346,14 +381,27 @@ mod tests {
             let mut brain = Brain::new(None, BotKind::default(), Vec3::ZERO, bot, 0);
             brain.target = Some(far);
             let mut noticed = false;
+            let mut deferred = false;
             for _ in 0..60 {
                 s.step().unwrap();
+                let tick = s.simulation.state().tick;
+                let review = cadence::beat(bot, cadence::salt::TARGET_REVIEW, tick, 12);
+                if review && !deferred {
+                    assert!(s.bot_spend_rays(bot, sightlines::ORDINARY_RAYS));
+                }
                 let sight = s.bot_sight(bot, &brain, s.peers[&bot].player.eye());
+                if !deferred && review || !review && brain.resume_scan.is_some() {
+                    assert_eq!(sight.resume, Some(near));
+                    assert_eq!(sight.target.map(|t| t.owner), Some(far));
+                    deferred = true;
+                }
+                brain.resume_scan = sight.resume;
                 noticed |= sight.target.is_some_and(|seen| seen.owner == near);
                 if hidden {
                     assert!(sight.target.is_some_and(|seen| seen.owner == far));
                 }
             }
+            assert!(deferred && brain.resume_scan.is_none());
             assert_eq!(
                 noticed, !hidden,
                 "retention cannot replace the shared visibility test"

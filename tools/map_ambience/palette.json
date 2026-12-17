@@ -7,7 +7,7 @@
   ],
   "maps": [
     {
-      "map": "v20/add-ons/map_bedroom/bedroom.mis",
+      "map": "map_bedroom:map/map_bedroom",
       "name": "Bedroom",
       "beds": [
         "indoor-base",
@@ -18,7 +18,7 @@
       "locals": []
     },
     {
-      "map": "v20/add-ons/map_bedroomdark/bedroomdark.mis",
+      "map": "map_bedroomdark:map/map_bedroomdark",
       "name": "Bedroom - Dark",
       "beds": [
         "indoor-base",
@@ -29,7 +29,7 @@
       "locals": []
     },
     {
-      "map": "v20/add-ons/map_construct/construct.mis",
+      "map": "map_construct:map/map_construct",
       "name": "Construct",
       "beds": [
         "indoor-base",
@@ -40,7 +40,7 @@
       "locals": []
     },
     {
-      "map": "v20/add-ons/map_destruct/destruct.mis",
+      "map": "map_destruct:map/map_destruct",
       "name": "Destruct",
       "beds": [
         "indoor-base",
@@ -51,7 +51,7 @@
       "locals": []
     },
     {
-      "map": "v20/add-ons/map_halloween_slate/halloweenslate.mis",
+      "map": "map_halloween_slate:map/map_halloween_slate",
       "name": "Halloween Slate",
       "beds": [
         "indoor-base",
@@ -62,7 +62,7 @@
       "locals": []
     },
     {
-      "map": "v20/add-ons/map_kitchen/kitchen.mis",
+      "map": "map_kitchen:map/map_kitchen",
       "name": "Kitchen",
       "beds": [
         "indoor-base",
@@ -89,7 +89,7 @@
       ]
     },
     {
-      "map": "v20/add-ons/map_kitchendark/kitchendark.mis",
+      "map": "map_kitchendark:map/map_kitchendark",
       "name": "Kitchen - Dark",
       "beds": [
         "indoor-base",
@@ -116,7 +116,7 @@
       ]
     },
     {
-      "map": "v20/add-ons/map_skylands/skylands.mis",
+      "map": "map_skylands:map/map_skylands",
       "name": "Skylands",
       "beds": [
         "indoor-base",
@@ -127,7 +127,7 @@
       "locals": []
     },
     {
-      "map": "v20/add-ons/map_slate/slate.mis",
+      "map": "map_slate:map/map_slate",
       "name": "Slate",
       "beds": [
         "indoor-base",
@@ -138,7 +138,7 @@
       "locals": []
     },
     {
-      "map": "v20/add-ons/map_slate_desert/slatedesert.mis",
+      "map": "map_slate_desert:map/map_slate_desert",
       "name": "Slate Desert",
       "beds": [
         "indoor-base",
@@ -149,7 +149,7 @@
       "locals": []
     },
     {
-      "map": "v20/add-ons/map_slate_sea_revised/slatesearevised.mis",
+      "map": "map_slate_sea_revised:map/map_slate_sea_revised",
       "name": "Slate Sea Revised",
       "beds": [
         "indoor-base",
@@ -160,7 +160,7 @@
       "locals": []
     },
     {
-      "map": "v20/add-ons/map_slate_storm_revised/slatestormrevised.mis",
+      "map": "map_slate_storm_revised:map/map_slate_storm_revised",
       "name": "Slate Storm Revised",
       "beds": [
         "rain"
@@ -170,7 +170,7 @@
       "locals": []
     },
     {
-      "map": "v20/add-ons/map_slopes/slopes.mis",
+      "map": "map_slopes:map/map_slopes",
       "name": "The Slopes",
       "beds": [
         "indoor-base",
@@ -181,7 +181,7 @@
       "locals": []
     },
     {
-      "map": "v20/add-ons/map_tutorial/tutorial.mis",
+      "map": "map_tutorial:map/map_tutorial",
       "name": "Tutorial",
       "beds": [
         "indoor-base",

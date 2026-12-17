@@ -209,6 +209,10 @@ pub struct PanelItem {
     /// A list's rows can be dragged to another list that allows it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub drag: bool,
+    /// The id of a field whose text keeps the list's matching rows in the
+    /// client as it stands; picking one still names its row of the whole set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<String>,
     #[serde(default)]
     pub buttons: Vec<PanelButton>,
     /// An image's Add-On texture (`package:texture/name`).
@@ -397,6 +401,9 @@ impl PanelItem {
         }
         if self.kind != PanelKind::List && (!self.columns.is_empty() || !self.icons.is_empty()) {
             return Some(format!("a {:?} item has no columns or icons", self.kind));
+        }
+        if self.kind != PanelKind::List && self.filter.is_some() {
+            return Some(format!("a {:?} item has no filter", self.kind));
         }
         let unused =
             |what: &str, set: bool| set.then(|| format!("a {:?} item has no {what}", self.kind));
@@ -596,6 +603,17 @@ impl Panel {
                 if !names.insert(id) {
                     return Some(format!("two controls are named {id:?}"));
                 }
+            }
+        }
+        // A list's filter names one of the panel's own fields.
+        for item in &self.items {
+            if let (PanelKind::List, Some(field)) = (item.kind, item.filter.as_deref())
+                && !self
+                    .items
+                    .iter()
+                    .any(|i| i.kind == PanelKind::Field && i.id == field)
+            {
+                return Some("a list's filter names a field of the panel".into());
             }
         }
         None

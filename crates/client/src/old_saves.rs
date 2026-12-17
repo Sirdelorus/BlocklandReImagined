@@ -48,7 +48,15 @@ impl Converter {
         let read = |path: PathBuf| std::fs::read(&path).with_context(|| path.display().to_string());
         let audio = read(paths.audio.join("manifest.json"))?;
         let weapons = read(paths.weapons.join("weapons.json"))?;
-        let vehicles = read(paths.vehicles.join("vehicles.json"))?;
+        // The base vehicles package was removed 2026-12-15 (the vehicles
+        // live in Add-On folders). `from_packs` reads `definitions` alone,
+        // so an empty pack reads exactly as the hollowed stub did; as with
+        // the weapons read above, Add-On packs are not merged in here.
+        let vehicles = match &paths.vehicles {
+            Some(dir) => read(dir.join("vehicles.json"))?,
+            None => serde_json::to_vec(&serde_json::json!({ "definitions": [] }))
+                .expect("an empty definitions object serializes"),
+        };
         let aliases = Aliases::from_packs(
             &serde_json::from_slice(&audio)?,
             &serde_json::from_slice(&weapons)?,

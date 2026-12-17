@@ -30,15 +30,22 @@ pub struct BrickFixture {
 impl BrickFixture {
     pub fn content() -> Result<Self> {
         let root = repo_root();
+        let content = root.join("content");
         let definitions = Definitions::load(
-            &bri_package::testing::pack_dir(&root.join("content"), "brick_catalog"),
-            &bri_package::testing::pack_dir(&root.join("content"), "geometry"),
+            &bri_package::testing::pack_dir(&content, "brick_catalog"),
+            &bri_package::testing::pack_dir(&content, "geometry"),
         )?;
+        // The base bundle with every Add-On's print packs after it, as the
+        // app's `ClientContent::materials` loads them: the C4 move
+        // (2026-12-15) took the stock prints out of the base
+        // `brick-materials.json` into the Add-On folders.
+        let packages = bri_package::packages::PackageSet::load_root(&content)?;
+        let extras = bri_net::content_identity::print_providers(&content, &packages)?;
         Ok(Self {
-            materials: BrickMaterials::load(&bri_package::testing::pack_dir(
-                &root.join("content"),
-                "brick_materials",
-            ))?,
+            materials: BrickMaterials::load_with(
+                &bri_package::testing::pack_dir(&content, "brick_materials"),
+                &extras,
+            )?,
             meshes: definitions
                 .entries
                 .into_iter()

@@ -598,14 +598,14 @@ fn packages(v: Variant) -> Arc<bri_package_runtime::Catalog> {
     Arc::new(catalog)
 }
 
-/// The ball (the Steel Ball Kit's, renamed) and the odd car (the test car
+/// The ball (the Steel Ball's, renamed) and the odd car (the test car
 /// with its own steering, brakes and engine), and the bot kind with the
 /// odd body.
 fn vehicles(v: Variant) -> (bri_vehicles::Pack, Vec<bri_sim::bot_kind::BotKind>) {
     let mut pack = bri_vehicles::testing::pack();
     let kit = bri_vehicles::Pack::load(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../packages/showcase/steel-ball-kit/assets/vehicles.json"),
+            .join("../../packages/showcase/steel-ball/content/assets/vehicles.json"),
     )
     .unwrap();
     let mut ball = kit.definitions.into_iter().next().unwrap();
@@ -627,7 +627,7 @@ fn vehicles(v: Variant) -> (bri_vehicles::Pack, Vec<bri_sim::bot_kind::BotKind>)
     car.engine_force *= 1.3;
     pack.definitions.push(car);
     let mut kinds = bri_sim::bot_kind::BotPack::from_json(include_bytes!(
-        "../../../packages/blockhead_bot/assets/bots.json"
+        "../../../packages/bot_blockhead/assets/bots.json"
     ))
     .unwrap()
     .bots;

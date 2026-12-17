@@ -96,6 +96,14 @@ impl Decals {
                 bri_weapons::DecalBlend::Additive => AlphaMode::Additive,
                 _ => AlphaMode::Multiply,
             };
+            if decal.blend != bri_weapons::DecalBlend::Alpha {
+                // Additive and multiply art is an effect acting on what
+                // is behind it - glow, or a shading - not pigment lying
+                // on the ground, so it stays unlit: a glow does not dim
+                // at night, and alpha art (footprints, blood) takes the
+                // lit stock disc above.
+                data.materials[0].kind = MaterialKind::Unlit;
+            }
             if decal.blend == bri_weapons::DecalBlend::DoubleMultiply {
                 for v in &mut data.vertices {
                     v.color[..3].fill(2.);
@@ -311,8 +319,11 @@ fn usable(at: Vec3, normal: Vec3, decal: &bri_weapons::Decal, scale: f32) -> boo
 }
 
 /// A disc 1 across facing +Z: solid to 0.3 from the middle, fading to
-/// nothing at the rim, drawn unlit and blended so the instance tint is its
-/// colour.
+/// nothing at the rim, blended so the instance tint is its colour, and
+/// lit where it lands - the scene's ambient, its sun and the nearest
+/// lamps - so a mark sinks into the dark with its ground instead of
+/// standing out on it: drawn unlit, a dark streak's constant tint read
+/// as a glow at night, which the playtest caught on the karts' skids.
 fn unit_mark() -> SceneData {
     const SIDES: u32 = 16;
     let vertex = |x: f32, y: f32, alpha: f32| SceneVertex {
@@ -339,7 +350,11 @@ fn unit_mark() -> SceneData {
         indices.extend([inner, outer, outer_next, inner, outer_next, inner_next]);
     }
     let mut material = Material::surface("decal", 0, 0);
-    material.kind = MaterialKind::Unlit;
+    material.kind = MaterialKind::ActorLit;
+    // The sun and lamps at full gain, nothing baked, no glow of its own:
+    // a dropped item's share, and the marks take the light where they
+    // land like one.
+    material.parameters = Some([[1., 1., 0., 0.], [0.; 4], [0.; 4], [0.; 4]]);
     material.alpha = AlphaMode::Blend;
     SceneData {
         id: "decal".into(),
@@ -535,5 +550,55 @@ mod tests {
         );
         decals.clear();
         assert_eq!(decals.live_count(), 0);
+    }
+
+    /// Marks are pigment lying on the ground, lit where they land: the
+    /// stock disc is a lit body (a dropped item's gains - the sun and
+    /// the lamps at full, nothing baked, no glow of its own), and
+    /// textured alpha art takes the same material, so a skid streak or
+    /// a footprint sinks into the dark with its ground instead of
+    /// glowing on it. Additive and multiply art is an effect on what
+    /// is behind it and stays unlit.
+    #[test]
+    fn marks_are_lit_where_they_land_and_glow_effects_stay_unlit() {
+        let stock = unit_mark();
+        let material = &stock.materials[0];
+        assert_eq!(material.kind, MaterialKind::ActorLit);
+        assert_eq!(
+            material.parameters.expect("the light's gains"),
+            [[1., 1., 0., 0.], [0.; 4], [0.; 4], [0.; 4]]
+        );
+        let image = bri_render::scene::SceneImage {
+            label: "print".into(),
+            width: 1,
+            height: 1,
+            rgba: vec![255; 4],
+            srgb: true,
+        };
+        let mut decals = Decals::default();
+        decals.add_textured(None, Vec3::ZERO, Vec3::Z, &hole(), 1., Some(&image));
+        assert_eq!(
+            decals
+                .textured
+                .values()
+                .next()
+                .unwrap()
+                .data
+                .as_ref()
+                .unwrap()
+                .materials[0]
+                .kind,
+            MaterialKind::ActorLit,
+            "textured alpha art is ground pigment too"
+        );
+        let mut glow = hole();
+        glow.blend = bri_weapons::DecalBlend::Additive;
+        decals.add_textured(None, Vec3::ZERO, Vec3::Z, &glow, 1., Some(&image));
+        let key = format!("{:?}:{}", glow.blend, image.label);
+        assert_eq!(
+            decals.textured[&key].data.as_ref().unwrap().materials[0].kind,
+            MaterialKind::Unlit,
+            "glow stays glow, lit or not"
+        );
     }
 }

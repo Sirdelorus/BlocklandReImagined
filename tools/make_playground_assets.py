@@ -615,7 +615,7 @@ def fizzer(root):
         {'center': c, 'size': s, 'color': col} for c, s, col in boxes]}
     write_json(root / 'playground-fizzer-look' / 'models' / 'fizzer.json', model)
 
-    assets = root / 'playground-fizzer' / 'assets'
+    assets = root / 'playground-fizzer' / 'content' / 'assets'
     # A crackling hiss, half a second, played again and again while the
     # wick burns: noise with a crackle of random pops.
     hiss = [x * (0.35 + (0.65 if rng.random() < 0.02 else 0.0)) for x in noise(0.5)]
@@ -684,7 +684,7 @@ def fizzer(root):
 def stomper_feed(root):
     """How a flattened Stomper is told in the kill feed: a damage type its
     rules (`playground-stomper-rules`) deal."""
-    write_json(root / 'playground-stomper' / 'assets' / 'weapons.json', {
+    write_json(root / 'playground-stomper' / 'content' / 'assets' / 'weapons.json', {
         'schema_version': 5,
         'id': 'playground-stomper',
         'items': {},

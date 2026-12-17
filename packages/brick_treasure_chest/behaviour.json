@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "script": "treasure.rhai",
+  "on_brick": [
+    "v20/brick/bricktreasurechestdata",
+    "v20/brick/bricktreasurechestopendata"
+  ],
+  "on_brick_activate": [
+    "v20/brick/bricktreasurechestdata",
+    "v20/brick/bricktreasurechestopendata"
+  ],
+  "core_brick_inputs": ["onActivate"],
+  "tick_interval": 1,
+  "commands": [
+    { "name": "treasurestatus", "while_dead": true },
+    { "name": "nextchest", "admin": true, "args": ["string"] }
+  ],
+  "state": {
+    "global": {
+      "closing": { "default": {}, "persist": false }
+    },
+    "player": {
+      "found": { "default": [] },
+      "cursor": { "default": 0, "persist": false }
+    }
+  }
+}

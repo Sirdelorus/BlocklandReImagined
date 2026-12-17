@@ -29,7 +29,7 @@ fn imported_ctf_bot_takes_the_actual_flag_and_returns_it_for_its_team() {
     let mut packages = PackageSet::load_root(&root).unwrap();
     packages.packages.retain(|p| p.role.is_some());
     for id in [
-        "blockhead_bot",
+        "bot_blockhead",
         "bot_hole",
         "gamemode_slayer",
         "gamemode_slayer_ctf",

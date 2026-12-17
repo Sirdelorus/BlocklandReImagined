@@ -1,6 +1,6 @@
 //! Native vehicle packs for vehicle rendering tests: the generated v20 pack,
 //! or `bri_client::testing::vehicles`' made-up one (the engine's made-up
-//! catalog with box models), which `VehicleAssets::load` reads through the
+//! catalog with box models), which `VehicleFixture::assets` reads through the
 //! same checks.
 #![allow(dead_code)]
 
@@ -11,8 +11,13 @@ use glam::Vec3;
 use std::path::PathBuf;
 
 pub struct VehicleFixture {
-    /// The folder holding `vehicles.json`.
-    pub dir: PathBuf,
+    /// The content root the pack loads against.
+    pub root: PathBuf,
+    /// The base vehicles package's directory, `None` when no package fills
+    /// the role (the hollowed base stub was removed 2026-12-15).
+    pub base: Option<PathBuf>,
+    /// Every Add-On directory providing `assets/vehicles.json`.
+    pub extras: Vec<(String, PathBuf)>,
     /// The weapons pack whose explosion debris the vehicle pack carries.
     pub weapons: bri_weapons::Pack,
     /// Whether this is the generated v20 content.
@@ -33,8 +38,12 @@ impl VehicleFixture {
         let weapons = bri_weapons::Pack::from_json(&std::fs::read(
             bri_package::testing::pack_dir(&root.join("content"), "weapons").join("weapons.json"),
         )?)?;
+        let content = root.join("content");
+        let (base, extras) = bri_client::testing::vehicle_parts(&content)?;
         Ok(Self {
-            dir: bri_package::testing::pack_dir(&root.join("content"), "vehicles"),
+            root: content,
+            base,
+            extras,
             weapons,
             content: true,
             drawn: [
@@ -52,6 +61,16 @@ impl VehicleFixture {
             out: root.join("artifacts/native-vehicles"),
             _scratch: None,
         })
+    }
+
+    /// The fixture's vehicles as the game loads them: the made-up pack on
+    /// its own, or the real content's merged view.
+    pub fn assets(&self) -> Result<bri_client::vehicles::VehicleAssets> {
+        bri_client::vehicles::VehicleAssets::load_with(
+            &self.root,
+            self.base.as_deref(),
+            &self.extras,
+        )
     }
 
     pub fn synthetic() -> Result<Self> {
@@ -80,7 +99,9 @@ impl VehicleFixture {
         })
         .collect::<Result<_>>()?;
         Ok(Self {
-            dir: dir.path().to_path_buf(),
+            root: dir.path().to_path_buf(),
+            base: Some(dir.path().to_path_buf()),
+            extras: vec![],
             weapons,
             content: false,
             drawn,

@@ -82,6 +82,22 @@ earlier distribution-inventory limits. No community package is promoted to vanil
 merely by being present. Runtime loading verifies contained paths, hashes, image
 dimensions and aggregate memory bounds before decoding. It never reads Torque.
 
+Since the 2026-12-15 content restructure the 53 community-zip face/decal PNGs
+live beside the Add-Ons that provide them — `content/addons/face_default`,
+`face_jirue`, `face_mythbusters`, `decal_default`, `decal_jirue`, `decal_worm`
+and `decal_hoodie`, each a `textures/<name>.png` folder with a `package.json`
+providing kind `texture` — and their catalog entries carry a `package` field
+naming that folder. The pack itself keeps the ten vanilla textures under
+readable paths mirroring their v20 sources (`shapes/*.png`,
+`shapes/player/decals/aaa-none.png`, `shapes/player/faces/smiley.png`). Keys,
+checksums, dimensions and source strings are unchanged, so no id migrates:
+`AvatarAssets::load` reads the pack-resident entries and
+`AvatarAssets::load_addon_textures` resolves the rest from the package set,
+dropping an entry with a report when its Add-On is missing or its bytes fail
+their checks. The `avatar_material_bundle` converter still emits the old
+single-pack hash-name layout — see the status notes in
+`docs/content-regeneration.md`.
+
 Stock body rules come from `GameConnection::applyBodyParts` and `ApplyBodyColors`
 at recovered server script lines 3796 and 3866: skirts replace legs, trims use leg
 colors, hats restrict accents, and packs raise the head. Head/body paint is opaque

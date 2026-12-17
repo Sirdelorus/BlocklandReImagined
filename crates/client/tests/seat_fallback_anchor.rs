@@ -200,6 +200,8 @@ fn vehicle() -> Result<(
         turret_broken: false,
         scale: 2.3,
         lights: false,
+        powered_off: false,
+        stereo: None,
     };
     let pose = VehiclePose {
         passage_frame: Default::default(),

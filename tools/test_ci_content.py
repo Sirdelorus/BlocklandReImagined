@@ -64,6 +64,29 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(info['files']['renamed/file'], hashlib.sha256(b'fixture').hexdigest())
         self.assertIn('packages.json', info['files'])
 
+    def test_packs_every_addon_folder_and_the_disabled_list(self):
+        content = self.root / 'content'
+        (content / 'renamed').mkdir(parents=True)
+        (content / 'renamed/file').write_bytes(b'fixture')
+        # An Add-On listed inside its own folder (its content/ or server/
+        # side) and one only discovered: both travel whole.
+        (content / 'addons' / 'listed' / 'content').mkdir(parents=True)
+        (content / 'addons' / 'listed' / 'content' / 'package.json').write_text('{}')
+        (content / 'addons' / 'listed' / 'server').mkdir()
+        (content / 'addons' / 'listed' / 'server' / 'package.json').write_text('{}')
+        (content / 'addons' / 'discovered').mkdir()
+        (content / 'addons' / 'discovered' / 'package.json').write_text('{}')
+        (content / 'packages.json').write_text(json.dumps({'schema_version': 1, 'packages': [
+            {'dir': 'renamed'}, {'dir': 'addons/listed/content'}]}))
+        (content / 'packages-disabled.json').write_text(json.dumps({'schema_version': 1, 'packages': [
+            {'dir': 'addons/discovered'}]}))
+        ci_content.pack(content, self.archive)
+        info = ci_content.verify(self.archive)
+        self.assertEqual(info['packs'], ['renamed', 'addons/discovered', 'addons/listed'])
+        for name in ('addons/listed/content/package.json', 'addons/listed/server/package.json',
+                     'addons/discovered/package.json', 'packages-disabled.json'):
+            self.assertIn(name, info['files'])
+
     def test_refuses_environments_built_without_steam(self):
         content = self.root / 'content'
         (content / 'env').mkdir(parents=True)

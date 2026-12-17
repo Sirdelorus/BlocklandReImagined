@@ -54,6 +54,36 @@ pub struct Choices {
     /// their pictures are.
     pub pack: Arc<Pack>,
     pack_root: Option<PathBuf>,
+    /// The Add-On folders packaged pictures resolve from, when the caller
+    /// gave a content root ([`Addons`]).
+    addons: Option<Addons>,
+}
+
+/// Where the pictures an environment entry names by Add-On live: the
+/// content root whose `addons/` folders `packages.json` lists, and the list
+/// itself. A picture whose entry names no package resolves beside whatever
+/// names it — the pack or a map bundle — and needs none of this.
+#[derive(Clone, Debug)]
+pub struct Addons {
+    root: PathBuf,
+    set: bri_package::packages::PackageSet,
+}
+
+impl Addons {
+    pub fn new(root: PathBuf, set: bri_package::packages::PackageSet) -> Self {
+        Self { root, set }
+    }
+    /// The folder package `id` provides from, resolved and confirmed to
+    /// stay inside the content root.
+    pub fn dir(&self, id: &str) -> Result<PathBuf> {
+        let entry = self
+            .set
+            .packages
+            .iter()
+            .find(|p| p.id == id)
+            .with_context(|| format!("Add-On `{id}` is not in the package list"))?;
+        bri_package::packages::package_dir(&self.root, entry)
+    }
 }
 
 /// A sky's name: its material list, lower case with forward slashes.
@@ -86,17 +116,34 @@ fn sky_label(source: &str) -> String {
 
 impl Choices {
     /// The skies of the environment pack at `pack` (when there is one),
-    /// then those of the map bundle at `root` Steam lacks, in its maps'
-    /// order, each once.
-    pub fn load(root: &Path, pack: Option<&Path>) -> Result<Self> {
-        let root = root.canonicalize().context("Opening native map bundle")?;
-        let bundle: Value = serde_json::from_slice(&read(&root, "bundle.json")?)?;
-        let mut choices = Self::from_bundle(root, &bundle)?;
+    /// then those of the base map bundle at `root` (when there is one —
+    /// the vanilla maps may live entirely in Add-On folders) that Steam
+    /// lacks, in the bundle's maps' order, each once. `addons` resolves the
+    /// pictures whose entries name an Add-On folder.
+    pub fn load(root: Option<&Path>, pack: Option<&Path>, addons: Option<Addons>) -> Result<Self> {
+        let mut choices = match root {
+            Some(root) => {
+                let root = root.canonicalize().context("Opening native map bundle")?;
+                let bundle: Value = serde_json::from_slice(&read(&root, "bundle.json")?)?;
+                Self::from_bundle(root, &bundle)?
+            }
+            // No base bundle: no skies of its own to offer, and the pack's
+            // stand in. (The map folders' own skies are a later step.)
+            None => Self {
+                root: PathBuf::new(),
+                skies: Vec::new(),
+                maps: BTreeMap::new(),
+                pack: Arc::new(Pack::default()),
+                pack_root: None,
+                addons: None,
+            },
+        };
         if let Some(dir) = pack {
             let dir = dir.canonicalize().context("Opening the environment pack")?;
             let pack = Pack::load(&dir)?;
             choices.add_pack(dir, pack);
         }
+        choices.addons = addons;
         Ok(choices)
     }
     /// Steam's skies first; a stock sky Steam has a copy of (the same first
@@ -182,12 +229,14 @@ impl Choices {
                 ..Default::default()
             }),
             pack_root: None,
+            addons: None,
         })
     }
     /// One of the environment pack's pictures (a ground's or water's
     /// texture, or a thumbnail), checked against its checksum.
     pub fn picture(&self, picture: &Image) -> Result<SceneImage> {
         image(
+            self.addons.as_ref(),
             self.pack_root.as_deref().context("No environment pack")?,
             picture,
         )
@@ -210,7 +259,11 @@ impl Choices {
     /// cloud layer (a storm is mostly cloud), or plain white.
     pub fn sky_thumbnail(&self, choice: &SkyChoice) -> Result<SceneImage> {
         if let Some(picture) = &choice.thumbnail {
-            return Ok(thumbnail(&image(&choice.root, picture)?));
+            return Ok(thumbnail(&image(
+                self.addons.as_ref(),
+                &choice.root,
+                picture,
+            )?));
         }
         let Some(environment) = &choice.environment else {
             return Ok(SceneImage {
@@ -222,9 +275,9 @@ impl Choices {
             });
         };
         let face = environment.faces.first().context("Sky has no sides")?;
-        let mut picture = thumbnail(&image(&choice.root, face)?);
+        let mut picture = thumbnail(&image(self.addons.as_ref(), &choice.root, face)?);
         if let Some(cloud) = environment.clouds.first() {
-            let cloud = thumbnail(&image(&choice.root, &cloud.image)?);
+            let cloud = thumbnail(&image(self.addons.as_ref(), &choice.root, &cloud.image)?);
             for (under, over) in picture
                 .rgba
                 .chunks_exact_mut(4)
@@ -274,7 +327,7 @@ impl Choices {
         strip_sky(scene);
         match (picked, own) {
             (Some(choice), _) => self.append_choice(scene, choice, ground),
-            (None, Some((root, own))) => append_sky(&root, scene, &own),
+            (None, Some((root, own))) => append_sky(&root, None, scene, &own),
             // A map without a sky keeps none unless one is picked.
             (None, None) => Ok(()),
         }
@@ -293,7 +346,7 @@ impl Choices {
             environment.bottom = !ground;
         }
         if choice.environment.is_some() {
-            append_sky(&choice.root, scene, &environment)
+            append_sky(&choice.root, self.addons.as_ref(), scene, &environment)
         } else {
             let white = scene.images.len();
             scene.images.push(SceneImage::white());
@@ -317,6 +370,7 @@ fn plain_sky() -> Environment {
     let side = Image {
         file: "plain.png".into(),
         source: PLAIN_SKY.into(),
+        package: None,
         sha256: "0".repeat(64),
         width: 1,
         height: 1,
@@ -343,11 +397,23 @@ fn plain_sky() -> Environment {
     }
 }
 
-/// One of a sky's pictures, checked against its recorded checksum.
-fn image(root: &Path, image: &Image) -> Result<SceneImage> {
+/// One of a sky's pictures, checked against its recorded checksum: an
+/// image whose entry names an Add-On resolves from its folder under the
+/// content root, the rest from beside `root`.
+fn image(addons: Option<&Addons>, root: &Path, image: &Image) -> Result<SceneImage> {
     use sha2::{Digest, Sha256};
+    let at = match &image.package {
+        None => file(root, &image.file)?,
+        Some(pkg) => {
+            let addons = addons.context(format!(
+                "Picture {} is in Add-On `{pkg}`, but no content root was given to resolve Add-On folders",
+                image.source
+            ))?;
+            file(&addons.dir(pkg)?, &image.file)?
+        }
+    };
     let mut bytes = Vec::new();
-    std::fs::File::open(file(root, &image.file)?)?
+    std::fs::File::open(&at)?
         .take(32 * 1024 * 1024 + 1)
         .read_to_end(&mut bytes)?;
     ensure!(
@@ -363,9 +429,12 @@ fn image(root: &Path, image: &Image) -> Result<SceneImage> {
     Ok(decoded)
 }
 
-/// Add `environment`'s sky box, clouds and fog to `out`.
+/// Add `environment`'s sky box, clouds and fog to `out`. `addons` resolves
+/// pictures whose entries name an Add-On; a map bundle's own skies pass
+/// None, as theirs are never packaged.
 pub(crate) fn append_sky(
     root: &Path,
+    addons: Option<&Addons>,
     out: &mut SceneData,
     environment: &Environment,
 ) -> Result<()> {
@@ -382,7 +451,7 @@ pub(crate) fn append_sky(
         out.images.push(if i == 5 && !environment.bottom {
             SceneImage::white()
         } else {
-            image(root, picture)?
+            image(addons, root, picture)?
         });
     }
     let faces = environment.faces.len();
@@ -393,7 +462,7 @@ pub(crate) fn append_sky(
             let elements = flare
                 .elements
                 .iter()
-                .map(|e| Ok((image(root, &e.image)?, e.clone())))
+                .map(|e| Ok((image(addons, root, &e.image)?, e.clone())))
                 .collect::<Result<Vec<_>>>()?;
             Ok::<_, anyhow::Error>(std::sync::Arc::new(crate::scene::LensFlareScene {
                 cutoff_angle: flare.cutoff_angle,
@@ -599,7 +668,7 @@ mod tests {
             material: 0,
             center: [0.0; 3],
         });
-        append_sky(&choices.root, &mut scene, &choices.maps["v20/a.mis"]).unwrap();
+        append_sky(&choices.root, None, &mut scene, &choices.maps["v20/a.mis"]).unwrap();
         scene
     }
     fn drawn_sky_colors(scene: &SceneData) -> Vec<[u8; 4]> {
@@ -768,5 +837,45 @@ mod tests {
         ] {
             assert_eq!(sky_label(source), label);
         }
+    }
+
+    /// An entry naming an Add-On resolves from its folder under the content
+    /// root (the restructured catalog's entries); a packaged picture with no
+    /// content root to resolve from, a folder the package list doesn't name,
+    /// or bytes that don't match the record all error rather than fall back.
+    #[test]
+    fn packaged_pictures_resolve_from_the_content_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let content = dir.path().join("content");
+        let folder = content.join("addons").join("sky_fixture");
+        std::fs::create_dir_all(&folder).unwrap();
+        let value = picture(&folder, "side.png", [30, 90, 160, 255], 4);
+        let listed: bri_package::packages::PackageSet = serde_json::from_value(json!({
+            "schema_version": 1,
+            "packages": [
+                { "id": "sky_fixture", "version": "1.0.0", "side": "shared",
+                  "dir": "addons/sky_fixture" },
+            ],
+        }))
+        .unwrap();
+        let addons = Addons::new(content.canonicalize().unwrap(), listed);
+        let mut entry: Image = serde_json::from_value(value).unwrap();
+        entry.package = Some("sky_fixture".into());
+        let loaded = image(Some(&addons), &content, &entry).unwrap();
+        assert_eq!(&loaded.rgba[..4], &[30, 90, 160, 255]);
+        let error = image(None, &content, &entry).unwrap_err().to_string();
+        assert!(error.contains("no content root"), "{error}");
+        let unlisted: bri_package::packages::PackageSet =
+            serde_json::from_value(json!({ "schema_version": 1, "packages": [] })).unwrap();
+        assert!(
+            image(
+                Some(&Addons::new(content.clone(), unlisted)),
+                &content,
+                &entry
+            )
+            .is_err()
+        );
+        std::fs::write(folder.join("side.png"), b"not the picture").unwrap();
+        assert!(image(Some(&addons), &content, &entry).is_err());
     }
 }

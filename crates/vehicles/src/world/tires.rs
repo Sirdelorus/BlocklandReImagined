@@ -19,6 +19,19 @@ pub struct WheelState {
     pub contact: bool,
     /// Rolled angle, radians, forward positive (`apos`).
     pub rotation: f32,
+    /// While the brake pedal was held and the wheel was braking, the
+    /// lateral force the friction circle actually let through. Stored so
+    /// the release can ease cornering back up from it instead of
+    /// snapping to full the instant the pedal comes up.
+    #[serde(default)]
+    pub brake_release_from: f32,
+    /// 0 at the tick the brake pedal is released while the wheel is still
+    /// sliding, ramping to 1 over about four ticks. Multiplies the gap
+    /// between the brake-limited lateral force and full demand, so the
+    /// kart turns in smoothly instead of twitching — trail braking stays
+    /// a skill, not a one-tick snap.
+    #[serde(default)]
+    pub brake_release_ease: f32,
     pub tire: TireState,
 }
 impl Default for WheelState {
@@ -27,6 +40,8 @@ impl Default for WheelState {
             extension: 1.,
             contact: false,
             rotation: 0.,
+            brake_release_from: 0.,
+            brake_release_ease: 0.,
             tire: TireState::default(),
         }
     }
@@ -41,6 +56,18 @@ pub struct TireState {
     pub longitudinal: f32,
     /// Past its grip at the last update: kinetic friction holds it.
     pub slipping: bool,
+    /// The brake pedal wound this wheel into a slide at the last update:
+    /// its [`brake_skid`](crate::schema::Definition)'s soft pull carries
+    /// past letting go of the pedal, and the same definition's
+    /// `brake_lock_seconds` unwind turns the wound wheel back up to its
+    /// rolling speed at the rate the lock wound it down — until the tyre rolls again, its own
+    /// pull back within the cap's softness — so a skid's release hands
+    /// the force back gently instead of slamming the friction circle's
+    /// whole grip into the momentum the skid was carrying, and the kart
+    /// stops steering on locked tyres. Older checkpoints restore it
+    /// false.
+    #[serde(default)]
+    pub pedal_skid: bool,
 }
 impl TireState {
     pub fn is_finite(&self) -> bool {
@@ -53,6 +80,9 @@ pub(super) struct Drive {
     pub steering: f32,
     pub throttle: f32,
     pub braking: bool,
+    /// The brake pedal itself, apart from a reversed throttle's brake
+    /// under `throttle_brakes`: `brake_assist` floors the pedal only.
+    pub brake_pedal: bool,
     pub jetting: bool,
     /// Whether each tyre force wakes the body (a driven vehicle) or
     /// leaves Rapier's sleep timer alone (an empty one).
@@ -76,6 +106,20 @@ pub(super) fn opposites(d: &Definition) -> Vec<Option<usize>> {
 struct Surface {
     normal: Vec3,
     point: Vec3,
+    /// What the ground under the wheel is worth as a share of the tyre's
+    /// friction (`Definition::surface_grip`): 1 is v20's whole circle.
+    share: f32,
+}
+/// What a wheel ray meets: how far along it ran, that surface's normal
+/// as seen from the body's side, and the hit's collider and triangle —
+/// what the surface kind under the wheel is named on
+/// ([`SurfaceResolver`]).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Hit {
+    pub distance: f32,
+    pub normal: Vec3,
+    pub collider: ColliderHandle,
+    pub triangle: u32,
 }
 /// `WheeledVehicle::extendWheels` then the wheel half of `updateForces`:
 /// finds each wheel's ground, adds the spring and tyre forces to the body
@@ -89,9 +133,9 @@ pub(super) struct Through {
 impl Through {
     /// A ray from the hub's mount at `start` along `direction` for
     /// `length`, as from the body's middle at `from`: through any opening
-    /// between the middle and the mount, and then any it goes in by. The
-    /// distance to what it meets, and that surface's normal as seen from
-    /// the body's side.
+    /// between the middle and the mount, and then any it goes in by. What
+    /// it meets ([`Hit`]): the distance, that surface's normal as seen
+    /// from the body's side, and the hit's collider and triangle.
     pub fn cast(
         &self,
         q: &QueryPipeline,
@@ -99,11 +143,16 @@ impl Through {
         start: Vec3,
         direction: Vec3,
         length: f32,
-    ) -> Option<(f32, Vec3)> {
+    ) -> Option<Hit> {
         if self.openings.list.is_empty() {
             return q
                 .cast_ray_and_get_normal(&Ray::new(start, direction), length, true)
-                .map(|(_, hit)| (hit.time_of_impact, hit.normal));
+                .map(|(collider, hit)| Hit {
+                    distance: hit.time_of_impact,
+                    normal: hit.normal,
+                    collider,
+                    triangle: hit.subshape,
+                });
         }
         // A mount already past an opening's plane is beyond the partner.
         let (start, before) = self.openings.travel(from, start);
@@ -113,14 +162,22 @@ impl Through {
             .cast(start, direction, length, |leg| {
                 Ok::<_, ()>(
                     q.cast_ray_and_get_normal(&Ray::new(leg.from, leg.direction), leg.length, true)
-                        .map(|(_, hit)| (leg.start + hit.time_of_impact, hit.normal)),
+                        .map(|(collider, hit)| Hit {
+                            distance: leg.start + hit.time_of_impact,
+                            normal: hit.normal,
+                            collider,
+                            triangle: hit.subshape,
+                        }),
                 )
             })
             .ok()
             .flatten()
-            .map(|((distance, normal), leg)| {
+            .map(|(hit, leg)| {
                 let back = (leg.carry * before).inverse();
-                (distance, back.transform_vector3(normal))
+                Hit {
+                    normal: back.transform_vector3(hit.normal),
+                    ..hit
+                }
             })
     }
 }
@@ -134,6 +191,7 @@ pub(super) fn update(
     drive: Drive,
     dt: f32,
     through: &Through,
+    resolver: Option<&dyn SurfaceResolver>,
 ) {
     let wake = drive.wake;
     let (origin, rotation, middle) = {
@@ -160,6 +218,11 @@ pub(super) fn update(
                 .exclude_sensors()
                 .groups(groups),
         );
+        // The resolver reads the physics the ray hit — what its collider
+        // is tagged as — so the loop below holds the world as a shared
+        // borrow: the query pipeline and the resolver are both borrows
+        // of it, and neither outlives this block.
+        let ground: &PhysicsWorld = world;
         d.wheels
             .iter()
             .zip(wheels.iter_mut())
@@ -168,16 +231,28 @@ pub(super) fn update(
                 let start = mount(w);
                 let hit = through.cast(&q, middle, start, -up, length + radius);
                 s.contact = hit.is_some();
-                s.extension = hit.map_or(1., |(distance, _)| {
-                    ((distance - radius) / length).clamped(0., 1.)
-                });
-                hit.map(|(distance, normal)| Surface {
-                    normal: if normal.length_squared() > 0.5 {
-                        normal
+                s.extension = hit.map_or(1., |h| ((h.distance - radius) / length).clamped(0., 1.));
+                // What the ground under the wheel is worth: the row's
+                // share for the kind the resolver names, `*` for a kind
+                // nothing names, and v20's whole circle when no row, no
+                // resolver or no hit — times 1 changes no bits.
+                let share = match (d.surface_grip.as_ref(), resolver, hit.as_ref()) {
+                    (Some(row), Some(r), Some(h)) => match r.kind(ground, h.collider, h.triangle) {
+                        Some(kind) => row.get(kind).or_else(|| row.get("*")),
+                        None => row.get("*"),
+                    }
+                    .copied()
+                    .unwrap_or(1.),
+                    _ => 1.,
+                };
+                hit.map(|h| Surface {
+                    normal: if h.normal.length_squared() > 0.5 {
+                        h.normal
                     } else {
                         up
                     },
-                    point: start - up * distance,
+                    point: start - up * h.distance,
+                    share,
                 })
             })
             .collect()
@@ -190,10 +265,71 @@ pub(super) fn update(
     let b = &mut world.bodies[body];
     let mass = d.mass;
     let momentum = mass / wheels.len().max(1) as f32;
-    // Engine and brakes: the brake, else the throttle (doubled while
+    // `downforce`: the wing's grip bonus, grown by the square of the
+    // ground speed and split across the wheels. It feeds the friction
+    // circles alone below, never the springs, so a winged kart pins
+    // itself down without its ride height turning stiff.
+    let downforce = d.downforce * b.linvel().length_squared() / wheels.len().max(1) as f32;
+    // `brake_skid`'s cap for the pedal's wheels: the wheel loop below
+    // checks its windows per wheel — the pedal's above its speed, and a
+    // wheel the pedal wound carrying its soft pull past the release.
+    // `None` for every other brake — the engine's, and a reversed
+    // throttle's crisp stop.
+    let skid = d.brake_skid.as_ref();
+    // `brake_lock_seconds`: the pedal's progressive lock-up — while the
+    // pedal is held, a wheel on the ground winds its spin toward the
+    // lock at a rate that would finish in `seconds` from its own
+    // rolling speed, so the lock-up winds on over about half a second
+    // and the tyre slides on the stretch the wind-up feeds it, instead
+    // of the pedal's whole demand slamming every wheel to spin 0 in a
+    // few ticks. Each wheel winds at its own rolling speed, so front
+    // and rear reach the lock together and the skid stays balanced;
+    // the drift's lateral share still shapes the slide a held turn
+    // runs. The pedal only: a reversed throttle's brake never winds
+    // here, its crisp stop untouched.
+    let lock = d.brake_lock_seconds.filter(|_| drive.brake_pedal);
+    // `drift`: braking at speed trades grip for a slide. V20's brakes
+    // stop the kart far before a slide can build, and a turn entered at
+    // speed grips instead of drifting — the playtest's karts "can't
+    // drift when braking at high speed". Past `min_speed`, while the
+    // driver brakes into a turn, the brake's demand backs off to the
+    // drift's brake share — None, `grip`'s share — of its v20 strength,
+    // so the kart keeps its speed in the drift window, and the tyre's
+    // lateral room, the cornering share of its friction circle, shrinks
+    // to `grip` of its v20 size, so the steering's demand runs past the
+    // shrunk edge and the kart drifts: a long, steered slide that
+    // carries its speed through the turn. Braking straight keeps v20's
+    // full strength, a turn on the throttle keeps v20's circle, and
+    // released or below `min_speed`, the tyres hold v20's ellipse bit
+    // for bit. The two shares are apart so a pack can raise
+    // `brake_force` — the plain pedal locking the wheels, as the
+    // speedkart playtest asked — without moving the braking its tuned
+    // drift was measured with.
+    let drifting = d.drift.as_ref().filter(|drift| {
+        b.linvel().length() > drift.min_speed && drive.braking && drive.steering != 0.
+    });
+    let drift_share = drifting.map_or(1., |drift| drift.grip);
+    let drift_brake = drifting.map_or(1., |drift| drift.brake.unwrap_or(drift.grip));
+    // Engine and brakes: the brake — backed off to the drift's brake
+    // share while the drift is live — else the throttle (doubled while
     // jetting forward), else the engine brake.
     let (engine, brake) = if drive.braking {
-        (0., d.brake_force / momentum * dt)
+        // `throttle_brake_share`: the reversed throttle's brake, rolled
+        // straight, pulls with the pack's share of `brake_force` instead
+        // of all of it — a casual deceleration that carries the kart's
+        // momentum without winding the wheels down to their lock. A held
+        // turn keeps the whole force (its crisp stop is what turns a kart
+        // around, and past the drift's floor the drift's share backs it
+        // off just the same), and the pedal never lands here: its
+        // lock-up skid is the whole force under the `brake_skid` cap.
+        // Multiplying by 1 changes no bits, so every pack that leaves
+        // the share out brakes exactly as before.
+        let share = if drive.brake_pedal || drive.steering != 0. {
+            1.
+        } else {
+            d.throttle_brake_share.unwrap_or(1.)
+        };
+        (0., d.brake_force * share / momentum * dt * drift_brake)
     } else if drive.throttle != 0. {
         let doubled = if drive.throttle > 0. && drive.jetting {
             2.
@@ -225,6 +361,10 @@ pub(super) fn update(
         let t = &w.tire;
         let tire = &mut s.tire;
         let mut fy = 0.;
+        // The ground speed along the tyre in rad/s, for the brake
+        // assist's floor: 0 in the air, where v20's brake still stops
+        // a wheel's spin outright.
+        let mut rolling = 0.;
         if let Some(surface) = surface {
             let at = mount(w);
             let velocity = b.velocity_at_point(at);
@@ -242,7 +382,28 @@ pub(super) fn update(
             // Torque's damper only resists compression; an Add-On's
             // `rebound_damping` resists the spring extending again, never
             // pulling the wheel off the ground harder than it pushes.
-            let closing = -up.dot(velocity);
+            // The rate it reads is the strut's own — how fast the ray's
+            // hit distance shortens — and the body's velocity along
+            // `up` is not that on a face: the ground rises under the
+            // wheel as the kart climbs it, and a forward speed projects
+            // onto the pitched `up` as phantom extension. So the rate
+            // is the plane's: for a hit normal `n`, the distance
+            // shortens at (n·v)/(n·up), and on level ground, where `n`
+            // is `up`, that is exactly -up·v, the body's reading. A
+            // damper reading the body instead pulls its rebound
+            // through a climb as though the strut were extending,
+            // unloading the strut exactly where the face needs the
+            // push — the catch on sharp brick geometry a rebound soak
+            // was never meant to carry. A tilted ray can hit the side of
+            // a road plate. Past 60 degrees to the strut a plane would
+            // amplify the normal velocity more than twofold, diverging at
+            // grazing incidence. Use the mount's rate on these faces.
+            let through = surface.normal.dot(up);
+            let closing = if through >= 0.5 {
+                -(surface.normal.dot(velocity)) / through
+            } else {
+                -up.dot(velocity)
+            };
             let damping = if closing >= 0. {
                 w.damping * closing / length
             } else {
@@ -251,7 +412,19 @@ pub(super) fn update(
             let anti_sway = opposite[i]
                 .and_then(|o| extensions[o])
                 .map_or(0., |other| ((other - s.extension) * w.anti_sway).max(0.));
-            let load = (spring + damping + anti_sway).max(0.);
+            // `weight_transfer`: load shifts front-to-back under brake or
+            // throttle — the kart dives under brake and squats under power.
+            // position[2] < 0 is front (forward is -Z). Brake loads the
+            // front and unloads the rear; throttle does the reverse.
+            let z = Vec3::from_array(w.position).z;
+            let sign = if z < 0. { 1. } else { -1. };
+            let input = if drive.brake_pedal {
+                1.
+            } else {
+                drive.throttle
+            };
+            let transfer = w.weight_transfer * input * sign;
+            let load = (spring + damping + anti_sway + transfer).max(0.);
             b.add_force_at_point(up * load, at, wake);
             // The tyre's own axes along the ground.
             let axle = right * cos + forward * (sin * w.steering);
@@ -259,6 +432,7 @@ pub(super) fn update(
             let across = along.cross(surface.normal).normalize_or_zero();
             let ground = b.velocity_at_point(surface.point);
             let (xv, yv) = (across.dot(ground), along.dot(ground));
+            rolling = yv / radius;
             let dy = (tire.spin * radius - yv)
                 - relax_rate(t.longitudinal_relaxation, tire.spin, dt) * tire.longitudinal;
             tire.longitudinal += dy * dt;
@@ -266,7 +440,67 @@ pub(super) fn update(
             let dx = xv - relax_rate(t.lateral_relaxation, tire.spin, dt) * tire.lateral;
             tire.lateral += dx * dt;
             let mut fx = -(t.lateral_force * tire.lateral + t.lateral_damping * dx);
-            let grip = load.max(0.)
+            // The lateral force the driver is asking for this tick,
+            // before the friction circle trims it to fit alongside
+            // braking. Saved so the brake release can ease cornering
+            // back up from the brake-limited value instead of snapping.
+            let fx_demand = fx;
+            // `brake_skid`: above the skid's speed, a wheel the pedal
+            // brakes pulls with at most the skid's own friction of its
+            // load instead of the tyre's whole circle: the kart skids on
+            // carrying its momentum — the wheel winding down to the lock
+            // the squeal and the streaks read — and the steering's share
+            // of the circle untouched, the cap applied before the circle
+            // sees the force so a skidding kart still steers. The stretch
+            // scales with the force, as the circle's does, so the cap
+            // lifting near a stop finds no blown-out stretch to grab
+            // with. Below the floor the lock settles the stop crisply,
+            // and no other brake reaches here — the engine's never, and
+            // a reversed throttle never sets the pedal.
+            //
+            // And past the pedal's release: a wheel the pedal wound
+            // (`pedal_skid`) asks for the cap while it still slides —
+            // below the floor too — until the tyre's own pull falls back
+            // within the cap's softness and the wheel has rolled again:
+            // letting go of a skid hands the force back gently instead
+            // of slamming the circle's whole grip — this pack's friction
+            // is worth some 100 m/s² — into the momentum the skid was
+            // carrying. Only the pedal's winding ever marks a wheel, so
+            // the engine's brake and a reversed throttle's crisp stop,
+            // braking karts that never slid, never land in this window.
+            let braking = fy * rolling < 0.;
+            if drive.brake_pedal && braking {
+                tire.pedal_skid = true;
+            } else if !drive.brake_pedal && !braking {
+                // The pedal is off and the wheel no longer pulls against
+                // its rolling — rolled again, coasting on a spun-up wheel,
+                // or settled: nothing left for the mark to carry, and a
+                // stale mark must not leak the cap into the next brake —
+                // a reversed throttle's crisp stop, above all.
+                tire.pedal_skid = false;
+            }
+            let skid = skid.filter(|skid| {
+                (drive.brake_pedal && b.linvel().length() > skid.min_speed)
+                    || (tire.pedal_skid && !drive.brake_pedal && braking)
+            });
+            if let Some(skid) = skid.filter(|_| braking) {
+                let cap = (load.max(0.) + downforce) * surface.share * skid.friction;
+                if fy.abs() > cap {
+                    let k = cap / fy.abs();
+                    fy *= k;
+                    tire.longitudinal *= k;
+                } else if tire.pedal_skid && !drive.brake_pedal {
+                    // The tyre has rolled again: its pull is within the
+                    // skid's softness, and the wound wheel's mark lifts.
+                    tire.pedal_skid = false;
+                }
+            }
+            // `surface.share`: what the ground under the wheel is worth
+            // (`Definition::surface_grip`) — ice worth 0.3 slides where
+            // tarmac holds. A share of 1 — no row, or a kind the row
+            // names no share for — is v20's grip bit for bit.
+            let grip = (load.max(0.) + downforce)
+                * surface.share
                 * if tire.slipping {
                     t.kinetic_friction
                 } else {
@@ -274,8 +508,12 @@ pub(super) fn update(
                 };
             // Across the tyre the grip is `lateral_grip` of the grip along
             // it: measured against an ellipse, which is Torque's circle
-            // when it is 1 (dividing by 1 changes no bits).
-            let across_share = fx / t.lateral_grip;
+            // when it is 1 (dividing by 1 changes no bits). The live
+            // drift's share shrinks that lateral room, so a braked turn's
+            // steering runs the forces past the shrunk edge and the slide
+            // runs on; outside the drift, this is v20's ellipse bit for
+            // bit.
+            let across_share = fx / (t.lateral_grip * drift_share);
             let (limit, pull) = (grip * grip, across_share * across_share + fy * fy);
             if pull > limit {
                 let k = (limit / pull).sqrt();
@@ -286,6 +524,39 @@ pub(super) fn update(
                 tire.slipping = true;
             } else {
                 tire.slipping = false;
+            }
+            // `brake_release_ease`: easing the cornering force back after
+            // the pedal lets go, so the kart doesn't snap into a sharper
+            // turn the instant the brake is released — trail braking stays
+            // a skill instead of a one-tick twitch. While the pedal is
+            // held and the wheel is braking we remember what the circle
+            // actually let the tyre pull sideways; past the release we
+            // interpolate from that brake-limited value back up to the
+            // full demand over about four ticks.
+            let released = tire.pedal_skid && !drive.brake_pedal;
+            if drive.brake_pedal && braking {
+                s.brake_release_from = fx;
+                s.brake_release_ease = 0.;
+            } else if released {
+                s.brake_release_ease = (s.brake_release_ease + 0.25).min(1.0);
+                fx = s.brake_release_from
+                    + (fx_demand - s.brake_release_from) * s.brake_release_ease;
+            } else {
+                s.brake_release_ease = 0.;
+            }
+            // `counter_steer`: sliding and steering opposite to the
+            // lateral force straightens the kart — a quick flick recovers
+            // grip. Steering into the slide holds the drift angle. Arcadey
+            // but physical: a slide you can catch, or hold.
+            if tire.slipping && drive.steering != 0. {
+                let steer = drive.steering.signum();
+                let recovering = steer * fx.signum() < 0.;
+                let max_lat = grip * t.lateral_grip;
+                fx = if recovering {
+                    (fx + steer * max_lat * 0.2).clamped(-max_lat, max_lat)
+                } else {
+                    fx * 0.9
+                };
             }
             // Tyre forces act at the hub.
             let hub = at - up * (length * s.extension);
@@ -310,11 +581,70 @@ pub(super) fn update(
             0.
         };
         tire.spin += (scale_torque * engine - fy * radius) / momentum * dt;
-        // Brakes after, so a braked wheel comes to a full stop.
-        if brake > tire.spin.abs() {
-            tire.spin = 0.;
+        // Brakes after, so a braked wheel comes to a full stop —
+        // except `brake_assist`, which never lets a braking wheel's
+        // spin drop below its share of the rolling speed: a tyre that
+        // keeps some slip keeps room in its friction circle to steer
+        // with, where v20's lockup spends nearly all of it sliding
+        // straight. The pedal only: never the engine brake, and never
+        // a reversed throttle's brake either, whose crisp lockup stop
+        // is what turns a kart around — the floor's stretch-limited
+        // braking drags that stop out (measured on the pre-lock-up
+        // speedkart force: 0.72 s against 0.26 s from 6 m/s) while a
+        // held steer yaws the wrong way.
+        // And only above a few rad/s of rolling speed: near a stop a
+        // locked wheel is what lets the tyre's damper settle the
+        // vehicle, and a floor there keeps the wheel spinning — and the
+        // backwards creep its stretch feeds — alive. At 0 the floor is
+        // 0 and this is v20 bit for bit.
+        let floor = if drive.brake_pedal && rolling.abs() > 4. {
+            rolling.abs() * d.brake_assist
         } else {
-            tire.spin -= brake * tire.spin.signum();
+            0.
+        };
+        // The lock's unwind past the pedal's release: a wheel the pedal
+        // wound spins back up to its rolling speed at the rate the lock
+        // wound it down, and never past it — the brake let go, the road
+        // turns the wheel again, and the tyre's relaxation and grip come
+        // back inside the half second the lock took. Without it the
+        // cap's weak reaction torque — this pack's skid friction is
+        // worth some 375 N a wheel — leaves the wheel locked for the
+        // whole slide at some 4 rad/s² of spin-up, and the kart steers
+        // on locked tyres, their stretch integrating raw slip with no
+        // relaxation at all: a drift's release that never ends, the
+        // playtest's "goes crazy like the timescale is 2".
+        if let Some(seconds) = d
+            .brake_lock_seconds
+            .filter(|_| !drive.brake_pedal && tire.pedal_skid && rolling != 0.)
+        {
+            let rate = rolling.abs() / seconds * dt;
+            tire.spin = if rolling > 0. {
+                (tire.spin + rate).min(rolling)
+            } else {
+                (tire.spin - rate).max(rolling)
+            };
+        } else {
+            // The lock's own demand winds the spin toward the lock at a
+            // rate that would finish in `seconds` from the rolling speed;
+            // it stands in for the pedal's demand while there is rolling to
+            // track, and the pedal's v20 demand — which stops a wheel's
+            // spin outright in the air — takes a wheel with no rolling
+            // under it.
+            let demand = match lock.filter(|_| rolling != 0.) {
+                Some(seconds) => rolling.abs() / seconds * dt,
+                None => brake,
+            };
+            let sign = tire.spin.signum();
+            let braked = if demand > tire.spin.abs() {
+                0.
+            } else {
+                tire.spin - demand * sign
+            };
+            tire.spin = if sign == rolling.signum() && braked.abs() < floor {
+                floor * sign
+            } else {
+                braked
+            };
         }
         s.rotation = (s.rotation + tire.spin * dt).rem_euclid(std::f32::consts::TAU);
     }
@@ -577,6 +907,7 @@ mod tests {
             lateral: 0.2,
             longitudinal: -0.2,
             slipping: true,
+            pedal_skid: false,
         };
         let motion = Motion {
             passage_frame: Default::default(),
@@ -614,14 +945,9 @@ mod tests {
     #[test]
     #[ignore = "requires generated v20 content"]
     fn the_v20_tank_turns_as_torques_tyres_do() {
-        let pack = Pack::load(
-            bri_package::testing::pack_dir(
-                &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content"),
-                "vehicles",
-            )
-            .join("vehicles.json"),
-        )
-        .unwrap();
+        let pack = crate::merge::load_native(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content"),
+        );
         check(pack, "v20.vehicle.tankvehicle");
     }
 }

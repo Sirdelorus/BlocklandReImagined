@@ -6,6 +6,17 @@ use std::sync::Arc;
 /// A Blockhead-shaped test rig standing at `feet`: a root at the feet, a
 /// hip, torso, head, arms with hands and legs, each part on its own node.
 pub fn blockhead(feet: [f32; 3]) -> Skeleton {
+    blockhead_with(feet, false)
+}
+
+/// The same rig wearing a hat: a `Hat` node over the head carrying a
+/// box, declared as the `helmet` part and as the Skeleton's hat — for
+/// tests of a ragdoll taking the hat off the head as it comes apart.
+pub fn blockhead_hatted(feet: [f32; 3]) -> Skeleton {
+    blockhead_with(feet, true)
+}
+
+fn blockhead_with(feet: [f32; 3], hatted: bool) -> Skeleton {
     let nodes = [
         ("Root", -1, [0.0, 0.0, 0.0], None),
         (
@@ -64,7 +75,7 @@ pub fn blockhead(feet: [f32; 3]) -> Skeleton {
         ),
         ("Eye", 3, [0.0, 0.5, -0.3], None),
     ];
-    let parts = [
+    let mut parts: Vec<(&str, u32)> = vec![
         ("pants", 1),
         ("chest", 2),
         ("femchest", 2),
@@ -76,8 +87,24 @@ pub fn blockhead(feet: [f32; 3]) -> Skeleton {
         ("rshoe", 8),
         ("lshoe", 9),
     ];
+    // A rig node as written below: name, parent (-1 at the root), the
+    // node's offset from its parent, and what is drawn on it.
+    type Node = (&'static str, i32, [f32; 3], Option<([f32; 3], [f32; 3])>);
+    let mut all: Vec<Node> = nodes.to_vec();
+    // The hat box over the head on its own node, a part like any other.
+    let hat = hatted.then(|| {
+        let node = all.len();
+        all.push((
+            "Hat",
+            3,
+            [0.0, 0.9, 0.0],
+            Some(([-0.45, -0.1, -0.45], [0.45, 0.3, 0.45])),
+        ));
+        parts.push(("helmet", node as u32));
+        node
+    });
     let mut world = Vec::new();
-    for (_, parent, local, _) in &nodes {
+    for (_, parent, local, _) in &all {
         let base = if *parent < 0 {
             glam::Vec3::from(feet)
         } else {
@@ -87,14 +114,15 @@ pub fn blockhead(feet: [f32; 3]) -> Skeleton {
     }
     Skeleton {
         rig: Arc::new(Rig {
-            names: nodes.iter().map(|n| n.0.to_string()).collect(),
-            parents: nodes.iter().map(|n| n.1).collect(),
+            names: all.iter().map(|n| n.0.to_string()).collect(),
+            parents: all.iter().map(|n| n.1).collect(),
             parts: parts.iter().map(|(n, i)| (n.to_string(), *i)).collect(),
         }),
         nodes: world
             .iter()
             .map(|p| glam::Mat4::from_translation(*p).to_cols_array())
             .collect(),
-        bounds: Arc::new(nodes.iter().map(|n| n.3.map(|(a, b)| [a, b])).collect()),
+        bounds: Arc::new(all.iter().map(|n| n.3.map(|(a, b)| [a, b])).collect()),
+        hat,
     }
 }
